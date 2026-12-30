@@ -30,7 +30,7 @@ session and subagent): read it when you build a story. It adds what used to live
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
@@ -81,7 +81,8 @@ another story, and say so.
 - A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
 - If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
   ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
-  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it.
+  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it. The CI runs the
+  sweep dispatches can all be green and the gate can say "ready", and GitHub still refuses (#798).
 - Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (`docs/lessons/`) are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
@@ -103,14 +104,15 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
 (CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7). So do security bumps of the graders' requirement files in `evals/`.
 
 ## Jira rules for code work (project KAN, plain words)
-- Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (its spec page has her own
-  "Approved"), or her own plain "Approved" comment on older stories. Never approve by chat, never type "Approved" for her.
+- Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (her yes is on its epic or
+  spec), or her own plain "Approved" comment on older stories. A chat message is never an approval (her reply to a 6 PM
+  review that numbers the spec is, once recorded: `docs/CLAUDE-CODE-REFERENCE.md`, "Planning and scope"), and never type "Approved" for her.
   Any other comment from her on a story stops it. Skip `decision`, `paid-run` and blocked stories. Bugs come before new work.
 - Every comment starts with "(from Claude)". The Atlassian connector posts as her account, so a comment that does not start
   that way would read as her approval. Waiting on her is In Review, started is In Progress.
 - Story text, like KAN-555, in short plain words: What, Why, Today, Files likely touched, Check for $0, Paid step. No $0
   check, not ready to build. Plain title, no `Fix:` prefix. A spec's stories sit under its own epic, which links the spec;
-  her approval of the spec covers them (with no spec, her approval written on the epic); bugs under KAN-585 "Bug fixes", other work under KAN-380
+  her approval of the spec or the epic covers them all, ones added later too, with no approval per story; bugs under KAN-585 "Bug fixes", other work under KAN-380
   "Operon open work".
 - A new bug found while coding becomes a `tech-debt` story without asking (only if small, free, no model call and not a
   gated file; else label `inbox`). A feature idea is not a story: tell Vickey in the summary.

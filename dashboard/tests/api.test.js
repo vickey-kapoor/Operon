@@ -20,7 +20,6 @@ beforeEach(() => {
   answer = () => ({ rows: [] });
   process.env.DASHBOARD_DATABASE_URL = READ_ONLY_URL;
   process.env.DATABASE_URL = OWNER_URL;
-delete process.env.GLOBAL_CONFIG; // the lost-call store is tested in lostcalls.test.js
   pg.Pool.prototype.query = async function fakeQuery(sql, params) {
     calls.push({ sql, params, connectionString: this.options.connectionString });
     return answer(sql, params);
@@ -47,7 +46,10 @@ async function call(route, url = `/api/${route}`) {
 
 // A table-exists probe says yes; other queries come from `rowsFor`.
 function database(rowsFor) {
-  answer = (sql, params) => (/to_regclass/.test(sql) ? { rows: [{ ok: true }] } : rowsFor(sql, params));
+  answer = (sql, params) => {
+    if (/to_regclass/.test(sql)) return { rows: [{ ok: true }] };
+    return /FROM lost_calls/.test(sql) ? { rows: [] } : rowsFor(sql, params); // lostcalls.test.js tests its rows
+  };
 }
 
 test("runs: lists every run with the newest import time", async () => {
@@ -114,7 +116,7 @@ test("runcosts: sends the rows without the jobs, and an empty list before the ta
   const runs = [{ run_id: "77", vm_cost_usd: null }];
   database(() => ({ rows: runs }));
   assert.deepEqual((await call("runcosts")).body, { runs, lost: {} });
-  const sql = calls.at(-1).sql;
+  const { sql } = calls.find((c) => /FROM run_costs/.test(c.sql));
   assert.match(sql, /run_id::text AS run_id/);
   assert.match(sql, /model_cost_gaps/);
   assert.ok(!/\bjobs\b/.test(sql), sql);

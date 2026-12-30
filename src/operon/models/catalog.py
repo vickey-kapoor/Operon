@@ -45,6 +45,16 @@ FIX_IT = "run python -m operon.models.catalog --write"
 
 
 @dataclass(frozen=True)
+class RunRoomModel:
+    """A model a person may pick for a task (KAN-625, KAN-626)."""
+
+    provider: str  # "gemini", "anthropic" or "openai"
+    label: str
+    profile: str | None = None  # the registry profile that runs it; None for Gemini
+    pricing: Pricing | None = None  # that profile's price line
+
+
+@dataclass(frozen=True)
 class Catalog:
     # Read-only views: the catalog is cached and shared, so nothing may change it.
     # The price tables hold the list price before any dated change; ``price`` gives the price on a day.
@@ -55,7 +65,7 @@ class Catalog:
     dashboard_profiles: Mapping[str, str]  # the same profiles -> the dashboard's name
     osworld_gemini: Mapping[str, str]  # gemini id -> label, default first
     default_gemini: str
-    run_room: Mapping[str, str]  # gemini id -> label of the models a person may pick for a task, in models.yaml order
+    run_room: Mapping[str, RunRoomModel]  # model id -> what a person may pick for a task: Gemini, then profiles
     gemini_aliases: Mapping[str, str]  # an old gemini id -> the model Google serves for it
     # OpenAI and open-weight model ids priced per token by their profile: (input, output, cache read or None).
     profile_prices: Mapping[str, tuple[float, float, float | None]]
@@ -143,6 +153,15 @@ def build_catalog(path: Path) -> Catalog:
             new = priced.price_change.pricing
             later[(entry.provider, model_id.lower())] = (
                 priced.price_change.from_date, (new.input_per_mtok, new.output_per_mtok, new.cached_input_per_mtok))
+    run_room = {model_id: RunRoomModel("gemini", entry.label or model_id) for model_id, entry in entries.items() if entry.run_room}
+    for name, profile in profiles.items():
+        if not profile.run_room:
+            continue
+        if profile.model in run_room:
+            raise ModelRegistryError(f"profile {name}: model {profile.model!r} is offered for a task twice")
+        provider = "anthropic" if profile.adapter == "claude_native" else "openai"
+        label = profile.run_room_label or profile.label or name
+        run_room[profile.model] = RunRoomModel(provider, label, name, profile.pricing)
     osworld = {name: p for name, p in profiles.items() if p.osworld}
     default = next((model_id for model_id, entry in entries.items() if entry.osworld_default), None)
     if default is None:
@@ -167,7 +186,7 @@ def build_catalog(path: Path) -> Catalog:
         dashboard_profiles=MappingProxyType({name: p.dashboard_label or p.label or name for name, p in osworld.items()}),
         osworld_gemini=MappingProxyType(gemini_labels),
         default_gemini=default,
-        run_room=MappingProxyType({model_id: entry.label or model_id for model_id, entry in entries.items() if entry.run_room}),
+        run_room=MappingProxyType(run_room),
         profile_prices=MappingProxyType(others),
         profile_write_prices=MappingProxyType({model: price for model, price in writes.items() if price is not None}),
         anthropic_long_context=MappingProxyType(long_context),

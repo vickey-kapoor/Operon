@@ -1,6 +1,6 @@
 """The offline suites run in parallel (pytest-xdist), and the desktop image is cached between runs.
 
-Linux runs the full offline suite. Windows and macOS defer CI and evaluation tooling on PRs.
+Linux runs the full offline suite. Windows defers CI and evaluation tooling on PRs. Nothing runs on macOS.
 """
 
 from __future__ import annotations
@@ -72,21 +72,14 @@ def test_the_windows_held_keys_module_runs_serially_after_the_parallel_step() ->
     assert len(_windows_lines()) == 2
 
 
-def test_macos_defers_only_ci_and_eval_tooling_on_prs() -> None:
-    job = JOBS["test-macos"]
-    assert job["name"] == "Test (macOS, Python 3.14)"
-    assert job["runs-on"] == "macos-latest"
-    assert "if" not in job and "continue-on-error" not in job
-    assert all("continue-on-error" not in step for step in job["steps"])
-    line = _pytest_line("test-macos")
-    assert line.rstrip() == (
-        "set --\n"
-        'if [ "$GITHUB_EVENT_NAME" = pull_request ]; then\n'
-        "  set -- --ignore=tests/ci --ignore=tests/evals\n"
-        "fi\n"
-        "uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 "
-        '--junitxml=test-results.xml "$@"'
-    )
+def test_no_workflow_job_runs_on_macos() -> None:
+    """The owner dropped the macOS jobs: no job of any workflow asks for a Mac, directly or through its matrix."""
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert workflows
+    for path in workflows:
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            where = f"{job.get('runs-on')} {job.get('strategy')}".lower()
+            assert "macos" not in where, f"{path.name}: {name}"
 
 
 def test_the_linux_suite_keeps_its_coverage_gate() -> None:

@@ -71,7 +71,7 @@ def test_each_benchmark_has_its_own_hand_started_workflow_with_only_its_inputs(f
     assert set(wf[True]["workflow_dispatch"]["inputs"]) == INPUTS[file]
     assert wf["permissions"] == {"contents": "read"}
     first = {"earlier", "split", "join"} if file == FULL else set()
-    assert set(wf["jobs"]) == {"check", "start-vm", "stop-vm", *first, *BENCHES[file]}
+    assert set(wf["jobs"]) == {"check", "start-vm", "cancel-if-start-failed", "stop-vm", *first, *BENCHES[file]}
 
 
 def test_the_defaults_and_caps_of_the_split_benchmarks() -> None:
@@ -89,7 +89,7 @@ def test_the_defaults_and_caps_of_the_split_benchmarks() -> None:
 def test_osworld_bench_holds_only_osworld() -> None:
     wf = _wf(OSWORLD)
     assert wf["name"] == "Run OSWorld test tasks (own VM)"
-    assert set(wf["jobs"]) == {"check", "start-vm", "bench", "stop-vm", "publish-videos"}
+    assert set(wf["jobs"]) == {"check", "start-vm", "bench", "cancel-if-start-failed", "stop-vm", "publish-videos"}
     both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner",
             "dry_run"}
     dispatch = wf[True]["workflow_dispatch"]["inputs"]
@@ -155,7 +155,7 @@ def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> N
     for job_id, job in _wf(file)["jobs"].items():
         if "uses" in job:
             continue
-        on_vm = "needs.start-vm.outputs.runner_label" in str(job["runs-on"])
+        on_vm = ".outputs.runner_label" in str(job["runs-on"])
         if on_vm or "secrets." in json.dumps(job):
             assert job.get("environment") == "paid-runs", job_id
 
@@ -183,7 +183,8 @@ def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     assert all("${{" not in s.get("run", "") for s in check["steps"])
     resume = {"resume": "${{ needs.earlier.outputs.resume }}",
               "matrix": "${{ steps.parts.outputs.matrix }}"} if file == FULL else {}
-    assert check["outputs"] == {"minutes": "${{ steps.minutes.outputs.minutes }}", **resume}
+    assert check["outputs"] == {"runner_label": "${{ steps.label.outputs.label }}",
+                                "minutes": "${{ steps.minutes.outputs.minutes }}", **resume}
 
 
 @pytest.mark.parametrize("file", ALL)
@@ -213,17 +214,22 @@ def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
         assert "needs_hf_token" not in start["with"]
         # build-image calls no model, so the model input is ignored there.
         assert start["with"]["model"] == f"${{{{ inputs.task == 'run' && {MODEL} }}}}"
-    assert _wf(START)[True]["workflow_call"]["outputs"]["runner_label"]["value"] == "${{ jobs.start-vm.outputs.runner_label }}"
+    assert start["with"]["runner_label"] == "${{ needs.check.outputs.runner_label }}"
+    assert called["inputs"]["runner_label"] == {"type": "string", "required": True}
+    assert "outputs" not in called
 
 
 @pytest.mark.parametrize(("file", "job"), [(f, j) for f, jobs in ALL.items() for j in jobs])
-def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, job: str) -> None:
+def test_each_vm_job_waits_for_the_check_only_and_runs_main(file: str, job: str) -> None:
     spec = _wf(file)["jobs"][job]
-    assert spec["needs"] == ["check", "start-vm"]
-    assert spec["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
+    # KAN-471: not start-vm, so the job asks for paid-runs while start-vm does, and one click approves both.
+    assert spec["needs"] == "check"
+    assert spec["runs-on"] == "${{ needs.check.outputs.runner_label }}"
     assert spec["environment"] == "paid-runs" and spec["permissions"] == {"contents": "read"}
-    assert "!cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true'" in spec["if"]
+    assert "inputs.dry_run != 'true'" in spec["if"]
     assert "&& github.run_attempt == 1" in spec["if"]
+    # No status function, so success() of the check job holds.
+    assert not any(f in spec["if"] for f in ("always()", "cancelled()", "failure()"))
     assert spec["timeout-minutes"].startswith("${{ fromJSON(needs.check.outputs.minutes || '")
     assert spec["steps"][0]["with"] == {"ref": "${{ github.event.repository.default_branch }}",
                                         "persist-credentials": False}
@@ -299,13 +305,17 @@ def test_a_dry_run_signs_in_and_reads_the_vm_but_changes_nothing() -> None:
     assert proof["if"] == "inputs.dry_run == 'true'"
     assert proof["run"] == ('gcloud compute instances describe "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" '
                             "--format='value(status)'")
-    reached_by_a_dry_run = [s for s in steps if s.get("if") != "inputs.dry_run != 'true'"]
+    # Only the plain guard keeps a step out of a dry run; the one other form is the last step's, pinned whole.
+    stop = _step(steps, "Stop the VM when the start did not finish")
+    assert stop["if"] == ("(failure() || cancelled()) && inputs.dry_run != 'true' && "
+                          "steps.google.outcome == 'success'")
+    reached_by_a_dry_run = [s for s in steps if s.get("if") != "inputs.dry_run != 'true'" and s is not stop]
+    summary = _step(steps, "Dry run: keys and sign-in checked, nothing started")
     assert [s.get("name") or "auth" for s in reached_by_a_dry_run] == [
-        "Check the keys (and the runner token outside a dry run)", "auth", proof["name"], steps[-1]["name"]], names
+        "Check the keys (and the runner token outside a dry run)", "auth", proof["name"], summary["name"]], names
     text = json.dumps(reached_by_a_dry_run)
     for word in ("instances start", "instances stop", "remove-metadata", "add-metadata", "jit-runner.sh"):
         assert word not in text, word
-    summary = steps[-1]
     assert summary["if"] == "inputs.dry_run == 'true'"
     for said in ("Google", "not started", "runner token is not checked"):
         assert said in summary["run"], said
@@ -586,9 +596,9 @@ def test_no_rerun_can_start_the_vm_or_pay_again() -> None:
     assert jobs["start-vm"]["if"] == "github.run_attempt == 1 && inputs.machines == '1'"
     assert jobs["split"]["needs"] == "check" and jobs["split"]["if"] == (
         "inputs.machines != '1' && inputs.dry_run != 'true' && github.run_attempt == 1")
-    assert jobs["bench"]["needs"] == ["check", "start-vm"] and jobs["bench"]["if"] == (
-        "${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && "
-        "github.run_attempt == 1 }}")
+    # KAN-471: bench no longer needs start-vm, so it skips a split run by itself.
+    assert jobs["bench"]["needs"] == "check" and jobs["bench"]["if"] == (
+        "${{ inputs.machines == '1' && inputs.dry_run != 'true' && github.run_attempt == 1 }}")
     # Every job that waits for an Approve or calls the shared start is one of these three.
     assert [j for j, spec in jobs.items() if "environment" in spec or START in str(spec.get("uses"))] == [
         "start-vm", "bench", "split"]
@@ -619,7 +629,7 @@ def _run_at(tmp_path: Path, uptime: str | None, max_minutes: str = "840") -> tup
     ("600.50", "840", "840"), ("5400.00", "840", "840"),  # 90 minutes up: all 840 still fit
     ("5401.00", "840", "839"), ("36000.00", "840", "330"), ("36000.00", "0200", "200"), ("53100.99", "870", "45"),
 ])
-def test_a_late_second_approve_lowers_the_time_limit(tmp_path: Path, uptime: str, asked: str, given: str) -> None:
+def test_a_late_start_of_the_vm_job_lowers_the_time_limit(tmp_path: Path, uptime: str, asked: str, given: str) -> None:
     done, said = _run_at(tmp_path, uptime, asked)
     assert done.returncode == 0 and said == given, done.stdout + done.stderr
     assert ("::notice::" in done.stdout) is (int(given) < int(asked))
@@ -719,7 +729,7 @@ def test_the_passed_on_files_are_not_named_by_the_artifact(tmp_path: Path) -> No
 
 def test_no_workflow_step_zips_to_a_pipe_with_tar_itself() -> None:
     # The tar on macOS pads what it zips itself to a pipe, so a step's size limit would mean something else there.
-    # Pull requests run no tests/ci on macOS, so this looks for it on every machine.
+    # CI runs no tests on macOS, so this reads the workflow files instead of running the steps.
     def zips(line: str) -> bool:
         for command in re.findall(r"\btar\s([^|;&)\n]*)", line):
             words = command.split()
@@ -1051,3 +1061,93 @@ def test_join_runs_after_a_failed_part_and_says_partial(tmp_path: Path) -> None:
     done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, cwd=work, capture_output=True, text=True,
                           timeout=60, check=False)
     assert done.returncode != 0 and "::error::" in done.stdout
+
+
+USERS = [*ALL, SANITY]  # every workflow that starts the VM
+CHECK_JOB = {**{f: "check" for f in ALL}, SANITY: "check-inputs"}
+VM_JOBS = {**ALL, SANITY: ["run"]}
+
+
+@pytest.mark.parametrize("file", USERS)
+def test_one_click_approves_the_start_and_every_paid_job_on_the_vm(file: str) -> None:
+    jobs, check = _wf(file)["jobs"], CHECK_JOB[file]
+    # KAN-471: neither waits for the other, so both ask for paid-runs as soon as the free check passes.
+    assert jobs["start-vm"]["needs"] == check
+    assert _wf(START)["jobs"]["start-vm"]["environment"] == "paid-runs"
+    for job_id in VM_JOBS[file]:
+        assert jobs[job_id]["needs"] == check, job_id
+        assert jobs[job_id]["environment"] == "paid-runs", job_id
+        assert jobs[job_id]["runs-on"] == f"${{{{ needs.{check}.outputs.runner_label }}}}", job_id
+    assert jobs["start-vm"]["with"]["runner_label"] == f"${{{{ needs.{check}.outputs.runner_label }}}}"
+    assert jobs[check]["outputs"]["runner_label"] == "${{ steps.label.outputs.label }}"
+
+
+@pytest.mark.parametrize("file", USERS)
+def test_the_check_job_picks_a_label_the_shared_start_accepts(file: str, tmp_path: Path) -> None:
+    step = next(s for s in _wf(file)["jobs"][CHECK_JOB[file]]["steps"] if s.get("id") == "label")
+    assert "if" not in step
+    labels = []
+    for n in range(2):
+        out = tmp_path / f"out{n}"
+        done = _bash(step["run"], GITHUB_RUN_ID="4711", GITHUB_RUN_ATTEMPT="1", GITHUB_OUTPUT=str(out))
+        assert done.returncode == 0, done.stderr
+        labels.append(out.read_text(encoding="utf-8").strip().removeprefix("label="))
+    assert labels[0] != labels[1]
+    for label in labels:
+        assert re.fullmatch(r"operon-osworld-4711-1-[0-9a-f]{12}", label)
+        assert _bash(_label_check()["run"], RUNNER_LABEL=label).returncode == 0
+
+
+def _label_check() -> dict:
+    return _step(_wf(START)["jobs"]["start-vm"]["steps"], "Check the runner label")
+
+
+@pytest.mark.parametrize("label", ["", "ubuntu-latest", "operon-osworld", "operon-osworld-1-1-abc",
+                                   "operon-osworld-1-1-0123456789ab; true", "x-operon-osworld-1-1-0123456789ab"])
+def test_a_wrong_runner_label_stops_before_the_vm_starts(label: str) -> None:
+    done = _bash(_label_check()["run"], RUNNER_LABEL=label)
+    assert done.returncode != 0 and "::error::" in done.stdout
+    steps = _wf(START)["jobs"]["start-vm"]["steps"]
+    assert steps.index(_label_check()) < next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
+    assert _label_check()["if"] == "inputs.dry_run != 'true'"
+    assert _label_check()["env"] == {"RUNNER_LABEL": "${{ inputs.runner_label }}"}
+
+
+def test_a_failed_or_cancelled_start_stops_the_vm() -> None:
+    steps = _wf(START)["jobs"]["start-vm"]["steps"]
+    last = steps[-1]
+    # KAN-471: only after the Google sign-in (before it nothing was started), and never in a dry run.
+    assert last["if"] == ("(failure() || cancelled()) && inputs.dry_run != 'true' && "
+                          "steps.google.outcome == 'success'")
+    assert last["run"] == 'gcloud compute instances stop "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"'
+    signin = next(s for s in steps if s.get("id") == "google")
+    assert signin["uses"].startswith("google-github-actions/auth@")
+
+
+@pytest.mark.parametrize("file", USERS)
+def test_a_failed_start_cancels_only_a_directly_started_run(file: str) -> None:
+    job = _wf(file)["jobs"]["cancel-if-start-failed"]
+    assert job["needs"] == [CHECK_JOB[file], "start-vm"]
+    assert " ".join(job["if"].split()) == (
+        "${{ !cancelled() && needs.start-vm.result != 'success' && needs.start-vm.result != 'skipped' && "
+        f"inputs.dry_run != 'true' && contains(github.workflow_ref, '/{file}@') }}}}")
+    assert job["runs-on"] == "ubuntu-latest" and job["permissions"] == {"actions": "write"}
+    assert "environment" not in job and "secrets" not in json.dumps(job)
+    step, = job["steps"]
+    assert "uses" not in step and step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert 'gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"' in step["run"]
+    assert "GITHUB_STEP_SUMMARY" in step["run"]
+
+
+@pytest.mark.parametrize("file", [*USERS, START, STOP])
+def test_no_other_job_may_write_actions(file: str) -> None:
+    wf = _wf(file)
+    assert "write" not in wf["permissions"].values()
+    writers = [j for j, spec in wf["jobs"].items() if spec.get("permissions", {}).get("actions") == "write"]
+    assert writers == (["cancel-if-start-failed"] if file in USERS else [])
+
+
+@pytest.mark.parametrize(("caller", "job"), [("benchmark.yml", "batch-osworld"), ("gate-dryrun.yml", "real-osworld")])
+def test_the_callers_of_osworld_bench_grant_what_its_cancel_job_asks_for(caller: str, job: str) -> None:
+    # A called workflow that asks for more than its caller grants ends in startup_failure.
+    assert _wf(caller)["jobs"][job]["permissions"] == {"contents": "write", "actions": "write", "id-token": "write"}

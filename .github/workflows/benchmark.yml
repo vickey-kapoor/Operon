@@ -117,11 +117,12 @@ jobs:
     name: ${{ matrix.label }}
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_osworld == 'true' }}
-    # The called workflow's publish-videos job asks for contents: write and actions: read (it is skipped here,
-    # but a caller must still grant them); its bench job caps itself at contents: read.
+    # The called workflow's publish-videos job asks for contents: write and actions: read, and its
+    # cancel-if-start-failed job for actions: write (both are skipped here, but a caller must still grant them); its
+    # bench job caps itself at contents: read.
     permissions:
       contents: write
-      actions: read
+      actions: write
       id-token: write
     strategy:
       fail-fast: false

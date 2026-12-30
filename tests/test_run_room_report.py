@@ -1,4 +1,4 @@
-"""The Run room tasks report (KAN-603): one page from the three systems' results, never "passed" without data."""
+"""The Run room tasks report (KAN-603): one page from the two systems' results, never "passed" without data."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def _merged(tmp_path: Path) -> str:
 
 
 def _cells(html: str, task: str) -> list[str]:
-    """The three systems' cells of one task's wide row."""
+    """The two systems' cells of one task's wide row."""
     row = html.split(f"<th>{report.TASKS[task][1]}</th>", 1)[1].split("</tr>", 1)[0]
     return row.split("<td ")[1:]
 
@@ -50,19 +50,20 @@ def test_each_result_lands_under_its_system_and_the_rest_says_no_result(tmp_path
     folder = _save(tmp_path / "in", "Windows", "easy-1", report.WIDE, "passed")
     (folder / "start.jpg").write_bytes(b"picture")
     (folder / report.VIDEO).write_bytes(b"video")
-    _save(tmp_path / "in", "Mac", "easy-1", report.WIDE, "failed", "AssertionError: <b>no</b>")
+    _save(tmp_path / "in", "Linux", "easy-3", report.WIDE, "failed", "AssertionError: <b>no</b>")
     html = _merged(tmp_path)
-    linux, windows, mac = _cells(html, "easy-1")
+    linux, windows = _cells(html, "easy-1")
     assert "no result" in linux and "passed" not in linux
     assert ">passed</p>" in windows and "data:image/jpeg;base64,cGljdHVyZQ==" in windows
     assert "data:video/webm;base64,dmlkZW8=" in windows
-    assert ">failed</p>" in mac and "&lt;b&gt;no&lt;/b&gt;" in mac and "<b>no" not in html
+    failed, _ = _cells(html, "easy-3")
+    assert ">failed</p>" in failed and "&lt;b&gt;no&lt;/b&gt;" in failed and "<b>no" not in html
     assert all("no result" in cell for cell in _cells(html, "easy-2"))
 
 
 def test_an_unknown_status_or_a_broken_file_is_no_result(tmp_path: Path) -> None:
     _save(tmp_path / "in", "Linux", "easy-1", report.WIDE, '<script>x</script>')
-    broken = tmp_path / "in" / "run-room-results-Mac" / "Mac" / "easy-1-1280"
+    broken = tmp_path / "in" / "run-room-results-Windows" / "Windows" / "easy-1-1280"
     broken.mkdir(parents=True)
     (broken / report.RESULT).write_text("{", encoding="utf-8")
     html = _merged(tmp_path)

@@ -21,7 +21,7 @@ from tests.ci_selection import (
 )
 
 ALL_TESTS = frozenset(test for group in GROUPS for test in group.tests)
-CHECKOUT_JOBS = ("test", "test-windows", "test-macos", "desktop", "browser-e2e")
+CHECKOUT_JOBS = ("test", "test-windows", "desktop", "browser-e2e")
 
 
 @pytest.mark.parametrize("test", sorted(ALL_TESTS))

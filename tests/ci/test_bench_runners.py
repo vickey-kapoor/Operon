@@ -560,8 +560,9 @@ def test_workflows_run_the_script_through_bash() -> None:
 
 def test_runner_labels_get_a_random_suffix_per_run() -> None:
     text = (WORKFLOWS / "osworld-vm-start.yml").read_text(encoding="utf-8")
-    assert "openssl rand -hex 6" in text
-    assert "RUNNER_LABEL: ${{ steps.label.outputs.label }}" in text
+    assert "RUNNER_LABEL: ${{ inputs.runner_label }}" in text
+    for caller in OSWORLD_CALLERS:  # KAN-471: each caller's check job picks the label
+        assert "openssl rand -hex 6" in (WORKFLOWS / caller).read_text(encoding="utf-8"), caller
 
 
 def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
@@ -577,12 +578,16 @@ def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
                 assert name not in text, f"{path} names {name}"
 
 
-@pytest.mark.parametrize("name", ["osworld-vm-start.yml"])
+OSWORLD_CALLERS = ["osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml", "sanity.yml"]
+
+
+@pytest.mark.parametrize("name", OSWORLD_CALLERS)
 def test_osworld_minted_label_starts_with_the_cleanup_argument(name: str) -> None:
     # The cleanup deletes leftovers whose name starts with `<cleanup argument>-`, and the minted runner's name is its
     # label, so the label the workflow mints must start with the cleanup argument, or a leftover would never be found.
+    start = [s for job in _load("osworld-vm-start.yml")["jobs"].values() for s in job.get("steps", [])]
     steps = [s for job in _load(name)["jobs"].values() for s in job.get("steps", [])]
-    cleanup = [s["run"] for s in steps if "jit-runner.sh cleanup" in s.get("run", "")]
+    cleanup = [s["run"] for s in start if "jit-runner.sh cleanup" in s.get("run", "")]
     labels = [s["run"] for s in steps if s.get("id") == "label"]
     assert len(cleanup) == 1 and len(labels) == 1
     static = cleanup[0].split()[-1]

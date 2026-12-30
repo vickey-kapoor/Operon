@@ -214,7 +214,7 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
     batch = _workflow("benchmark.yml")
     jobs = batch["jobs"]
     assert jobs["batch-osworld"]["strategy"]["max-parallel"] == 1
-    assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
+    assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "write", "id-token": "write"}
     for job, called in (("batch-grounding", "grounding.yml"), ("batch-osworld", "osworld-bench.yml"), ("batch-mind2web", "mind2web.yml"),
                         ("batch-webarena", "webarena.yml"), ("batch-webgames", "webgames.yml")):
         inputs = _workflow(called)[True]["workflow_call"]["inputs"]
@@ -289,7 +289,7 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
     assert jobs["publish-videos"]["needs"] == ["batch-osworld", "batch-webarena"]
     assert jobs["batch-osworld"]["with"]["publish_videos"] == "false"
     # A caller must grant what the called workflow's jobs ask for.
-    assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
+    assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "write", "id-token": "write"}
     osworld = _workflow("osworld-bench.yml")
     assert osworld["jobs"]["bench"]["permissions"] == {"contents": "read"}
     assert "publish_videos != 'false'" in osworld["jobs"]["publish-videos"]["if"]

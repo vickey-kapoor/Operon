@@ -22,12 +22,13 @@ from operon.agent.tools import (
     RUN_SHELL,
     TOOL_NAMES,
     WRITE_FILE,
+    enabled_tools,
     pdf_text,
     tool_path,
 )
 from operon.core.launch_env import launch_env
 from operon.core.secret_text import deferred_cut, masked_head
-from operon.core.settings import get_settings
+from operon.core.settings import get_settings, in_task_settings
 from operon.core.untrusted import defuse, wrap
 from operon.core.urls import parse_web_url
 from operon.models.execution import ToolOutput
@@ -165,9 +166,14 @@ class ToolRunner:
     """Runs one tool call and returns its output. Tools the run did not turn on are refused."""
 
     def __init__(self, tools: tuple[str, ...]) -> None:
-        self.tools = tools
+        self._tools = tools
         self._shells: dict[asyncio.subprocess.Process, str | None] = {}
         self._stopped: set[asyncio.subprocess.Process] = set()
+
+    @property
+    def tools(self) -> tuple[str, ...]:
+        """The tools this call may use: as built, or a task's own inside its settings (KAN-639)."""
+        return enabled_tools() if in_task_settings() else self._tools
 
     async def kill_running(self, run_id: str | None = None) -> int:
         """Kill the shell commands still running (of one run, or all when run_id is None)

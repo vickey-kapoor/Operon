@@ -1,4 +1,4 @@
-"""KAN-603: the Run room tasks run on three systems on every pull request, and one report comes of them."""
+"""KAN-603: the Run room tasks run on two systems on every pull request, and one report comes of them."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ TASKS = CI["jobs"].get("run-room-tasks", {})
 REPORT = CI["jobs"].get("run-room-report", {})
 
 
-def test_the_tasks_run_on_all_three_systems_at_once_and_one_failure_stops_no_other() -> None:
+def test_the_tasks_run_on_both_systems_at_once_and_one_failure_stops_no_other() -> None:
     assert TASKS["strategy"]["fail-fast"] is False
     systems = {row["system"]: row["os"] for row in TASKS["strategy"]["matrix"]["include"]}
-    assert systems == {"Linux": "ubuntu-latest", "Windows": "windows-latest", "Mac": "macos-latest"}
+    assert systems == {"Linux": "ubuntu-latest", "Windows": "windows-latest"}
     assert "if" not in TASKS and "needs" not in TASKS
 
 

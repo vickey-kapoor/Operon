@@ -91,9 +91,9 @@ class LiveViewMixin:
         x = screen["left"] + round(max(0.0, min(1.0, x_ratio)) * (screen["width"] - 1))
         y = screen["top"] + round(max(0.0, min(1.0, y_ratio)) * (screen["height"] - 1))
         if input_type == "click":
-            await asyncio.to_thread(gui.click, x, y)
+            await asyncio.to_thread(gui.click, *_desktop._off_corner(x, y))
         elif input_type == "dblclick":
-            await asyncio.to_thread(gui.doubleClick, x, y)
+            await asyncio.to_thread(gui.doubleClick, *_desktop._off_corner(x, y))
         elif input_type == "type":
             # The same way the agent's TYPE enters text (pasted, or typed key by key
             # where the platform needs it).

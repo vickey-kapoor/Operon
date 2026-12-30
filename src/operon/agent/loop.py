@@ -1276,7 +1276,8 @@ class AgentLoop:
             max_steps=request.max_steps,
             from_phone=request.from_phone,
             model=request.model,
-            **({"abilities": request.abilities} if request.abilities else {}),
+            **({"abilities": request.abilities, "abilities_changed": abilities.changed(request.abilities)}
+               if request.abilities is not None else {}),
         )
         try:
             return await self._start_saved_run(record, request, start_check, given, earlier)

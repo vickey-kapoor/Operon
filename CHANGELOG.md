@@ -13,6 +13,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ### Added
 - The API and schedules can switch Operon's abilities on or off for one task (`abilities`), without changing the
   server's settings (KAN-639).
+- **Tools** on the Run room home page lists those abilities with a switch for each; the choice is kept on that device,
+  and a task's page and report name what it had on (KAN-639).
 - A task can run on a Claude or GPT model, picked in the Run room, the API, a schedule or `operon run --model`. A company
   without a saved key is greyed out and the page says how to add it. Claude and GPT work from the screen only, and a
   chosen Claude model is never swapped for another (KAN-626).

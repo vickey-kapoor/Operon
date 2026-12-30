@@ -97,7 +97,14 @@ def test_every_benchmark_turns_the_task_limits_off(monkeypatch: pytest.MonkeyPat
 
 def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     """KAN-417: a task goes to Vertex, or gets extra text or fewer screenshots, only if its runner says so."""
-    from evals import bench_runner, osworld_full, osworld_v2, practice_desktop, sanity
+    from evals import (
+        bench_runner,
+        osworld_full,
+        osworld_v2,
+        practice_desktop,
+        run_room_live,
+        sanity,
+    )
     from operon.core.settings import Settings
 
     off = {"OPERON_USE_VERTEX": "off", "OPERON_CHANGE_NOTE": "off", "OPERON_BATCH_HINT": "off", "OPERON_LOOP_FLAG": "off",
@@ -109,9 +116,7 @@ def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkey
             "osworld_full": osworld_full.operon_env("http://vm:5000"),
             "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs"),
             "practice_desktop": practice_desktop.operon_env("http://vm:5000", "/runs", ""),
-            # evals.run_room_live builds its server's settings with this call inside its run function.
-            "run_room_live": bench_runner.benchmark_env("browser", runs_root="/runs", model="", gemini_model="",
-                                                        done_check=False, extra={})}
+            "run_room_live": run_room_live.server_env("gemini", Path("work"), "fake-test-key")}
     for runner, env in envs.items():
         assert {name: env.get(name) for name in off} == off, runner
         settings = Settings.from_env(env)

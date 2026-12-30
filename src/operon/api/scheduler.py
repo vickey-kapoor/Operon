@@ -11,10 +11,12 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
+from operon.agent import abilities as task_abilities
 from operon.agent.backends.model_adapter.registry import (
     ModelRegistryError,
     resolve_profile,
 )
+from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import frontdoor
 from operon.api.runtime import loops as _loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
@@ -68,15 +70,25 @@ def unpriced_model(environment: str, model: str | None = None) -> str | None:
     return None
 
 
-def refusal(environment: str, max_cost_usd: float | None, model: str | None = None) -> str | None:
-    """Why a task must not be scheduled or started unattended, or None. ``model`` is the task's chosen one."""
+def refusal(
+    environment: str, max_cost_usd: float | None, model: str | None = None,
+    abilities: dict[str, bool] | None = None, permission_mode: str | None = None,
+) -> str | None:
+    """Why a task must not be scheduled or started unattended, or None. ``model`` is the task's chosen one,
+    ``abilities`` its own choice (KAN-639)."""
     if model is not None and (refused := task_model.refusal(environment, model)):
+        return refused
+    if abilities and (refused := task_abilities.refusal(
+        abilities, environment=environment, model=model, mode=resolve_permission_mode(permission_mode).value,
+        on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+    )):
         return refused
     limit = get_settings().max_task_usd if max_cost_usd is None else max_cost_usd
     if not limit:
         return "A scheduled task needs a dollar limit: give one, or set OPERON_MAX_TASK_USD above 0."
     try:
-        unpriced = unpriced_model(environment, model)
+        with task_abilities.choice_scope(abilities, permission_mode):  # the extra models the task turns on
+            unpriced = unpriced_model(environment, model)
     except ModelRegistryError as exc:
         return error_for_api(exc)
     if unpriced is not None:
@@ -165,7 +177,10 @@ class Scheduler:
         error: str | None = None
         run_id: str | None = None
         try:
-            error = refusal(entry.environment, entry.max_cost_usd, entry.model)
+            error = refusal(
+                entry.environment, entry.max_cost_usd, entry.model, task_abilities.known(entry.abilities),
+                entry.permission_mode,
+            )
             if error is None and (
                 await asyncio.to_thread(holds_stored_value, entry.intent)
                 or await asyncio.to_thread(holds_stored_value, entry.start_url)
@@ -175,6 +190,7 @@ class Scheduler:
                 request = RunTaskRequest(
                     intent=entry.intent, start_url=entry.start_url, max_steps=entry.max_steps,
                     permission_mode=entry.permission_mode, mode="batch", model=entry.model,
+                    abilities=task_abilities.known(entry.abilities),
                     max_cost_usd=get_settings().max_task_usd if entry.max_cost_usd is None else entry.max_cost_usd,
                 )
                 # A run may have begun during the awaits above. No await from this check to ``begin_run``,

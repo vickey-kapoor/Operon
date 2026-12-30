@@ -20,7 +20,7 @@ from operon.api.runtime import loops as _loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api
-from operon.core.settings import get_settings
+from operon.core.settings import HELPER_MODELS, get_settings
 from operon.environments import get_provider
 from operon.models import task_model
 from operon.models.catalog import catalog
@@ -54,15 +54,14 @@ def unpriced_model(environment: str, model: str | None = None) -> str | None:
         elif profile.pricing.input_per_mtok is None or profile.pricing.output_per_mtok is None:
             return profile.model
     else:
-        models.append(("gemini", model or config.primary_model))
-    if settings.subtask_planner:
-        models.append(("anthropic", settings.subtask_planner_model))
-    if settings.done_check:
-        models.append(("gemini", settings.done_check_model))
-    if settings.intent_check:
-        models.append(("gemini", settings.intent_check_model))
-    if settings.lessons:
-        models.append(("gemini", settings.lesson_model))
+        chosen = model or config.primary_model
+        if task_model.provider_of(environment, chosen) == "gemini":
+            models.append(("gemini", chosen))
+        elif task_model.prices(environment, chosen) is None:  # KAN-626: a Claude or GPT model
+            return chosen
+    models.extend(
+        (company, getattr(settings, setting)) for flag, (company, setting) in HELPER_MODELS.items()
+        if getattr(settings, flag))
     for provider, name in models:
         if catalog().price(provider, name.strip().lower(), price_date()) is None:
             return name

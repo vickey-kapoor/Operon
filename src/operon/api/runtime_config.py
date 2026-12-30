@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import sys
 from dataclasses import asdict, dataclass
-from datetime import date
 
-from operon.core.settings import Settings, get_settings
-from operon.models.catalog import catalog
+from operon.core.settings import Settings, get_settings, stuck_model_problem
 
 # computer_use (Gemini computer use, the default), or "model": the registry profile named
 # by OPERON_MODEL_PROFILE (Claude, GPT; src/operon/agent/backends/model_adapter/models.yaml),
@@ -65,8 +63,8 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
             errors.append(f"OPERON_{mode}_BACKEND='json': {_JSON_REMOVED}")
         elif cfg.backend not in valid:
             errors.append(f"OPERON_{mode}_BACKEND={cfg.backend!r} is not one of {sorted(valid)}")
-    # Gemini only: a leftover Claude or GPT name from an old .env would fail on every call,
-    # so refuse it at startup instead.
+    # The configured model is the default, which is always Gemini's: a Claude or GPT name here would fail on every
+    # call, so refuse it at startup instead. A person picks those for one task (KAN-626).
     for mode, cfg in (("DESKTOP", desktop), ("BROWSER", browser)):
         if cfg.backend == "model":
             errors.extend(f"{mode.lower()} backend=model: {problem}" for problem in _model_profile_problems(mode.lower()))
@@ -74,20 +72,12 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
         model = cfg.primary_model
         if model and not model.strip().lower().startswith("gemini-"):
             errors.append(
-                f"OPERON_{mode}_MODEL={model!r} is not a Gemini model; Operon runs Gemini only "
-                f"(remove it from .env to use {_DEFAULT_MODEL})"
+                f"OPERON_{mode}_MODEL={model!r} is not a Gemini model, and the default must be one "
+                f"(remove it from .env to use {_DEFAULT_MODEL}; pick a Claude or GPT model for a task instead)"
             )
-    errors.extend(_stuck_model_problems(settings.stuck_model))
+    if problem := stuck_model_problem(settings.stuck_model):
+        errors.append(problem)
     return errors
-
-
-def _stuck_model_problems(model: str) -> list[str]:
-    """OPERON_STUCK_MODEL must be a priced Gemini model: an unpriced one would count $0 against the dollar cap."""
-    if not model:
-        return []
-    if not model.startswith("gemini-") or catalog().price("gemini", model, date.today()) is None:
-        return [f"OPERON_STUCK_MODEL={model!r} is not a Gemini model with a price in the model catalog"]
-    return []
 
 
 def _model_profile_problems(environment: str) -> list[str]:

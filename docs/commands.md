@@ -21,6 +21,8 @@ The full list, as typed on Windows:
 .venv\Scripts\operon serve
 .venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan] [--model ID]
 .venv\Scripts\operon run --request "task"
+# --model ID: a Gemini, Claude or GPT model for this task (the ids are in /app/api/defaults). Claude and GPT need their
+# own key (`operon keys set ANTHROPIC_API_KEY` or OPENAI_API_KEY, or .env) and work from the screen only (no files).
 .venv\Scripts\operon open [--run RUN_ID]   # KAN-389: open the Run room page (start and watch a run) in the browser; the key goes in the URL fragment, never printed
 .venv\Scripts\operon app [--port N] [--start-with-windows on|off]   # KAN-405: the Run room in its own pywebview window (pip install operon-agent[app]); starts and stops the API on loopback
 # KAN-103 part 2 (OPERON_SECRETS=on): the model types {{secret:NAME}} and never sees the value; the value is asked for hidden

@@ -75,6 +75,16 @@ def lose_a_stop_while_operon_runs():
     main.task_spend = spend
 
 
+def lose_a_stop_as_operon_starts():
+    # After the last check before operon, and before run_in_group's own handler: only the check at every poll sees it.
+    main = sys.modules["__main__"]
+    run_in_group = main.run_in_group
+    def run(*args, **kwargs):
+        lose_a_stop()
+        return run_in_group(*args, **kwargs)
+    main.run_in_group = run
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -121,6 +131,8 @@ class DesktopEnv:
             lose_a_stop()
         if self.behaviour().get("operon") == "lose a stop":
             lose_a_stop_while_operon_runs()
+        if self.behaviour().get("operon start") == "lose a stop":
+            lose_a_stop_as_operon_starts()
         if self.behaviour().get("setup") == "error":
             raise RuntimeError(task_config["instruction"])
         if self.behaviour().get("setup") == "odd":
@@ -619,7 +631,7 @@ def test_kan_649_a_stop_lost_in_a_weakref_callback_still_ends_the_run(
 
 
 @posix
-@pytest.mark.parametrize("where", ["setup", "operon", "evaluate"])
+@pytest.mark.parametrize("where", ["setup", "operon start", "operon", "evaluate"])
 def test_kan_649_a_stop_the_worker_lost_still_ends_it(world: World, capfd: pytest.CaptureFixture[str],
                                                       where: str) -> None:
     world.mode(cost=0.2, hang=where != "evaluate")  # hang: a started operon writes "pids"
@@ -629,9 +641,13 @@ def test_kan_649_a_stop_the_worker_lost_still_ends_it(world: World, capfd: pytes
     assert not (world.repo / "probe" / "task_env_002").exists()  # no other task was started
     if where == "setup":
         assert not (world.fake / "pids").exists()  # no paid operon was started
+    elif where == "operon start":
+        assert not (world.repo / "probe" / "running_at_evaluate").exists()  # stopped at a poll, not at the time limit
+        if (world.fake / "pids").exists():  # the first poll can come before operon wrote them
+            all_gone(world)
     elif where == "operon":
         all_gone(world)
-        assert not (world.repo / "probe" / "running_at_evaluate").exists()  # stopped, not timed out and scored
+        assert not (world.repo / "probe" / "running_at_evaluate").exists()
         assert world.report()[0]["results"][0]["cost_usd"] == 0.2  # money already spent is still counted
     else:
         assert world.report()[0]["results"][0]["status"] == "passed"  # a finished score is kept

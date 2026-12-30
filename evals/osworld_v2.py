@@ -163,6 +163,24 @@ class _Alarm(BaseException):
     """Not an ``Exception``, so OSWorld's own retry loops cannot swallow a time limit."""
 
 
+class StopAsked:
+    """The signal handler of a run. The first signal raises ``KeyboardInterrupt``; a later one never does, so it cannot
+    break the clean-up. Python drops an exception raised while it runs a weakref callback or a ``__del__``, so the
+    signal is also remembered, and every wait calls ``check`` to raise what was dropped (KAN-649)."""
+
+    def __init__(self) -> None:
+        self.asked = False
+
+    def handle(self, *_: Any) -> None:
+        if not self.asked:
+            self.asked = True
+            raise KeyboardInterrupt
+
+    def check(self) -> None:
+        if self.asked:
+            raise KeyboardInterrupt
+
+
 @contextlib.contextmanager
 def time_limit(seconds: float, error: type[Exception]) -> Iterator[None]:
     """Raise ``error`` when the block takes longer than ``seconds``. Main thread, POSIX; no limit elsewhere."""
@@ -346,9 +364,12 @@ def kill_recorded_worker(private: Path) -> None:
 
 
 def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool], demo_recording: str = "",
-               operon_python: str = "") -> Callable[..., subprocess.CompletedProcess]:
+               operon_python: str = "",
+               check_stop: Callable[[], None] = lambda: None) -> Callable[..., subprocess.CompletedProcess]:
     """A ``subprocess.run`` for ``bench_runner.run_one`` that stops operon at the task's cost cap or time limit,
-    with its whole process group. ``demo_recording`` replaces the model by a free replay of that recording."""
+    with its whole process group. ``demo_recording`` replaces the model by a free replay of that recording.
+    ``check_stop`` raises when a stop was asked for; it is called before operon starts, at every poll and when
+    operon has ended."""
 
     def run(cmd: list[str], *, env: dict[str, str] | None = None, timeout: float | None = None,
             **_: Any) -> subprocess.CompletedProcess:
@@ -356,12 +377,16 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
             cmd = [operon_python, "-m", "evals.replay", "play", demo_recording, "--osworld-url",
                    (env or {})[SPEC.url_var], "--json"]
         def over() -> bool:
+            check_stop()
             if task_spend(runs_root) + (task_lost(runs_root).get("lost_call_max_usd") or 0.0) < cap_usd:
                 return False
             capped.append(True)
             return True
 
-        return run_in_group(cmd, env=env, timeout=timeout, stop_when=over, poll_s=poll_s)
+        check_stop()  # a stop lost during the task's setup must not start a paid operon
+        done = run_in_group(cmd, env=env, timeout=timeout, stop_when=over, poll_s=poll_s)
+        check_stop()  # a stop kills operon first, which ends the wait before the next poll
+        return done
 
     return run
 
@@ -383,7 +408,8 @@ def count_steps(runs_root: Path) -> int:
 
 
 def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict[str, str],
-             load: Callable[[str], Any], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
+             load: Callable[[str], Any], *, runs_root: str, logs_dir: str,
+             check_stop: Callable[[], None] = lambda: None) -> dict[str, Any]:
     number = task["id"]
     task_runs = Path(runs_root) / number
     task_runs.mkdir(parents=True, exist_ok=True)
@@ -392,7 +418,7 @@ def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict
     capped: list[bool] = []
     replayed: list[str] = []
     runner = capped_run(task_runs, cfg["max_task_cost_usd"], cfg["cost_poll_s"], capped,
-                        cfg["demo_recording"], cfg["operon_python"])
+                        cfg["demo_recording"], cfg["operon_python"], check_stop)
 
     def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         done = runner(cmd, **kwargs)
@@ -442,11 +468,8 @@ def worker() -> int:
     with open(os.devnull, "rb") as null:
         os.dup2(null.fileno(), 0)  # task code must not be able to read the keys again
 
-    def stop(*_: Any) -> None:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second signal must not break the clean-up
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, stop)
+    stop = StopAsked()
+    signal.signal(signal.SIGTERM, stop.handle)
     cfg, keys = job["config"], job["keys"]
     private = Path(cfg["private"])
     stage = private / "stage"
@@ -465,10 +488,16 @@ def worker() -> int:
     def task_env(task_config: Any) -> Any:
         return make_env(cfg["vm_image"], str(private / "cache"), task_config)
 
+    def stop_before(_task: dict[str, str]) -> bool:
+        stop.check()
+        return False
+
     code = run_suite(
         SPEC, args, tasks, suite_size=job["suite_size"], model_id=model_id,
         env_factory=lambda: TaskEnv(task_env, cfg["setup_timeout"], cfg["evaluate_timeout"]),
-        run_task=lambda env, task, **dirs: run_task(env, task, cfg, keys, load_task_from_file, **dirs),
+        run_task=lambda env, task, **dirs: run_task(env, task, cfg, keys, load_task_from_file,
+                                                check_stop=stop.check, **dirs),
+        stop_before=stop_before,
         reserve_usd=cfg["max_task_cost_usd"],
         charge_cut_offs=not cfg["demo_recording"])  # the demo replays a recording: there is no model call to lose
     stage.write_text("finished", encoding="utf-8")
@@ -532,7 +561,7 @@ def _tree(hub: tasks_tool.Hub, folder: str, number: str) -> list[dict[str, Any]]
 
 
 def _download(opener: Any, token: str, url: str, target: Path, entry: dict[str, Any],
-              sleep: Callable[[float], None]) -> bool:
+              sleep: Callable[[float], None], check_stop: Callable[[], None] = lambda: None) -> bool:
     """Stream one asset to ``target`` and check the size and hash the tree gave. False after the last try."""
     lfs = entry.get("lfs") or {}
     size = lfs.get("size", entry.get("size"))
@@ -546,6 +575,7 @@ def _download(opener: Any, token: str, url: str, target: Path, entry: dict[str, 
         try:
             with opener.open(request, timeout=tasks_tool.TIMEOUT_S) as response, target.open("wb") as out:
                 while chunk := response.read(1 << 20):
+                    check_stop()
                     done += len(chunk)
                     if done > (size if isinstance(size, int) else ASSET_LIMIT_BYTES):
                         break
@@ -578,14 +608,17 @@ def _released_hashes(repo: Path) -> dict[str, Any]:
 
 
 def fetch_tasks(repo: Path, subset: list[dict[str, str]], numbers: list[str], private: Path, hub: tasks_tool.Hub,
-                opener: Any, token: str, sleep: Callable[[float], None]) -> None:
-    """Download the chosen tasks and their assets into ``private``; every message holds only numbers."""
+                opener: Any, token: str, sleep: Callable[[float], None],
+                check_stop: Callable[[], None] = lambda: None) -> None:
+    """Download the chosen tasks and their assets into ``private``; every message holds only numbers. ``check_stop``
+    raises when a stop was asked for; it is called before every task and asset file."""
     hashes = _released_hashes(repo)
     index = tasks_tool.Index(repo)
     pinned = {t["number"]: t["sha256"] for t in subset}
     wanted: dict[str, list[str]] = {}  # folder -> the task numbers that use it
     named: dict[str, set[str]] = {}
     for number in numbers:
+        check_stop()
         name = f"task_{number}.py"
         expected = hashes.get(name)
         if not expected or expected["sha256"] != pinned[number]:
@@ -609,6 +642,7 @@ def fetch_tasks(repo: Path, subset: list[dict[str, str]], numbers: list[str], pr
     total = 0
     for folder, users in sorted(wanted.items()):
         for entry in _tree(hub, folder, users[0]):
+            check_stop()
             path = str(entry.get("path", ""))
             total += int(entry.get("size") or 0)
             if not _inside(folder, path) or total > ASSET_LIMIT_BYTES:
@@ -616,7 +650,7 @@ def fetch_tasks(repo: Path, subset: list[dict[str, str]], numbers: list[str], pr
             target = assets / path
             target.parent.mkdir(parents=True, exist_ok=True)
             url = tasks_tool._resolve_url(tasks_tool.ASSETS_REPO, tasks_tool.ASSETS_COMMIT, path)
-            if not _download(opener, token, url, target, entry, sleep):
+            if not _download(opener, token, url, target, entry, sleep, check_stop):
                 raise tasks_tool.Stopped(f"task {users[0]}: an asset could not be downloaded and checked")
     for number, paths in named.items():
         if not all((assets / p).exists() or (assets / unquote(p)).exists() for p in paths):
@@ -940,9 +974,11 @@ def task_line(row: dict[str, Any]) -> str:
 
 
 def run_child(job: dict[str, Any], private: Path, numbers: list[str], poll_s: float,
-              snapshot: Callable[[], Any]) -> int:
+              snapshot: Callable[[], Any], check_stop: Callable[[], None]) -> int:
     """Start the child, print a safe line per finished task while it runs, and return its exit code. ``snapshot``
-    saves the public report as it stands: at every poll, and first of all when the run is stopped."""
+    saves the public report as it stands: at every poll, and first of all when the run is stopped. ``check_stop``
+    raises when a stop was asked for: before the child starts and at every poll."""
+    check_stop()
     printed = 0
     with (private / "child.log").open("wb") as log:
         proc = subprocess.Popen([sys.executable, "-P", "-m", "evals.osworld_v2", "--worker"], stdin=subprocess.PIPE,
@@ -961,6 +997,7 @@ def run_child(job: dict[str, Any], private: Path, numbers: list[str], poll_s: fl
                     running = False
                 except subprocess.TimeoutExpired:
                     pass
+                check_stop()
                 rows = read_raw(private).get("results", [])
                 for row in rows[printed:]:
                     if safe := public_row(row, numbers):
@@ -1112,20 +1149,16 @@ def cleanup(private: Path) -> int:
 
 
 @contextlib.contextmanager
-def stop_signals() -> Iterator[None]:
-    """A signal that would end the process raises ``KeyboardInterrupt`` instead, once, so clean-up runs."""
+def stop_signals() -> Iterator[StopAsked]:
+    """A signal that would end the process raises ``KeyboardInterrupt`` instead, once, so clean-up runs. The block calls
+    ``check`` on what this yields wherever it waits: the raise itself can be lost (``StopAsked``)."""
     handled = [signal.SIGINT, signal.SIGTERM]
     if sys.platform != "win32":
         handled.append(signal.SIGHUP)
-
-    def stop(*_: Any) -> None:
-        for number in handled:  # a second signal must not break the clean-up
-            signal.signal(number, signal.SIG_IGN)
-        raise KeyboardInterrupt
-
-    previous = {number: signal.signal(number, stop) for number in handled}
+    stop = StopAsked()
+    previous = {number: signal.signal(number, stop.handle) for number in handled}
     try:
-        yield
+        yield stop
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
@@ -1136,13 +1169,19 @@ def run_fetch(args: argparse.Namespace, subset: list[dict[str, str]], numbers: l
     """Download and check the chosen tasks into a new private folder. Prints counts only; a failure deletes it."""
     private: Path | None = None
     done = False
-    with stop_signals():
+    with stop_signals() as stop:
+        def pause(seconds: float) -> None:
+            sleep(seconds)
+            stop.check()
+
         try:
             private = make_private(private_path(args.work_dir).parent)
             opener = opener or urllib.request.build_opener(tasks_tool.Redirects())
             with warnings.catch_warnings():  # a parser warning repeats characters of the task
                 warnings.simplefilter("ignore")
-                fetch_tasks(repo, subset, numbers, private, tasks_tool.Hub(token, opener, sleep), opener, token, sleep)
+                fetch_tasks(repo, subset, numbers, private, tasks_tool.Hub(token, opener, pause), opener, token, pause,
+                            stop.check)
+            stop.check()
             write_manifest(private, numbers)
             done = True
             print(f"{len(numbers)} tasks downloaded and checked.", flush=True)
@@ -1178,12 +1217,12 @@ def print_demo_log(private: Path) -> None:
 
 def run_parent(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[str], repo: Path,
                keys: dict[str, str]) -> int:
-    with stop_signals():
-        return _run(args, subset, numbers, repo, keys)
+    with stop_signals() as stop:
+        return _run(args, subset, numbers, repo, keys, stop.check)
 
 
 def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[str], repo: Path,
-         keys: dict[str, str]) -> int:
+         keys: dict[str, str], check_stop: Callable[[], None]) -> int:
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     private: Path | None = None
     stage = "private folder"
@@ -1213,7 +1252,7 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         report_file = PublicReport(Path(args.out), private, args, numbers, len(subset), started_at)
         code, stopped = -1, False
         try:
-            code = run_child(job, private, numbers, min(1.0, args.cost_poll_s), report_file.save)
+            code = run_child(job, private, numbers, min(1.0, args.cost_poll_s), report_file.save, check_stop)
         except KeyboardInterrupt:
             stopped = True
         stage = "report"

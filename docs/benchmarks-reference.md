@@ -5,7 +5,7 @@ Benchmarks cost real credits: run only when asked. A paid workflow run cannot be
 Every paid workflow's free check refuses a `max_cost_usd` of 0, empty or not a number (the runners read 0 as "no cap";
 by hand 0 still means that). Started by hand, `osworld-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml` and
 `webgames.yml` also take `max_task_cost_usd` (empty: no separate task cap), passed on as `--max-task-cost-usd` (KAN-507).
-A model key is set only on the steps that check or use it, except that `mind2web.yml`'s `check-grader` and `grade` jobs
+A model key is set only on the steps that check or use it, except that `mind2web.yml`'s `check-grader` and `grade` jobs (and the dry-run jobs of the browser benchmarks and grounding)
 still hold `OPENAI_API_KEY` for the whole job.
 Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),

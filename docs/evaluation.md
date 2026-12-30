@@ -387,8 +387,8 @@ tasks that did not pass), adds each run's score range and change vs the previous
 cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), and posts a Slack alert only for critical problems: a run that hit its
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
-Run the workflow by hand to import older runs. Scores are imported only from runs on `main`: a run on another
-branch has no report imported (only its cost record is saved). The dashboard's Cost tab shows what Operon is charged each
+Run the workflow by hand to import older runs. Scores are imported only from runs on `main` of this repository: a run on another
+branch or from a fork has no report imported (only its cost record is saved). The dashboard's Cost tab shows what Operon is charged each
 month, typed into the bill storage (KAN-514); it does not count test runs. See
 [dashboard/README.md](../dashboard/README.md).
 

@@ -21,7 +21,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # price, and the model cost of the reports imported from it, with a report or without.
 # Both secrets are optional: without them the results are imported on their own.
 # Scores come only from runs on main (KAN-408, Vickey): a followed run, or one in run_ids, whose head branch is not the
-# default branch has no report imported (a warning, not a failure). Its run_costs row is still saved.
+# default branch has no report imported (a warning, not a failure). Its run_costs row is still saved. A fork's branch
+# can be named main too, so a run_ids run must also have this repository as its head repository.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
 # last: 14 days, OSWorld full list reports 90) or reports committed at a git ref (backfill_ref;
@@ -193,6 +194,12 @@ jobs:
             # Scores only from runs on main (KAN-408).
             if [ "$head_branch" != "$DEFAULT_BRANCH" ]; then
               echo "::warning::Run $run_id did not run on the default branch, so its reports are not imported."
+              continue
+            fi
+            # A fork PR's run from the fork's own main has that branch name too; the automatic import refuses forks as well.
+            head_repo=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.head_repository.full_name') || head_repo=""
+            if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+              echo "::warning::Run $run_id is from a fork, or its head repository could not be read, so its reports are not imported."
               continue
             fi
             # Click-accuracy keeps head_sha because it is the ref it ran. An OSWorld run takes the commit recorded in its own report instead.

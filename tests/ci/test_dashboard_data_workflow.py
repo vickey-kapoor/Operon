@@ -92,6 +92,7 @@ def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screen
     tools.mkdir()
     (tools / "gh").write_text(
         '#!/usr/bin/env bash\n'
+        'if [ "$1" = api ] && [[ "$*" == *head_repository* ]]; then echo "$GITHUB_REPOSITORY"; fi\n'
         'if [ "$1 $2" = "run view" ]; then printf "https://x/7\\tworkflow_dispatch\\tabc\\tmain\\tRun OSWorld\\n"; fi\n'
         'if [ "$1 $2" = "run download" ]; then mkdir -p "$RUNNER_TEMP/artifacts/7"; fi\n',
         encoding="utf-8",
@@ -116,13 +117,22 @@ def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screen
     assert "" not in args
 
 
-def _run_import(tmp_path: Path, step_name: str, branches: dict[str, str]) -> tuple[list[str], list[str], str]:
+def _run_import(
+    tmp_path: Path, step_name: str, branches: dict[str, str], repos: dict[str, str] | None = None
+) -> tuple[list[str], list[str], str]:
     """Run an import step in bash with a fake gh and python3: (run ids downloaded, run ids imported, output)."""
     step = next(s for s in DOC["jobs"]["import"]["steps"] if s.get("name") == step_name)
     tools = tmp_path / "bin"
     tools.mkdir()
     (tools / "gh").write_text(
         '#!/usr/bin/env bash\n'
+        'if [ "$1" = api ] && [[ "$*" == *head_repository* ]]; then\n'
+        '  id="${2##*/}"\n'
+        '  if [ -f "$REPOS/$id" ]; then repo="$(cat "$REPOS/$id")"; else repo="$GITHUB_REPOSITORY"; fi\n'
+        '  if [ "$repo" = error ]; then echo \'{"message":"Not Found"}\'; exit 1; fi\n'
+        '  printf \'{"head_repository":{"full_name":"%s"}}\' "$repo" | jq -r "${@: -1}"\n'
+        '  exit 0\n'
+        'fi\n'
         'if [ "$1" = api ]; then exit 0; fi\n'
         'if [ "$1 $2" = "run view" ]; then\n'
         '  branch="$(cat "$BRANCHES/$3")"\n'
@@ -139,12 +149,15 @@ def _run_import(tmp_path: Path, step_name: str, branches: dict[str, str]) -> tup
     (tmp_path / "branches").mkdir()
     for run_id, branch in branches.items():
         (tmp_path / "branches" / run_id).write_text(branch, encoding="utf-8")
+    (tmp_path / "repos").mkdir()
+    for run_id, repo in (repos or {}).items():
+        (tmp_path / "repos" / run_id).write_text(repo, encoding="utf-8")
     (tmp_path / "rt").mkdir()
     first = next(iter(branches))
     env = {
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
         "GITHUB_REPOSITORY": "o/r", "BLOB_CLEANUP": "dry-run", "SCREENS": "true", "DEFAULT_BRANCH": "main",
-        "BRANCHES": str(tmp_path / "branches"), "DOWNLOADS": str(tmp_path / "downloads"),
+        "REPOS": str(tmp_path / "repos"), "BRANCHES": str(tmp_path / "branches"), "DOWNLOADS": str(tmp_path / "downloads"),
         "IMPORTS": str(tmp_path / "imports"), "RUN_IDS": " ".join(branches), "RUN_ID": first,
         "HEAD_BRANCH": branches[first], "RUN_URL": "u", "GIT_SHA": "abc",
     }
@@ -186,6 +199,18 @@ def test_a_requested_import_skips_the_runs_of_other_branches(tmp_path: Path) -> 
     assert downloads == imports == ["8", "10"]
     for run_id in ("7", "9"):
         assert f"::warning::Run {run_id} did not run on the default branch" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("jq"), reason="runs the workflow step in bash with jq")
+def test_a_requested_import_skips_a_fork_run_from_the_forks_own_main(tmp_path: Path) -> None:
+    """KAN-408: a fork's branch can be named main, so the branch alone does not show the run is this repository's."""
+    downloads, imports, out = _run_import(
+        tmp_path, "Import the requested runs", dict.fromkeys(("7", "8", "9", "10"), "main"),
+        repos={"7": "someone/r", "9": "error", "10": ""},
+    )
+    assert downloads == imports == ["8"]
+    for run_id in ("7", "9", "10"):
+        assert f"::warning::Run {run_id} is from a fork, or its head repository could not be read" in out
 
 
 def test_the_sanity_workflows_name_is_the_same_wherever_it_is_followed() -> None:

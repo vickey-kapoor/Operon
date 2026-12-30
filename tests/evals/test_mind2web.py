@@ -1584,6 +1584,7 @@ def test_only_the_download_step_of_the_grade_job_holds_the_github_token() -> Non
 
 
 FAKE_GH = '''#!/usr/bin/env bash
+if [ "$1" = api ] && [[ "$*" == *head_repository* ]]; then echo "$GITHUB_REPOSITORY"; exit 0; fi
 if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; [ -n "$LIST_FAIL" ] && exit 1; exit 0; fi
 if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tmain\tW\n'; exit 0; fi
 if [ "$1" = run ] && [ "$2" = download ]; then

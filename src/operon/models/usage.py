@@ -34,7 +34,8 @@ class ModelUsage(StrictModel):
     # The billed requests summed into this record (zoom turns, retries). Whatever merges records adds it (KAN-521).
     request_count: int = Field(default=1, ge=1)
     # KAN-543: requests that may have reached the provider and returned no usage, and the most they can have cost.
-    # None: this client does not track them (OpenAI's Responses client and Anthropic's do), which is not the same as 0.
+    # None: this client does not track them, which is not the same as 0. OpenAI's Responses, Anthropic, Gemini computer
+    # use and the open-weight (OpenAI-compatible) clients do; the text-only Gemini client (clients/gemini.py) does not.
     # ``request_count`` counts them too; ``lost_call_max_usd`` is for spending caps only, never part of the cost.
     lost_calls: int | None = Field(default=None, ge=0)
     lost_call_max_usd: float | None = Field(default=None, ge=0)

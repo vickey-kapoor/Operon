@@ -1361,4 +1361,5 @@ def format_report(report: dict[str, Any]) -> str:
             lines.append(f"  Answer: {shown_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
     # Model, provider and page text can hold ESC or bidi characters that would rewrite the lines above them.
-    return show_hidden("\n".join(lines).replace("\r\n", "\n"), keep="\n\t")
+    # The two joiners stay: emoji and Persian text need them, and they cannot erase or reorder a line.
+    return show_hidden("\n".join(lines).replace("\r\n", "\n"), keep="\n\t\u200c\u200d")

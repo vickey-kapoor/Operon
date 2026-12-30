@@ -22,7 +22,12 @@ from operon.api.answer_text import shown_answer
 from operon.api.plan_view import plan_field
 from operon.core.paths import safe_run_dir
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import WITHHELD, mask_for_api, says_more_than_secrets
+from operon.core.secret_text import (
+    REDACTED,
+    WITHHELD,
+    mask_for_api,
+    says_more_than_secrets,
+)
 from operon.core.settings import get_settings
 from operon.models.common import ModelErrorKind, RunFailureCause, RunStatus
 from operon.models.policy import ActionType
@@ -222,7 +227,9 @@ def _quoted(text: str) -> tuple[str, bool]:
         return "", False
     if len(plain) <= _QUOTE_LIMIT:
         return plain, False
-    return plain[: _QUOTE_LIMIT - 1].rstrip() + "…", True
+    end = _QUOTE_LIMIT - 1
+    mark = plain.find(REDACTED, end - len(REDACTED) + 1, end + len(REDACTED) - 1)  # a mark the cut would split
+    return plain[: end if mark < 0 else mark].rstrip() + "…", True
 
 
 def _gave_up_reason(detail: str) -> tuple[str, bool] | None:

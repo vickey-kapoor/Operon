@@ -51,6 +51,7 @@ from operon.clients.gemini import GeminiHttpClient
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.core import vault
 from operon.core.paths import prompts_dir
+from operon.core.secret_text import REDACTED
 from operon.models.capture import CaptureFrame
 from operon.models.common import (
     ModelErrorKind,
@@ -316,6 +317,12 @@ def test_a_long_reason_is_cut_and_points_below(length) -> None:
     assert text.endswith(f"{TRY_AGAIN} What it said is in the report below.")
 
 
+@pytest.mark.parametrize("before", range(192, 199))  # every place where the cut lands inside the mark
+def test_a_long_reason_is_never_cut_inside_a_mask_mark(before) -> None:
+    text = _note(_gave_up(GAVE_UP_PREFIX + "a" * before + REDACTED + "b" * 20))["text"]
+    assert text[text.index("“") + 1:text.index("”")] == "a" * before + "…"
+
+
 def test_a_reason_is_one_plain_line_with_nothing_hidden() -> None:
     detail = f"{GAVE_UP_PREFIX}# No **shop** here\n\n<b>at</b> all\u202e.\n{{n}}"
     assert _note(_gave_up(detail))["text"] == f"It said: “No shop here <b>at</b> all\\u202e. {{n}}” {TRY_AGAIN}"
@@ -472,6 +479,13 @@ def test_the_terminal_report_holds_nothing_hidden() -> None:
     text = frontdoor.format_report(_report(record, plan=plan, loop_flag=bad, timeline=[]))
     assert not {"\x1b", "\u202e", "\r"} & set(text) and "\\x1b[2J\\u202e\\ry" in text
     assert "\n  [>] " in text  # its own line breaks stay
+
+
+def test_the_terminal_keeps_the_joiners_of_emoji_and_persian_text() -> None:
+    joined = "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"
+    record = AgentState(run_id="r", intent=joined, status=RunStatus.FAILED)
+    text = frontdoor.format_report(_report(record, summary="a\u200bb\u200ec"))
+    assert joined in text and "a\\u200bb\\u200ec" in text  # other invisible characters stay written out
 
 
 def test_the_terminal_prints_a_quoted_reason_once() -> None:

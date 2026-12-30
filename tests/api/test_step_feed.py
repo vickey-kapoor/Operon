@@ -148,6 +148,24 @@ def test_tool_cards_say_whether_the_step_needed_approval(run: Path) -> None:
     assert later["approval"] == "not_needed"  # an unrelated later step is not covered by that approval
 
 
+def test_a_ran_tool_card_shows_the_exact_command_and_path(run: Path) -> None:
+    """KAN-501: nothing is joined, hidden characters are written out, and a stored secret stays masked."""
+    command = f"echo  a # b\n\trm x\u202e {SECRET}"
+    shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": command})
+    write = _act(action_type=ActionType.TOOL, tool="write_file",
+                 tool_args={"path": f"/tmp/A  b\n{SECRET}.txt", "content": "not shown"})
+    long = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "x\n" * 300})
+    _write(run, [
+        _row(run, 1, shell, outputs=[ToolOutput(tool="run_shell", ok=True, output="a")]),
+        _row(run, 2, write, outputs=[ToolOutput(tool="write_file", ok=True, output="ok")]),
+        _row(run, 3, long, outputs=[ToolOutput(tool="run_shell", ok=True, output="a")]),
+    ])
+    ran = [step["tools"][0]["ran"] for step in _steps(run)]
+    assert ran[0] == "run_shell: echo  a # b\n\trm x\\u202e [secret]"
+    assert ran[1] == "write_file: /tmp/A  b\\n[secret].txt"
+    assert len(ran[2]) == step_feed.RAN_LIMIT and ran[2].endswith("\u2026")
+
+
 def test_an_approval_marks_the_first_logged_step_after_it_even_with_no_pause_row(run: Path) -> None:
     shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "echo hi"})
     out = [ToolOutput(tool="run_shell", ok=True, output="hi")]

@@ -356,13 +356,15 @@ def vm_spans(jobs: list[dict]) -> list[tuple[datetime, datetime]] | None:
     def named(prefix: str) -> list[dict]:
         return [j for j in jobs if _leaf(j).startswith(prefix) and j.get("completed_at") and j.get("conclusion") != "skipped"]
 
-    stops = [j for j in named(VM_STOP_JOB) if j.get("conclusion") == "success"]
+    stops = [(j, _when(j["completed_at"])) for j in named(VM_STOP_JOB) if j.get("conclusion") == "success"]
+    # KAN-471: a start job that did not finish stops the VM itself, long before its stop job may run.
+    stops += [(j, _when(j["stopped_vm_at"])) for j in named(VM_START_JOB) if j.get("stopped_vm_at")]
     spans = []
     for start in named(VM_START_JOB):
         if not start.get("seconds"):
             continue
         begin = _when(start["completed_at"]) - timedelta(seconds=start["seconds"])
-        ends = [end for j in stops if _caller(j) == _caller(start) and (end := _when(j["completed_at"])) >= begin]
+        ends = [end for j, end in stops if _caller(j) == _caller(start) and end >= begin]
         if not ends:
             return None
         spans.append((begin, min(ends)))
@@ -430,16 +432,21 @@ def _began(job: dict) -> datetime | None:
 
 
 def widest_spans(jobs: list[dict], created: datetime | None) -> list:
-    """The longest a run whose VM time is unknown could have held the VM: from its first start to its last job, and to
-    Google's own limit when a start has no successful stop."""
+    """The longest a run whose VM time is unknown could have held the VM: from its first start to its last job (or to
+    the last start's own stop, when every start stopped itself), and to Google's own limit when a start has no
+    successful stop."""
     starts = _vm_jobs(jobs, VM_START_JOB)
     begins = [b for j in starts if (b := _began(j))] or ([created] if created else [])
     if not begins:
         return []
     stops = [j for j in _vm_jobs(jobs, VM_STOP_JOB) if j.get("conclusion") == "success" and j.get("completed_at")]
     stopped = len(jobs) < STORED_JOBS and bool(starts) and all(
-        (b := _began(s)) and any(_caller(j) == _caller(s) and _when(j["completed_at"]) >= b for j in stops) for s in starts)
+        s.get("stopped_vm_at")
+        or (b := _began(s)) and any(_caller(j) == _caller(s) and _when(j["completed_at"]) >= b for j in stops)
+        for s in starts)
     end = max([_when(j["completed_at"]) for j in jobs if j.get("completed_at")] or [min(begins)])
+    if stopped:  # a start that stopped itself held the VM no longer, however late the run's other jobs ended
+        end = max(_when(s["stopped_vm_at"]) if s.get("stopped_vm_at") else end for s in starts)
     return [(min(begins), end if stopped else max(end, max(begins) + MAX_VM_ON))]
 
 

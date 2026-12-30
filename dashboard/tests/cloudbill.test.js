@@ -56,7 +56,7 @@ async function call(handler) {
 const item = (group, name, usd, over) => ({ group, item: name, usd, basis: "from you", counted: true, note: "made up", ...over });
 const december = () => ({
   month: "2026-12", updated_at: "2026-12-10T00:00:00Z", cap_usd: 80,
-  items: [item("Model APIs", "Google Cloud Gemini", 3), item("Cloud", "Google Cloud VM", 4), item("Cloud", "Google Cloud disk", 5),
+  items: [item("Model APIs", "Gemini", 3), item("Cloud", "Google Cloud VM", 4), item("Cloud", "Google Cloud disk", 5),
     item("Cloud", "Azure", 6), item("Cloud", "Example cloud", 7)],
 });
 // The UTC days from `first` through `last`, as the route's `days`.
@@ -76,7 +76,7 @@ test("the billed cost replaces the typed items of that provider, one line per se
   const { status, body } = await call(bill);
   assert.equal(status, 200);
   const [month] = body.months;
-  assert.deepEqual(month.items.map((i) => i.item), ["Google Cloud Gemini", "Google Cloud", "Azure", "Example cloud"]);
+  assert.deepEqual(month.items.map((i) => i.item), ["Gemini", "Google Cloud", "Azure", "Example cloud"]);
   const google = month.items[1];
   assert.deepEqual([google.group, google.usd, google.basis, google.counted], ["Cloud", 1.73, "billed", true]);
   assert.deepEqual(google.lines, [{ name: "Compute Engine", usd: 1.23 }, { name: "Networking", usd: 0.5 }]);
@@ -178,7 +178,8 @@ test("a month whose only Google records are Gemini keeps what was typed", async 
   typed = { "bill_2026-12": december() };
   cloud = [row("google", "Gemini API", 9)];
   const { body } = await call(bill);
-  assert.deepEqual(body.months[0].items, december().items);
+  assert.deepEqual(body.months[0].items.slice(1), december().items.slice(1));
+  assert.equal(body.months[0].group_notes, undefined);
 });
 
 test("runcosts still sends the estimates when the billed table cannot be read", async () => {
@@ -193,7 +194,7 @@ test("records that start after day 1 do not replace a typed amount, and the note
   typed = { "bill_2026-12": december() };
   cloud = [row("google", "Compute Engine", 1, { first_day: "2026-12-09" }), row("azure", "Storage", 2)];
   const [month] = (await call(bill)).body.months;
-  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Google Cloud Gemini", 3], ["Google Cloud VM", 4],
+  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Gemini", 3], ["Google Cloud VM", 4],
     ["Google Cloud disk", 5], ["Azure", 2], ["Example cloud", 7]]);
   assert.equal(month.items[1].note, "made up Google's billing records start Dec 9, so the typed amount stays.");
   assert.equal(month.items[0].note, "made up"); // Model APIs is not a Cloud item
@@ -211,7 +212,7 @@ test("records that start before the month's first day are not a part of it", asy
   typed = { "bill_2026-12": december() };
   cloud = [row("google", "Compute Engine", 1, { first_day: "2026-11-30" })];
   const [month] = (await call(bill)).body.months;
-  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Google Cloud Gemini", 3], ["Google Cloud", 1],
+  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Gemini", 3], ["Google Cloud", 1],
     ["Azure", 6], ["Example cloud", 7]]);
 });
 
@@ -282,4 +283,100 @@ test("a note on a typed amount does not move the month's updated_at, a billed it
   assert.equal((await call(bill)).body.months[0].updated_at, "2026-12-10T00:00:00Z");
   cloud.push(row("azure", "Storage", 2));
   assert.equal((await call(bill)).body.months[0].updated_at, "2026-12-27T10:11:00Z");
+});
+
+// The typed December bill with this Gemini item, after these records.
+async function gemini(typedItem, rows = [row("google", "Gemini API", 6), row("google", "Generative Language API", 4)]) {
+  typed = { "bill_2026-12": { ...december(), items: [item("Model APIs", "Gemini", 3, typedItem), item("Model APIs", "Example model", 2)] } };
+  cloud = rows;
+  const { body } = await call(bill);
+  assert.deepEqual(body.skipped, []); // a typed breakdown must add up to its typed amount, or the month is left out
+  return body.months[0];
+}
+const part = (name, usd) => ({ name, usd });
+
+test("complete records replace the typed Gemini item with the billed amount, keeping its title", async () => {
+  const month = await gemini({ title: "Gemini, made up" });
+  assert.deepEqual(month.items.map((i) => i.item), ["Gemini", "Example model"]);
+  assert.deepEqual(month.items[0], {
+    group: "Model APIs", item: "Gemini", usd: 10, basis: "billed", counted: true, title: "Gemini, made up",
+    note: "From Google's billing records, Dec 1 to Dec 26. Use paid by credit is counted in full.",
+  });
+  assert.equal(month.updated_at, "2026-12-27T10:11:00Z");
+});
+
+test("an unknown typed Gemini amount is replaced by the billed one", async () => {
+  const month = await gemini({ usd: null, basis: "unknown" });
+  assert.deepEqual([month.items[0].usd, month.items[0].basis], [10, "billed"]);
+});
+
+test("records that are not complete keep the typed Gemini item and say why", async () => {
+  const month = await gemini({}, [row("google", "Gemini API", 6, { last_day: "2026-12-03" })]);
+  assert.deepEqual([month.items[0].usd, month.items[0].note], [3, NOT_COMPLETE]);
+  assert.equal(month.updated_at, "2026-12-10T00:00:00Z");
+});
+
+test("Google records with no Gemini service leave the typed Gemini item as it was", async () => {
+  const month = await gemini({}, [row("google", "Compute Engine", 1)]);
+  assert.deepEqual(month.items[0], item("Model APIs", "Gemini", 3));
+});
+
+test("typed Gemini lines stay with one line for the rest, and none for under half a cent", async () => {
+  const lines = [part("Example run", 4), part("Example other run", 2.5)];
+  assert.deepEqual((await gemini({ usd: 6.5, lines })).items[0].lines, [...lines, part("Other Gemini use", 3.5)]);
+  for (const usd of [6, 6.004, 5.996]) {
+    const near = [part("Example run", 4), part("Example other run", usd)];
+    assert.deepEqual((await gemini({ usd: 10, lines: near })).items[0].lines, near);
+  }
+});
+
+test("typed Gemini lines above the billed amount, or with an unknown amount, are dropped", async () => {
+  assert.equal((await gemini({ usd: 10.01, lines: [part("Example run", 10.01)] })).items[0].lines, undefined);
+  const unknown = [part("Example run", 1), part("Example other run", null)];
+  assert.equal((await gemini({ lines: unknown })).items[0].lines, undefined);
+});
+
+test("a typed Gemini detail stays only while it adds up to the billed amount", async () => {
+  const detail = (usd) => ({ title: "Made up", lines: [part("Example run", usd)] });
+  assert.deepEqual((await gemini({ usd: 10, detail: detail(10) })).items[0].detail, detail(10));
+  assert.equal((await gemini({ detail: detail(3) })).items[0].detail, undefined);
+  assert.equal((await gemini({ detail: detail(null) })).items[0].detail, undefined);
+});
+
+test("a month with Gemini records and nothing typed shows a billed Gemini item", async () => {
+  cloud = [row("google", "Gemini API", 6)];
+  let [month] = (await call(bill)).body.months;
+  assert.deepEqual(month.items.map((i) => [i.group, i.item, i.usd, i.basis]), [["Model APIs", "Gemini", 6, "billed"]]);
+  cloud = [row("google", "Gemini API", 6, { last_day: "2026-12-03" })];
+  [month] = (await call(bill)).body.months;
+  assert.match(month.items[0].note, / Not all days are in yet\.$/);
+});
+
+const TYPED_LINE = "December 2026, up to Dec 9. Made up.";
+async function cloudLine(items, rows) {
+  typed = { "bill_2026-12": { ...december(), group_notes: { Cloud: TYPED_LINE, Other: "made up" }, items } };
+  cloud = rows;
+  const notes = (await call(bill)).body.months[0].group_notes;
+  assert.equal(notes.Other, "made up");
+  return notes.Cloud;
+}
+
+test("the Cloud line takes the earliest of the providers' last days when every cost there is billed", async () => {
+  const items = [item("Cloud", "Google Cloud VM", 4), item("Cloud", "Azure", 6), item("Cloud", "Example free cloud", 0)];
+  const rows = [row("google", "Compute Engine", 1), row("azure", "Storage", 2, { last_day: "2026-12-25" })];
+  assert.equal(await cloudLine(items, rows), "December 2026, up to Dec 25. What each provider cost, by service.");
+});
+
+test("the Cloud line has no date while some cost there is typed, also an unknown one", async () => {
+  const rows = [row("google", "Compute Engine", 1)];
+  for (const usd of [7, null]) {
+    const items = [item("Cloud", "Google Cloud VM", 4), item("Cloud", "Example cloud", usd)];
+    assert.equal(await cloudLine(items, rows), "December 2026. What each provider cost, by service.");
+  }
+});
+
+test("the typed Cloud line stays when nothing under Cloud is billed", async () => {
+  const items = [item("Cloud", "Google Cloud VM", 4)];
+  assert.equal(await cloudLine(items, [row("google", "Gemini API", 1)]), TYPED_LINE);
+  assert.equal(await cloudLine(items, [row("google", "Compute Engine", 1, { last_day: "2026-12-03" })]), TYPED_LINE);
 });

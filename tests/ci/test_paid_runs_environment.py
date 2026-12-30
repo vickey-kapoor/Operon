@@ -627,15 +627,15 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     # KAN-526: three models share one job, so no step may hold another's key.
     workflow = _workflows()["sanity.yml"]
     jobs = workflow["jobs"]
-    assert set(jobs) == {"check-inputs", "start-vm", "run", "stop-vm"}
+    assert set(jobs) == {"check-inputs", "start-vm", "run", "cancel-if-start-failed", "stop-vm"}
     on = workflow.get("on", workflow.get(True))
     assert set(on) == {"workflow_dispatch"}  # no schedule, no pull request, no caller
     check = jobs["check-inputs"]
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
     assert "if" not in check  # a dry run checks the settings too
     run = jobs["run"]
-    assert run["needs"] == ["check-inputs", "start-vm"] and run["permissions"] == {"contents": "read"}
-    assert run["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
+    assert run["needs"] == "check-inputs" and run["permissions"] == {"contents": "read"}
+    assert run["runs-on"] == "${{ needs.check-inputs.outputs.runner_label }}"
     assert "secrets." not in json.dumps(run["env"]) and "secrets." not in json.dumps(workflow.get("env") or {})
     steps = run["steps"]
     keyed = [s for s in steps if "secrets." in json.dumps(s)]
@@ -699,7 +699,7 @@ def test_sanity_starts_and_stops_the_shared_vm_as_the_osworld_benchmark_does() -
         "${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}")
     assert stop["with"]["result"] == "${{ needs.run.result }}"
     assert stop["with"]["show_memory_log"] == "${{ needs.run.result != 'success' && 'true' || 'false' }}"
-    assert "!cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true'" in jobs["run"]["if"]
+    assert "inputs.dry_run != 'true'" in jobs["run"]["if"]
 
 
 # What the shared start is given for each choice. It checks keys by model name, so "all" names a GPT model and a
@@ -874,8 +874,7 @@ def test_a_rerun_of_the_sanity_test_never_pays_again(file: str) -> None:
         return
     # A dry run costs nothing and may be re-run. No status function here, so success() of check-inputs still holds.
     assert jobs["start-vm"]["if"] == "${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}"
-    assert jobs["run"]["if"] == ("${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' "
-                                 "&& github.run_attempt == 1 }}")
+    assert jobs["run"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
     # Every job that waits for an Approve or calls the shared start is one of the two.
     assert [j for j, spec in jobs.items() if "environment" in spec or "osworld-vm-start" in str(spec.get("uses"))] == [
         "start-vm", "run"]

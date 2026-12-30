@@ -11,11 +11,17 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Added
+- The API and schedules can switch Operon's abilities on or off for one task (`abilities`), without changing the
+  server's settings (KAN-639).
+- **Tools** on the Run room home page lists those abilities with a switch for each; the choice is kept on that device,
+  and a task's page and report name what it had on (KAN-639).
 - A task can run on a Claude or GPT model, picked in the Run room, the API, a schedule or `operon run --model`. A company
   without a saved key is greyed out and the page says how to add it. Claude and GPT work from the screen only, and a
   chosen Claude model is never swapped for another (KAN-626).
 
 ### Fixed
+- A failed, stopped or timed-out call of a Gemini or open-weight model now leaves a gap mark on the run's cost and
+  counts towards the dollar limit, including one cut off by the step's time limit (KAN-637, KAN-596).
 - A stored secret that the model wrote with markdown marks inside it is now masked where the marks are taken off (KAN-634).
 - The dollar limit counts Claude calls that timed out, dropped, were declined, cancelled or unreadable, or reported no
   usage, and the higher rate of the Sol and Astra GPT models over 272K input tokens. A Claude reply is priced by the
@@ -60,8 +66,6 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   while Operon is running, always with a dollar limit (KAN-556).
 - A notice on your phone when a task finishes, fails or needs you: set `OPERON_PHONE_NOTIFY_URL` to an ntfy
   topic address. Off by default (KAN-555).
-- CI runs the offline tests on macOS on every pull request, and the merge gate requires them.
-- A macOS test job that GitHub dropped because no Mac was free is re-run automatically, up to 3 times.
 - Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Add files" and "Use a
   folder" under the "+" in the task box, the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
   files are left out of the cleaned run download. Off by default (KAN-397).

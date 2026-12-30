@@ -223,6 +223,7 @@ root.attributes("-topmost", True)
 # Tk 8.6 has no button 6 (wheel left): it reports one as button 4 (wheel up) with Shift held.
 root.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("down\\n"))
 root.bind("<Shift-Button-4>", lambda e: open("/tmp/inp-events.log", "a").write("left\\n"))
+root.bind("<Button-1>", lambda e: open("/tmp/inp-events.log", "a").write("press\\n"))
 root.mainloop()
 '''
 CORNER_SCROLLS = '''\
@@ -259,6 +260,44 @@ def test_a_scroll_in_the_top_left_corner_sends_every_click(desktop, window):
     assert ran.returncode == 0, ran.stderr
     time.sleep(0.3)
     assert events(desktop) == ["down"] * 3 + ["left"] * 3
+
+
+# Drags that start and end at (0, 0), then a scroll with nothing moving the pointer away in between.
+CORNER_DRAGS = '''\
+import pyautogui
+
+from operon.executor.desktop import _drag_gesture, _vscroll
+
+try:
+    pyautogui.platformModule._moveTo(600, 400)
+    _drag_gesture(0, 0, 100, 100)
+    _drag_gesture(100, 100, 0, 0)
+    _vscroll(-300, 100, 100)
+finally:  # a pointer left in the corner would stop the input of every later test
+    pyautogui.platformModule._moveTo(600, 400)
+'''
+
+
+def test_a_drag_from_and_to_the_top_left_corner_happens_and_leaves_input_allowed(desktop, window):
+    """Regression for KAN-494: pyautogui's emergency stop refused a drag that started in the corner, and every
+    action after one that left the pointer there."""
+    stop_window(desktop)
+    for name, source in (("inp.py", CORNER_WINDOW_SOURCE), ("inp-drag.py", CORNER_DRAGS)):
+        written = subprocess.run(
+            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
+            input=source.encode(), capture_output=True, timeout=30, check=False,
+        )
+        assert written.returncode == 0, written.stderr.decode(errors="replace")
+    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
+    time.sleep(2)
+    ran = subprocess.run(
+        ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
+         "python", "/tmp/inp-drag.py"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    time.sleep(0.3)
+    assert events(desktop) == ["press", "press"] + ["down"] * 3
 
 
 def _drag_script(start: list[int], end: list[int]) -> list[dict]:

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from operon.agent._agent_utils import saved_usage
 from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.ask_user import ASKED, ASKED_MIXED, question_action
 from operon.agent.backends.base import (
@@ -58,7 +59,7 @@ from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
-from operon.models.usage import ModelUsage
+from operon.models.usage import ModelUsage, merge_usage
 from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
@@ -152,6 +153,25 @@ class ModelAdapterBackend(AgentBackend):
         prompt_path, raw_path = step_dir / "model_prompt.json", step_dir / "model_raw.json"
         parsed_path, usage_path = step_dir / "model_parsed.json", step_dir / "model_usage.json"
 
+        # A step cancelled while perceiving did not count, so the next one uses this folder again: add to what
+        # that call spent (KAN-596).
+        await bg_writer.flush()
+        earlier_usage = saved_usage(usage_path)
+
+        def record_call() -> ModelDebugArtifacts:
+            """Save what the step's call spent, also when it failed."""
+            latest = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+            usage = merge_usage(latest if isinstance(latest, ModelUsage) else None, earlier_usage)
+            if usage is not None:
+                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+            return ModelDebugArtifacts(
+                prompt_artifact_path=str(prompt_path),
+                raw_response_artifact_path=str(raw_path),
+                parsed_artifact_path=str(parsed_path),
+                usage_artifact_path=str(usage_path),
+                usage=usage,
+            )
+
         run = self._runs.setdefault(state.run_id, _Run())
         self._settle_last_turn(run, state)
         image = prepare_image(Path(screenshot.artifact_path), self.profile.image)
@@ -168,9 +188,16 @@ class ModelAdapterBackend(AgentBackend):
 
         try:
             response = await self.client.chat(messages, tools=tools)
-        except ModelTransportError as exc:
-            restore_hints(self._hints, saved_hints)
-            raise BackendCompatibilityError(str(exc)) from exc
+        except BaseException as exc:  # a failed, stopped or cut-off call may still be billed (KAN-637, KAN-596)
+            failed = record_call()
+            if failed.usage is not None:
+                self._last_debug = failed
+            if isinstance(exc, ModelTransportError):
+                restore_hints(self._hints, saved_hints)
+                raise BackendCompatibilityError(str(exc)) from exc
+            raise
+        # Before the reply is parsed, so a reply that cannot be handled keeps its cost.
+        self._last_debug = record_call()
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         message = response["choices"][0]["message"]
         parsed = self.format.parse(message, ctx)
@@ -217,16 +244,6 @@ class ModelAdapterBackend(AgentBackend):
                     "decision": decision.model_dump(mode="json"),
                 }
             ),
-        )
-        usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
-        if isinstance(usage, ModelUsage):
-            bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        self._last_debug = ModelDebugArtifacts(
-            prompt_artifact_path=str(prompt_path),
-            raw_response_artifact_path=str(raw_path),
-            parsed_artifact_path=str(parsed_path),
-            usage_artifact_path=str(usage_path),
-            usage=usage if isinstance(usage, ModelUsage) else None,
         )
         return perception
 

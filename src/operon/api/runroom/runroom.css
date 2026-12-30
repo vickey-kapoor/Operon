@@ -89,6 +89,34 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .options-btn { min-width: 0; max-width: 100%; min-height: 44px; padding: 8px 12px 8px 40px; background: none; border: 0; border-radius: 22px; text-align: left; overflow-wrap: anywhere; font-weight: 500; cursor: pointer; }
 .options-btn .warn { font-weight: 700; color: #8F4A00; }
 /* The model and the arrow stay together, and take a line of their own when the model's name needs it. */
+/* KAN-639: the abilities of the next task. */
+.tools-wrap { display: flex; }
+.options-btn.tools-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; white-space: nowrap; }
+.options-btn.tools-btn[aria-expanded="true"] { background: #F1F1F1; }
+.tools-btn svg { flex: none; }
+.tools-count { min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: #0D0D0D; color: #fff; font-size: 13px; font-weight: 600; line-height: 22px; text-align: center; }
+.tools-list { position: fixed; z-index: 6; width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; overflow: hidden; background: #fff; border: 1px solid #D4D4D4; border-radius: 22px; box-shadow: 0 14px 44px rgba(0, 0, 0, 0.16); text-align: left; }
+.tools-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 16px 12px 20px; border-bottom: 1px solid #E3E3E3; }
+.tools-head .pill-btn { padding: 8px 12px; }
+.tools-title { flex: 1; margin: 0; font: 600 17px/1.4 var(--font); white-space: nowrap; }
+.tools-rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px; }
+.tools-rows h3 { margin: 0; padding: 18px 12px 4px; font: 500 13px/1.4 var(--font); color: #5D5D5D; }
+.tool-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; padding: 9px 12px; border-radius: 12px; cursor: pointer; }
+.tool-row:hover { background: #F7F7F7; }
+.tool-row svg { flex: none; }
+.tool-name { font-weight: 500; }
+.tool-row small { grid-column: 2; font-size: 14px; line-height: 1.4; color: #5D5D5D; }
+.tool-row em { font-style: normal; font-weight: 500; color: #8A4B00; }
+.tool-tag { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #F1F1F1; font-size: 13px; color: #444; white-space: nowrap; }
+.tool-row.no { cursor: default; }
+.tool-row.no:hover { background: none; }
+.tool-row.no .tool-name, .tool-row.no .tool-tag, .tool-row.no svg, .tool-row.no input { opacity: 0.45; }
+.tool-row input { appearance: none; grid-column: 3; grid-row: 1 / span 2; position: relative; width: 44px; height: 26px; margin: 0; border-radius: 999px; background: #8E8E8E; cursor: inherit; }
+.tool-row input::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; }
+.tool-row input:checked { background: #0D0D0D; }
+.tool-row input:checked::after { left: 21px; }
+.tools-foot { flex: none; margin: 0; padding: 11px 20px; border-top: 1px solid #E3E3E3; font-size: 14px; color: #5D5D5D; }
+@media (max-width: 760px) { .tools-title { flex-basis: 100%; } }
 .send-group { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; margin-left: auto; }
 /* Closed, the model shows its name only. The real select lies over it, see-through, and keeps the clicks,
    the keyboard and the list. */
@@ -221,6 +249,13 @@ a.cut-off-meta { color: var(--blue-text); }
 .run-title, .said { align-self: flex-end; max-width: 90%; margin: 0; padding: 10px 16px; background: #F4F4F4; border-radius: 20px; font: 400 15px/1.5 var(--font); white-space: pre-wrap; }
 .said { list-style: none; margin: 6px 0; }
 .run-files { flex: none; justify-content: flex-end; }
+.run-tools { flex: none; align-self: flex-end; min-height: 44px; max-width: 100%; margin-top: -6px; padding: 0 10px; border: 0; border-radius: 999px; background: none; color: #5D5D5D; font-size: 14px; cursor: pointer; }
+.run-tools:hover { background: #F4F4F4; }
+.run-tools::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 0 3px 8px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.run-tools-used { flex: none; display: grid; gap: 12px; padding: 16px 20px; border: 1px solid #E3E3E3; border-radius: 22px; }
+.run-tools-used p { margin: 0; }
+.run-tools-used strong { display: block; font-weight: 500; }
+.run-tools-used span { color: #5D5D5D; }
 .run-model { align-self: flex-end; margin: -4px 4px 0 0; font-size: 12px; color: #5D5D5D; }
 .run-plan { border: 1px solid #E3E6EB; border-radius: 12px; background: #FAFBFC; padding: 0 14px; }
 .run-plan > summary { min-height: 44px; display: list-item; padding: 10px 0; cursor: pointer; font-weight: 500; }
@@ -257,7 +292,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .step-answer { margin: 0; font-size: 14px; white-space: pre-wrap; }
 .thought-text { margin: 6px 0 0; font-size: 13px; color: #5D5D5D; white-space: pre-wrap; }
 .tool-card { padding: 8px 10px; border: 1px solid #E3E6EB; border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 4px; }
-.tool-ran { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+.tool-ran { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-result { font-size: 13px; color: #5D5D5D; white-space: pre-wrap; }
 .show-more { align-self: flex-start; padding: 0; background: none; border: 0; color: #2A66E0; cursor: pointer; font-size: 12px; }
 .approval-badge { align-self: flex-start; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }

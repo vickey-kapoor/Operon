@@ -194,7 +194,7 @@ async def test_a_choice_that_became_a_secret_is_on_no_button(monkeypatch, tmp_pa
     assert waiting["kind"] == "question" and "choices" not in waiting
 
 
-def _secret_turns(fmt: str, args: dict) -> tuple[str | None, list[dict]]:
+def _one_question_turns(fmt: str, args: dict) -> tuple[str | None, list[dict]]:
     """One question with ``args`` in the shape of each backend's replies, then the end of the run."""
     text = json.dumps(args)
     if fmt == "claude":
@@ -232,7 +232,7 @@ async def test_a_secret_in_a_choice_is_in_no_file_and_no_view_of_the_run(monkeyp
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "work" / "runs"))  # where the observer looks
     vault.set_secret("pw", value)
-    profile, turns = _secret_turns(fmt, {"question": "Which?", "choices": [f"Use {value}", "Another one"]})
+    profile, turns = _one_question_turns(fmt, {"question": "Which?", "choices": [f"Use {value}", "Another one"]})
     settings = {"OPERON_ASK_USER": "on", "OPERON_MODEL_PROFILE": profile, "OPERON_DESKTOP_BACKEND": "computer_use"}
     with rp.loop_environment(settings):
         run = await rp.run_turns(

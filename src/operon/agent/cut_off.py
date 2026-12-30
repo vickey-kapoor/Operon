@@ -1,4 +1,11 @@
-"""A reply cut off before it finished, at its length limit or otherwise (KAN-509): it is never "done" and none of its tool calls run.
+"""A reply cut off before it finished (KAN-509): it is never "done" and none of its tool calls run.
+
+What counts as cut off:
+
+- Claude: stop_reason "max_tokens" or "model_context_window_exceeded".
+- Gemini: finish_reason MAX_TOKENS only.
+- GPT: response status "incomplete", or "failed" or "cancelled" with calls.
+- Open models: finish_reason "length".
 
 The model gets another turn and is told why. After ``CUT_OFF_LIMIT`` cut-off replies in a row the run pauses for
 the person."""
@@ -28,12 +35,13 @@ def gemini_cut_off(response: dict[str, Any]) -> bool:
 
 
 def cut_off_pause(words: str) -> dict[str, Any]:
-    """The pause for the person after ``CUT_OFF_LIMIT`` cut-off replies in a row."""
+    """The pause for the person after repeated cut-off replies."""
     return {
         "action": {
             "action_type": "wait_for_user",
             "text": (
-                f"The model's reply was cut off {CUT_OFF_LIMIT} times in a row, so none of it ran. "
+                # No count: the GPT transport's tries can also lead here.
+                "The model's reply was cut off again and again, so none of it ran. "
                 "Check the task and continue, or stop it."
             ),
         },

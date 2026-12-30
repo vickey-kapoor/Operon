@@ -170,7 +170,7 @@ in `api/runtime/loops.py:_loop_layers` for every backend (Gemini `computer_use` 
 | Recovery | `ThinRecovery`: hand back to the model, or stop on its own done or after 3 word-only replies in a row |
 | Loop | No retries, no redundant-action blocking, no grounder refinement |
 
-The trust gate, file guard, coordinate-thrash pause, step budget and word-only stop stay. Advisory text (task
+The trust gate, file guard, coordinate-thrash pause, step budget, word-only stop and the pause after repeated cut-off replies stay. Advisory text (task
 note, secret names, change note) is allowed because it changes what the model sees, not its
 action.
 

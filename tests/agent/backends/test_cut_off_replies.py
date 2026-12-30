@@ -278,6 +278,17 @@ async def test_gemini_stronger_retry_that_is_cut_off_runs_nothing(tmp_path: Path
     assert NOTE in client.requests[-1][-1]["parts"][0]["function_response"]["response"]["error"]
 
 
+async def test_a_gate_pause_keeps_why_a_gemini_reply_did_not_run(tmp_path: Path) -> None:
+    client = Gemini(_gemini_cut(_CLICK_AT), gemini_text_reply("ok"))
+    backend = _gemini(client)
+    state = _state()
+    decision = await _decide(backend, tmp_path, state)
+    backend.note_not_executed(state.run_id, "the person was asked to check the plan")
+    _ran(state, decision.action)
+    await backend.perceive(_frame(tmp_path, "b"), state)
+    assert NOTE in client.requests[-1][-1]["parts"][0]["function_response"]["response"]["error"]
+
+
 async def test_gemini_hears_about_cut_off_words(tmp_path: Path) -> None:
     client = Gemini(gemini_text_reply("I have saved", finish="MAX_TOKENS"), gemini_text_reply("ok"))
     backend = _gemini(client)
@@ -316,6 +327,18 @@ async def test_gpt_runs_no_call_of_a_cut_off_reply(tmp_path: Path, monkeypatch, 
     assert [item["call_id"] for item in answered] == [item["call_id"] for item in items]
     assert not any("acknowledged_safety_checks" in item for item in answered)
     assert NOTE in json.dumps(sent)
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+async def test_gpt_runs_no_call_of_a_failed_or_cancelled_reply(tmp_path: Path, status: str) -> None:
+    client = Gpt(responses_reply(_computer(), status=status), responses_reply(_gpt_message("ok")))
+    backend = _gpt(client)
+    state = _state()
+    decision = await _decide(backend, tmp_path, state)
+    assert decision.action.action_type is ActionType.WAIT and decision.cut_off
+    _ran(state, decision.action)
+    await backend.perceive(_frame(tmp_path, "b"), state)
+    assert NOTE in json.dumps(client.requests[-1]["input_items"])
 
 
 async def test_gpt_hears_about_cut_off_words(tmp_path: Path) -> None:
@@ -369,6 +392,7 @@ def test_the_note_is_true_for_every_cause() -> None:
         pytest.param([], id="empty"),
         pytest.param([{"type": "thinking", "thinking": "Let me", "signature": ""}], id="thinking-only"),
         pytest.param([{"type": "text", "text": ""}], id="empty-text"),
+        pytest.param([{"type": "text", "text": " \n "}], id="blank-text"),
     ],
 )
 async def test_claude_stores_a_placeholder_for_a_cut_off_reply_with_nothing_to_send_back(
@@ -414,7 +438,7 @@ async def test_the_third_cut_off_reply_in_a_row_pauses_the_run(tmp_path: Path, n
     assert statuses == [RunStatus.RUNNING, RunStatus.RUNNING, RunStatus.WAITING_FOR_USER]
     state = await run_store.get_run(run.run_id)
     assert state is not None and state.failure_cause is None and state.cut_off_streak == 0
-    assert "cut off 3 times in a row" in (state.pause_reason or "")
+    assert "cut off again and again" in (state.pause_reason or "")
     assert all(call.args[0].action_type is ActionType.WAIT for call in loop.executor.execute.await_args_list)
     assert len(_rows(run_store, run.run_id)) == 3
 
@@ -474,7 +498,7 @@ async def test_gpt_pauses_when_every_try_was_cut_off(tmp_path: Path, monkeypatch
     decision = await backend.choose_action(state, perception)
 
     assert decision.action.action_type is ActionType.WAIT_FOR_USER and decision.cut_off
-    assert "cut off 3 times in a row" in (decision.action.text or "")
+    assert "cut off again and again" in (decision.action.text or "")
     assert len(seen) == 4  # the first answer, then the transport's three tries and no more
     debug = backend.latest_debug_artifacts()
     assert debug is not None and debug.usage is not None and debug.usage.output_tokens == 75000

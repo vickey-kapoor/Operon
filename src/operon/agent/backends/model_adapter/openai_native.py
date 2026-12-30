@@ -517,7 +517,8 @@ class OpenAIComputerUseBackend(AgentBackend):
             ]
         )
         conv.pending, conv.invalid = calls, None
-        conv.cut_off = response.get("status") == "incomplete"
+        status = response.get("status")
+        conv.cut_off = status == "incomplete" or bool(calls and status in ("failed", "cancelled"))
         asked = None if conv.cut_off else next(
             (c for c in calls if ask_user_on() and c.get("type") == "function_call" and c.get("name") == ASK_USER), None
         )

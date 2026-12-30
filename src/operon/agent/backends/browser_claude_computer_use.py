@@ -339,7 +339,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 # Pass every block back unchanged, thinking blocks included. A reply cut off before any words or
                 # call has nothing the API accepts back, so a placeholder stands in for it (KAN-509).
                 stored = content
-                if cut_off and not any(block.get("type") == "tool_use" or block.get("text") for block in content):
+                if cut_off and not any(block.get("type") == "tool_use" or block.get("text", "").strip() for block in content):
                     stored = [{"type": "text", "text": _CUT_OFF_PLACEHOLDER}]
                 conversation.messages.append({"role": "assistant", "content": stored})
                 calls = [

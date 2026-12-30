@@ -687,6 +687,8 @@ class BrowserComputerUseBackend(AgentBackend):
             return
         if conversation.held_calls:
             return  # Already held for the model's own confirmation request.
+        if conversation.not_run_reason == CUT_OFF_NOTE:
+            return  # Nothing of a cut-off reply could run anyway: the model hears that (KAN-509).
         if conversation.last_calls and conversation.not_run_reason is None:
             if ran:
                 # Whatever the person answers, the keys the first actions left held (or let go) stay so (KAN-459).

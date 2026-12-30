@@ -127,6 +127,7 @@ async def _column(run_id: str) -> dict[str, Any]:
         steps.append({
             "step": number, "label": row["label"], "ok": row["ok"],
             "seconds": _seconds(seconds_of.get(number)), "screenshot_url": row["screenshot_url"],
+            "screen_before": row["screen_before"],  # the picture is from before the step
         })
         executed, controls = acted.get(number, (None, {}))
         leaves = step_feed.action_leaves(executed.action) if executed is not None else []  # a batch's own, nested ones too
@@ -277,6 +278,15 @@ def _sentence(first: dict[str, Any], second: dict[str, Any], *, different_tasks:
     else:
         said.append("Both runs finished.")
     return " ".join(said)
+
+
+async def build_single(run_id: str) -> dict[str, Any]:
+    """The same answer with one column, for the page while no second run is picked."""
+    column = await _column(run_id)
+    return {
+        "sentence": "", "caveat": "", "different_tasks": False, "differ_from": None,
+        "first": {**column["shown"], "changes": []}, "second": None,
+    }
 
 
 async def build_comparison(run_a: str, run_b: str) -> dict[str, Any]:

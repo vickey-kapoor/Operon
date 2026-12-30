@@ -559,6 +559,34 @@ async def test_the_judges_lost_calls_are_on_the_task_row_and_count_against_the_c
     assert live_bench.budget_stop([result], 2, 0.5)["lost_calls"] == 3
 
 
+@pytest.mark.parametrize("answer", [
+    JUDGE_REPLY, {"candidates": [], "usageMetadata": JUDGE_REPLY["usageMetadata"]},
+], ids=["answered", "usage-but-no-text"])
+async def test_a_judge_call_that_lost_a_try_has_no_complete_cost(tmp_path, monkeypatch, answer) -> None:
+    """KAN-646: the 504 may be billed too, so the known amount is kept for the cap but is not shown as the cost."""
+    from dataclasses import asdict
+
+    from evals.dashboard import _judge_cost_unknown
+
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    (tmp_path / "shot.png").write_bytes(b"png")
+    monkeypatch.setattr(live_bench, "_final_screenshot", lambda run_id: str(tmp_path / "shot.png"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-1", "status": "running"})
+        return httpx.Response(200, json={"status": "succeeded", "step_count": 1})
+
+    judge = _judge_over(monkeypatch, 504, answer)
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=60, approve_pauses=0)
+
+    assert result.judge_cost_usd > 0 and result.lost_calls == 1 and result.lost_call_max_usd
+    assert result.judge_cost_unknown is True and _judge_cost_unknown(asdict(result))
+    assert f"judge {live_bench.COST_NOT_RECORDED}" in live_bench.format_report([result], summarize([result]), None)
+
+
 def test_long_tasks_get_more_pauses_approved() -> None:
     from evals.app_tasks import LONG_TASKS
     from evals.live_bench import DEFAULT_PAUSES, LONG_PAUSES, TASKS, pause_budget

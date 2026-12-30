@@ -206,7 +206,7 @@ class TaskResult:
     unpriced_calls: int = 0
     unpriced_models: list = field(default_factory=list)
     judge_unpriced_calls: int = 0  # of unpriced_calls, the judge's: judge_cost_usd leaves them out (KAN-608)
-    judge_cost_unknown: bool = False  # the judge was asked and gave no cost, so judge_cost_usd is not all of it
+    judge_cost_unknown: bool = False  # the judge was asked and not all its cost is known: judge_cost_usd is not all of it
     # Steps whose model response was saved (``*_raw.*``) with no ``*_usage.json`` beside it, and usage
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
@@ -784,7 +784,8 @@ async def run_task(
         if screenshot and on_judge:
             on_judge()
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
-        judge_cost_unknown = bool(screenshot) and verdict.cost_usd is None
+        # A lost try may be billed too (KAN-646): the known amount stays, for the cap, but is not the whole cost.
+        judge_cost_unknown = bool(screenshot) and (verdict.cost_usd is None or bool(verdict.lost_calls))
         outcome = classify(graded_status, verdict.goal_visible)
     grade_s = time.monotonic() - mark if run_id else None
     if status == "error" or outcome == "timeout":

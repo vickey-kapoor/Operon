@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import (
+    NothingToApproveError,
     QuestionChangedError,
     StartUrlBlockedError,
     TakeoverActiveError,
@@ -108,7 +109,7 @@ async def resume_run(request: ResumeRequest) -> RunResponse:
     validate_run_id(request.run_id)
     try:
         return await resume_and_schedule(_loop_of_run(request.run_id), request.run_id, question=request.question)
-    except (TakeoverActiveError, QuestionChangedError, ModelNotOfferedError) as exc:
+    except (TakeoverActiveError, QuestionChangedError, NothingToApproveError, ModelNotOfferedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc

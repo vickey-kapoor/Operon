@@ -63,6 +63,11 @@ async def close_built_runtime() -> None:
         except Exception as exc:  # shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
 
+    # KAN-634: no waiting give-up may end its run during the close. It stays saved as waiting.
+    for context in current_runtime().runs.values():
+        if context.give_up_timer is not None:
+            context.give_up_timer.cancel()
+            context.give_up_timer = None
     executors = {id(executor): executor for executor in iter_built_executors()}
     closers = [getattr(executor, "aclose", None) for executor in executors.values()]
     await asyncio.gather(*(close(aclose) for aclose in closers if aclose is not None))

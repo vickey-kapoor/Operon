@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 import pytest
@@ -9,7 +10,9 @@ import pytest
 from operon import cli
 from operon.agent import control
 from operon.agent.policy.thin import OwnDoneVerifier, ThinRecovery
-from operon.api.runtime import tasks
+from operon.api.routes import browser, desktop
+from operon.api.runtime import loops, tasks
+from operon.api.runtime.loops import close_built_runtime
 from operon.core.runtime import current_runtime, reset_runtime
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -48,6 +51,9 @@ def _make(monkeypatch, tmp_path, actions=(CLICK_SAVE, STOP)):
     loop.recovery_manager = ThinRecovery()
     loop.verifier_service = OwnDoneVerifier(gave_up_prefix="Model gave up: ")
     _use(monkeypatch, loop)
+    monkeypatch.setattr(browser, "get_agent_loop", lambda: loop)
+    monkeypatch.setattr(desktop, "get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr(loops, "desktop_read_view", lambda: loop)
     return loop, executor
 
 
@@ -205,6 +211,82 @@ async def test_auto_confirm_ends_it_and_never_answers(monkeypatch, tmp_path) -> 
 
     assert code == 1 and report["status"] == "failed"
     assert (await loop.run_store.get_run(report["run_id"])).approval_count == 0
+
+
+@pytest.mark.parametrize("path", ["/resume", "/desktop/resume"])
+async def test_the_old_resume_routes_say_why_not(monkeypatch, tmp_path, path) -> None:
+    async with _client() as client:
+        loop, _ = _make(monkeypatch, tmp_path)
+        run_id = (await _start(client))["run_id"]
+        await _step(loop, run_id, 2)
+        refused = await client.post(path, json={"run_id": run_id})
+        missing = await client.post(path, json={"run_id": "0" * 32})
+
+    assert refused.status_code == 409 and "nothing to approve" in refused.json()["detail"]
+    assert missing.status_code == 404
+
+
+async def test_a_message_goes_on_with_those_words(monkeypatch, tmp_path, scheduled) -> None:
+    async with _client() as client:
+        loop, _ = _make(monkeypatch, tmp_path, [CLICK_SAVE, STOP, CLICK_SAVE])
+        run_id = (await _start(client))["run_id"]
+        await _step(loop, run_id, 2)
+        sent = await client.post(f"/app/api/runs/{run_id}/message", json={"note": "try Bing"})
+        record = await loop.run_store.get_run(run_id)
+
+    assert sent.status_code == 200 and sent.json() == {"ok": True}
+    assert record.status is RunStatus.RUNNING and record.give_up_wait is None
+    assert control.peek_person_note(run_id) == "try Bing" and scheduled[-1] == run_id
+
+
+@pytest.mark.parametrize("how", ["answer", "hand_back"])
+async def test_an_older_queued_message_does_not_make_a_yes(monkeypatch, tmp_path, how) -> None:
+    async with _client() as client:
+        loop, _ = _make(monkeypatch, tmp_path)
+        run_id = (await _start(client))["run_id"]
+        await _step(loop, run_id, 2)
+        control.queue_note(run_id, "sent while it was giving up")
+
+        approve = await client.post(f"/app/api/runs/{run_id}/approve", json={})
+        resume = await client.post("/resume", json={"run_id": run_id})
+        assert (approve.status_code, resume.status_code) == (409, 409)
+        assert control.peek_person_note(run_id) == "sent while it was giving up"
+
+        if how == "answer":
+            await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "try Bing"})
+        else:
+            await client.post(f"/app/api/runs/{run_id}/takeover")
+            await client.post(f"/app/api/runs/{run_id}/handback", json={})
+
+    assert (await loop.run_store.get_run(run_id)).status is RunStatus.RUNNING
+    assert "sent while it was giving up" in control.peek_person_note(run_id)
+
+
+async def test_a_resume_that_brings_its_own_words_goes_on(monkeypatch, tmp_path) -> None:
+    async with _client() as client:
+        loop, _ = _make(monkeypatch, tmp_path)
+        run_id = (await _start(client))["run_id"]
+        await _step(loop, run_id, 2)
+    control.set_override_hint(run_id, "try Bing")  # what the live view's override does, then resumes
+
+    await loop.resume_run(run_id, approve_gated_action=False)
+
+    record = await loop.run_store.get_run(run_id)
+    assert record.status is RunStatus.RUNNING and record.approval_count == 0
+
+
+async def test_shutdown_drops_the_timer_and_leaves_the_run_waiting(monkeypatch, tmp_path) -> None:
+    async with _client() as client:
+        loop, _ = _make(monkeypatch, tmp_path)
+        run_id = (await _start(client))["run_id"]
+        await _step(loop, run_id, 2)
+    timer = current_runtime().run(run_id).give_up_timer
+
+    await close_built_runtime()
+    await asyncio.sleep(0)
+
+    assert timer.cancelled() and current_runtime().run(run_id).give_up_timer is None
+    assert (await loop.run_store.get_run(run_id)).status is RunStatus.WAITING_FOR_USER
 
 
 async def test_no_terminal_ends_it_as_failed(monkeypatch, tmp_path) -> None:

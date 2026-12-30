@@ -901,6 +901,10 @@ class QuestionChangedError(ValueError):
     """A yes that does not answer what the run asks now (KAN-473)."""
 
 
+class NothingToApproveError(ValueError):
+    """A yes or a bare Continue for a run that gave up and waits (KAN-634)."""
+
+
 def check_question(loop: Any, record: Any, question: str | None) -> None:
     """Refuse an answer given while there is no question to see, or one for another question.
     ``question`` None (an older client) only fails the first. A saved-run view has no ``question_not_ready``."""
@@ -1746,8 +1750,9 @@ class AgentLoop:
             approve_gated_action = False
         if gave_up is not None:
             said = answer or run_control.person_words(run_control.peek_override_hint(run_id) or "")
-            if not (said or run_control.peek_person_note(run_id)):
-                raise ValueError("Operon gave up, so there is nothing to approve: say what to try, take over, or end the task")
+            if not said:  # an older queued message does not count: it was not sent as the reply to this wait
+                raise NothingToApproveError(
+                    "Operon gave up, so there is nothing to approve: say what to try, take over, or end the task")
             approve_gated_action = False
         if approve_gated_action or answer is not None or question is not None:
             check_question(self, record, question)

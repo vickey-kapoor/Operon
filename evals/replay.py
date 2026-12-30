@@ -1062,6 +1062,14 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
         response = await loop.step_run(StepRequest(run_id=run.run_id))
         steps, status = response.step_count, response.status
         if status is RunStatus.WAITING_FOR_USER:
+            waiting = await run_store.get_run(run.run_id)
+            if waiting is not None and waiting.give_up_wait is not None:  # KAN-634: the run gave up here
+                if client.used >= len(turns):  # nobody helped: the recording ends at the wait
+                    break
+                # A person helped. Their words are not recorded, and any words let the run go on.
+                await loop.resume_run(run.run_id, answer="Go on.")
+                status = RunStatus.RUNNING
+                continue
             if resumes >= resumes_allowed:  # the real run stopped at this pause
                 break
             resumes += 1

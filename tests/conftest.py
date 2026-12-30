@@ -17,6 +17,8 @@ os.environ["OPERON_SUBTASK_PLANNER"] = "off"
 os.environ["OPERON_DONE_CHECK"] = "off"
 os.environ["OPERON_INTENT_CHECK"] = "off"
 os.environ["OPERON_LESSONS"] = "off"
+# KAN-634: nor make a give-up in a test wait 15 minutes for a person.
+os.environ["OPERON_WAIT_BEFORE_GIVING_UP"] = "off"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")

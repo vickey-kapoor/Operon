@@ -533,3 +533,20 @@ async def test_the_reason_is_masked_in_every_file_and_shows_no_hidden_characters
     for path in (tmp_path / "runs").rglob("*"):
         if path.is_file():
             assert value.encode() not in path.read_bytes(), path
+
+
+# -- a recording of a run a person helped ------------------------------------------------------
+
+
+@pytest.mark.parametrize("helped", [True, False])
+async def test_a_replay_passes_the_wait_the_run_had(tmp_path, on, helped) -> None:
+    turns = [_reply(_click()), _reply(_give_up())] + ([_reply(_click())] if helped else [])
+
+    with rp.loop_environment({"OPERON_WAIT_BEFORE_GIVING_UP": "true"}):
+        run = await rp.run_turns(
+            turns, mode="browser", intent="Buy the blue shirt", width=1280, height=800,
+            root=tmp_path / "replay", max_steps=len(turns),
+        )
+
+    assert [action["action_type"] for action in run.actions] == ["click", "stop", "click"][: len(turns)]
+    assert run.extra_turns == 0 and run.turns_used == len(turns)

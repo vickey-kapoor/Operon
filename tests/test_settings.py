@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -360,3 +361,7 @@ def test_a_keyring_loaded_key_is_masked(memory_keyring, monkeypatch, tmp_path) -
         assert "keyring-sekrit" not in json.dumps(effective)
     finally:
         os.environ.pop("GEMINI_API_KEY", None)
+
+
+def test_the_suite_never_waits_after_a_give_up() -> None:
+    assert os.environ["OPERON_WAIT_BEFORE_GIVING_UP"] == "off"  # forced in tests/conftest.py (KAN-634)

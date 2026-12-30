@@ -893,7 +893,8 @@ MESSAGE_MAX = 1000
 async def send_message(run_id: str, note: str) -> dict[str, Any]:
     """Steer a live run: the model reads ``note`` on its next step. Nothing is paused, taken over
     or replaced; the action the model chooses stays its own. It has its own slot, apart from the
-    correction a decline or the live view queues, and the model reads both in arrival order."""
+    correction a decline or the live view queues, and the model reads both in arrival order.
+    A run that gave up and waits takes no next step by itself, so there the words are its answer (KAN-634)."""
     text = (note or "").strip()
     if not text:
         raise FrontDoorError("Type a message first", 422)
@@ -904,7 +905,10 @@ async def send_message(run_id: str, note: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to steer")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; give control back with a note instead")
-    run_control.queue_note(run_id, text)
+    if record.status is RunStatus.WAITING_FOR_USER and record.give_up_wait is not None and not _cut_off(record):
+        await answer(run_id, text)
+    else:
+        run_control.queue_note(run_id, text)
     return {"ok": True}
 
 

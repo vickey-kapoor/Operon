@@ -84,6 +84,8 @@ Start the server for the browser suites (and `evals.live_view_check`) with `OPER
 starts with the sign-ins another one left. They stop unless the server reports it off (KAN-573).
 `evals.live_bench`, `evals.live_smoke` and `evals.live_view_check` also stop unless the server reports `OPERON_LESSONS` off, in every mode, so no
 task learns from another (KAN-572).
+They need `OPERON_WAIT_BEFORE_GIVING_UP=off` too, and stop unless the server reports it off: nobody is there to help a task
+that gave up (KAN-634).
 
 | Suite | Command | What it checks |
 |---|---|---|

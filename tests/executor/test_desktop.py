@@ -1801,3 +1801,28 @@ async def test_a_persons_pointer_in_a_corner_still_stops_every_mouse_action(
                 with pytest.raises(_EmergencyStop):
                     gesture()
         assert [s for s in sent if s[0] != "mouseUp"] == []
+
+
+@pytest.mark.parametrize(("input_type", "sends"), [("click", "click"), ("dblclick", "doubleClick")])
+@pytest.mark.parametrize(
+    ("ratios", "lands"),
+    [((0.0, 0.0), (1, 1)), ((0.0, 1.0), (1, 798)), ((1.0, 0.0), (1278, 1)), ((1.0, 1.0), (1278, 798))],
+)
+async def test_a_takeover_click_in_a_corner_lands_one_pixel_in_and_leaves_the_next_one_allowed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, input_type, sends, ratios, lands
+) -> None:
+    """KAN-494: the person's own live-view click can be an exact corner too."""
+    from operon.executor.desktop import DesktopExecutor
+    from operon.executor.live_view import LiveViewMixin
+
+    class _Executor(LiveViewMixin, DesktopExecutor):
+        pass
+
+    executor = _Executor(artifact_dir=tmp_path)
+    executor.set_current_run_id("run-1")
+    _, sent = _corner_mouse(monkeypatch, pointer=(500, 400))
+
+    for x_ratio, y_ratio in [ratios, (0.5, 0.5)]:
+        assert await executor.user_input("run-1", input_type=input_type, x_ratio=x_ratio, y_ratio=y_ratio)
+
+    assert sent == [(sends, lands), (sends, (640, 400))]

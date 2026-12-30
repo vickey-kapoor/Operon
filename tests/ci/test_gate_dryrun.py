@@ -178,7 +178,7 @@ def test_grounding_dry_run_stops_after_the_key_check() -> None:
     jobs = wf["jobs"]
     # The real job's steps carry no dry-run conditions; the whole job is skipped (CodeQL reads step-level ifs on a
     # checkout as weak protection).
-    assert jobs["grounding"]["if"] == "${{ inputs.dry_run != 'true' }}"
+    assert jobs["grounding"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
     assert not any("dry_run" in json.dumps(step) for step in jobs["grounding"]["steps"])
     # The dry run is its own job: the paid-runs gate, the key check, and nothing that costs money.
     dry = jobs["dry-run"]
@@ -197,7 +197,10 @@ def test_osworld_dry_run_signs_in_and_reads_but_never_starts_the_vm() -> None:
     assert _triggers(wf)["workflow_dispatch"]["inputs"]["dry_run"]["default"] == "false"
     jobs = wf["jobs"]
     # The free check runs in a dry run too and holds no secret; start and stop are shared and get the switch.
-    assert "secrets." not in json.dumps(jobs["check"]) and "dry_run" not in json.dumps(jobs["check"])
+    # The one step that reads the switch is the re-run refusal (KAN-534), which lets a dry run through.
+    others = [s for s in jobs["check"]["steps"] if s.get("name") != "Refuse to run again"]
+    assert len(others) == len(jobs["check"]["steps"]) - 1
+    assert "secrets." not in json.dumps(jobs["check"]) and "dry_run" not in json.dumps({**jobs["check"], "steps": others})
     for job, file in (("start-vm", "osworld-vm-start.yml"), ("stop-vm", "osworld-vm-stop.yml")):
         assert jobs[job]["uses"] == f"./.github/workflows/{file}"
         assert jobs[job]["with"]["dry_run"] == "${{ inputs.dry_run }}"

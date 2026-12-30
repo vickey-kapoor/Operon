@@ -66,7 +66,8 @@ Approve), `~/.operon` and a local `.env`.
   "Approved" nor removed the label from. It adds `spec-approved` only after her approval of the spec or of the epic, and then to every story the epic covers,
   stories added later too, without asking her.
   When it adds either label it comments where her yes is (the spec page, the epic, or this `tech-debt` rule), and a story with a
-  label but no such comment is not started. A PR that touches a needs-vickey file follows the next rule.
+  label but no such comment is not started. The story search only sees labelled stories, so add the label and the comment
+  in the same turn as her yes (a card tap or her "Approved"), and when creating a story in an epic her yes covers. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
   verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off

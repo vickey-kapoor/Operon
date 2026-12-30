@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import Field, StrictBool
 
 from operon.agent import abilities, task_files
@@ -23,13 +23,15 @@ from operon.agent.policy.trust_gate import (
     default_permission_mode,
     resolve_permission_mode,
 )
-from operon.api import frontdoor, scheduler, stream_tokens
+from operon.api import compare, frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
+from operon.api.run_export import EXPORT_WITHHELD
 from operon.api.runtime import loops as runtime_loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
+from operon.core.vault import SecretError
 from operon.models import task_model
 from operon.models.common import MAX_INTENT_CHARS, MAX_MODEL_CHARS, StrictModel
 from operon.store.schedules import (
@@ -197,6 +199,28 @@ async def get_report(run_id: str) -> dict[str, Any]:
         return await frontdoor.build_report(run_id)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
+
+
+@router.get("/runs/{run_id}/compare/{other_id}")
+async def get_comparison(run_id: str, other_id: str) -> dict[str, Any]:
+    """KAN-640: two ended runs side by side. Calls no model."""
+    return await _call(compare.build_comparison, run_id, checked_run_id(other_id))
+
+
+@router.get("/runs/{run_id}/compare/{other_id}/download")
+async def download_comparison(run_id: str, other_id: str) -> Response:
+    """KAN-640: ``comparison.txt`` and both runs' cleaned bundles in one zip."""
+    run_id, other_id = checked_run_id(run_id), checked_run_id(other_id)
+    try:
+        bundle = await compare.build_download(run_id, other_id)
+    except frontdoor.FrontDoorError as exc:
+        raise _http(exc) from exc
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
+    except SecretError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EXPORT_WITHHELD) from None
+    headers = {"Content-Disposition": f'attachment; filename="comparison-{run_id}-{other_id}.zip"'}
+    return Response(content=bundle, media_type="application/zip", headers=headers)
 
 
 @router.get("/runs/{run_id}/steps/{step}/screenshot")

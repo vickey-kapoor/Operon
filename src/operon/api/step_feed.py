@@ -124,6 +124,8 @@ class FeedContext:
     approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
     # Raw texts a batch typed, by step. Kept off the step dict so status and the timeline never return them.
     batch_typed: dict[int, list[str]] = field(default_factory=dict)
+    # Each step's executed action, for comparing two runs' click spots (KAN-640). Off the step dict too.
+    acted: dict[int, Any] = field(default_factory=dict)
 
 
 def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> FeedContext:

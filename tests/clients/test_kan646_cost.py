@@ -297,3 +297,42 @@ def test_a_stopped_check_is_counted_once_in_a_logged_step(monkeypatch, tmp_path:
 
     assert after.request_count == before.request_count + (0 if checked else 1)
     assert after.lost_calls == (before.lost_calls if checked else (before.lost_calls or 0) + 1)
+
+
+def test_a_windows_recorded_done_check_is_counted_once(monkeypatch, tmp_path: Path) -> None:
+    checker = test_done_check.FakeChecker(test_done_check.ACCEPT, usage=test_done_check._usage())
+    test_done_check._run(monkeypatch, tmp_path, test_done_check._scenario(), checker)
+    before = _run_usage(monkeypatch, tmp_path)
+    (run_dir,) = [path.parent for path in (tmp_path / "runs").glob("*/state.json")]
+    entries = run_usage.load_entries(run_dir.name)
+    (checked,) = [e for e in entries if getattr(e, "verification_debug", None) and e.verification_debug.usage]
+    checked.verification_debug.usage_artifact_path = (
+        rf"C:\Users\x\.operon\runs\{run_dir.name}\step_{checked.step_index}\done_check_usage.json"
+    )
+
+    parts = run_usage.usage_by_step(run_dir.name, entries)
+
+    assert run_usage.total_usage(parts).request_count == before.request_count
+
+
+@pytest.mark.parametrize("check", ["done", "intent"])
+def test_the_checks_verdict_file_holds_what_its_usage_file_holds(monkeypatch, tmp_path: Path, check: str) -> None:
+    current_runtime().runs.clear()
+    loop, _, _ = test_intent_check._setup(monkeypatch, tmp_path, [test_intent_check.PURCHASE], None)
+    step_dir = Path(loop._artifacts.before_path("run-1", 1)).resolve().parent
+    ctx = SimpleNamespace(run_id="run-1", step_index=1, verification_debug=None)
+
+    def save(usage: ModelUsage | None) -> object:
+        if check == "done":
+            result = DoneCheckResult("error", error="x", usage=usage, prompt="p")
+            loop._save_done_check(ctx, result, 1, "done", None)
+        else:
+            loop._save_intent_check("run-1", 1, IntentCheckResult("error", error="x", usage=usage, prompt="p"), "- click", None)
+        return json.loads((step_dir / f"{check}_check.json").read_text(encoding="utf-8"))["usage"]
+
+    assert save(None) is None
+    for usage in (LOST, test_done_check._usage(), None):
+        kept = save(usage)
+        assert kept == json.loads((step_dir / f"{check}_check_usage.json").read_text(encoding="utf-8"))
+    assert (kept["lost_calls"], kept["request_count"]) == (1, 2)
+    current_runtime().runs.clear()

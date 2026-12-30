@@ -3879,6 +3879,11 @@ class AgentLoop:
         """Write ``done_check.json`` (and, for a sent call, its prompt, its answer and its cost)."""
         step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
+        usage_path = step_dir / DONE_CHECK_USAGE_FILE
+        # Each step is counted before this check (``update_state``), so its folder is used again only if the saved
+        # counter lost that (the process died before state.json was written) and the run resumed: add to what the
+        # file holds (KAN-646).
+        usage = merge_usage(result.usage, saved_usage(usage_path))
         verdict_path = step_dir / "done_check.json"
         verdict_path.write_text(
             json.dumps(
@@ -3892,7 +3897,7 @@ class AgentLoop:
                     "error": None if result.error is None else saved_text(result.error),
                     "closing_message": saved_text(closing),
                     "screenshot": screenshot,
-                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                    "usage": usage.model_dump(mode="json") if usage is not None else None,
                 },
                 indent=2,
             ),
@@ -3906,10 +3911,7 @@ class AgentLoop:
         # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
         raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
         raw_path.write_text(saved_text(raw), encoding="utf-8")
-        usage_path = step_dir / DONE_CHECK_USAGE_FILE
-        # A step stopped here uses its folder again: add to what that check may have cost (KAN-646). The step log's
-        # record holds the same total as the file, since the run's usage is counted from the record.
-        usage = merge_usage(result.usage, saved_usage(usage_path))
+        # The step log's record holds the same total as the file: the run's usage is counted from the record.
         if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
         if result.raw is None and usage is None:
@@ -5144,6 +5146,11 @@ class AgentLoop:
             return masked if limit is None else _shorten(masked, limit)
 
         error = kept(result.error, 300)
+        usage_path = step_dir / INTENT_CHECK_USAGE_FILE
+        # Each step is counted before this check (``update_state``), so its folder is used again only if the saved
+        # counter lost that (the process died before state.json was written) and the run resumed: add to what the
+        # file holds (KAN-646).
+        usage = merge_usage(result.usage, saved_usage(usage_path))
         (step_dir / "intent_check.json").write_text(
             json.dumps(
                 {
@@ -5155,7 +5162,7 @@ class AgentLoop:
                     "error": error,
                     "action": kept(action_text),
                     "screenshot": screenshot,
-                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                    "usage": usage.model_dump(mode="json") if usage is not None else None,
                 },
                 indent=2,
             ),
@@ -5169,10 +5176,7 @@ class AgentLoop:
             # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
             (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
-        if result.usage is not None:
-            # A step stopped here uses its folder again: add to what that check may have cost (KAN-646).
-            usage_path = step_dir / INTENT_CHECK_USAGE_FILE
-            usage = merge_usage(result.usage, saved_usage(usage_path)) or result.usage
+        if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
 
     def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:

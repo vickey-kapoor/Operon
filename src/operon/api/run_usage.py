@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from operon.api.run_outcome import done_fields
@@ -64,7 +64,8 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
         latest_logged_step_index = max(latest_logged_step_index, entry.step_index)
         debug = entry.verification_debug if isinstance(entry, StepLog) else None
         if debug is not None and debug.usage is not None and debug.usage_artifact_path:
-            if Path(debug.usage_artifact_path).name == "done_check_usage.json":
+            # PureWindowsPath splits on both separators: the path may have been recorded on Windows.
+            if PureWindowsPath(debug.usage_artifact_path).name == "done_check_usage.json":
                 checked_steps.add(entry.step_index)
         for usage in _entry_usages(entry):
             _merge_usage(part(entry.step_index), usage)

@@ -112,8 +112,10 @@ class Room:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             card = page.locator(".approve-card")
-            if card.count():
-                handle = card.element_handle()
+            # Only a card in sight: while the person is in control the old one stays in the page, hidden. One look
+            # gives the handle, so a card that goes right after is not waited for.
+            handle = page.query_selector(".approve-card:visible")
+            if handle:
                 words = handle.inner_text()
                 self.recorder.picture(page, "question")
                 self.no_sideways_scroll()

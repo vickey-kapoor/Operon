@@ -117,7 +117,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             sent_before = len(inputs)
             deadline = time.monotonic() + 40
             while page.locator("#status-pill").inner_text() != "Finished" and time.monotonic() < deadline:
-                if page.locator(".approve-card").count():  # the run may ask again for its own click
+                if page.locator(".approve-card").is_visible():  # the run may ask again for its own click
                     page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
                 page.wait_for_timeout(300)
             expect(page.locator("#status-pill")).to_have_text("Finished")
@@ -270,7 +270,7 @@ def test_hand_back_with_a_note_from_the_composer(tmp_path: Path, site, monkeypat
         expect(page.locator("#message-input")).not_to_have_attribute("placeholder", "Tell me what you did")
         deadline = time.monotonic() + 40
         while not any("use the third button" in r for r in model.requests[2:]) and time.monotonic() < deadline:
-            if page.locator(".approve-card").count():
+            if page.locator(".approve-card").is_visible():
                 page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
             page.wait_for_timeout(300)
         assert any("use the third button" in r for r in model.requests[2:])

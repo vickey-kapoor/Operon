@@ -78,6 +78,8 @@ def refusal(
     ``abilities`` its own choice (KAN-639)."""
     if model is not None and (refused := task_model.refusal(environment, model)):
         return refused
+    if abilities and get_settings().is_benchmark_run:
+        return "A benchmark run uses the settings of this computer."
     if abilities and (refused := task_abilities.refusal(
         abilities, environment=environment, model=model, mode=resolve_permission_mode(permission_mode).value,
         on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
@@ -178,7 +180,7 @@ class Scheduler:
         run_id: str | None = None
         try:
             error = refusal(
-                entry.environment, entry.max_cost_usd, entry.model, task_abilities.known(entry.abilities),
+                entry.environment, entry.max_cost_usd, entry.model, task_abilities.own_choice(entry),
                 entry.permission_mode,
             )
             if error is None and (
@@ -190,7 +192,7 @@ class Scheduler:
                 request = RunTaskRequest(
                     intent=entry.intent, start_url=entry.start_url, max_steps=entry.max_steps,
                     permission_mode=entry.permission_mode, mode="batch", model=entry.model,
-                    abilities=task_abilities.known(entry.abilities),
+                    abilities=task_abilities.own_choice(entry),
                     max_cost_usd=get_settings().max_task_usd if entry.max_cost_usd is None else entry.max_cost_usd,
                 )
                 # A run may have begun during the awaits above. No await from this check to ``begin_run``,

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from operon import schedule_command
 from operon.agent import abilities
 from operon.agent import loop as loop_module
 from operon.api import frontdoor, scheduler, ws_stream
@@ -98,7 +99,9 @@ async def test_each_switch_changes_the_run(monkeypatch, tmp_path, name: str, val
     assert before is not value
     assert seen[run_id][name] is (before if kept else value)
     saved = (tmp_path / "runs" / run_id / "settings.json").read_text(encoding="utf-8")
-    assert (abilities._BY_NAME[name].label in abilities.used(json.loads(saved))) is seen[run_id][name]
+    where = abilities._Where("browser", None, "risky", True, get_settings())
+    shown = seen[run_id][name] and abilities._no_effect(name, where) is None
+    assert (abilities._BY_NAME[name].label in abilities.used(json.loads(saved), environment="browser", model=None, on_host=True)) is shown
     assert abilities.current(get_settings())[name] is before  # the server is as it was
 
 
@@ -182,7 +185,7 @@ def test_unknown_or_unavailable_name_is_refused_plainly(choice, where, words) ->
 
 def test_stay_signed_in_cannot_be_switched_on_where_the_owner_set_it_off(monkeypatch) -> None:
     monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
-    assert "owner turned it off" in _refused({"browser_profile": True})
+    assert "Turned off in Operon's settings" in _refused({"browser_profile": True})
 
 
 def test_a_row_that_does_nothing_for_the_task_is_greyed_even_when_on() -> None:
@@ -250,11 +253,39 @@ async def test_a_follow_up_keeps_the_earlier_choice_and_checks_it_again(monkeypa
     follow = RunTaskRequest(intent="and this", follow_up_of=first, mode="batch")
     second = (await frontdoor.begin_run(follow, "browser")).run_id
     kept = (await loop.run_store.get_run(second)).abilities
-    assert (len(kept), kept["loop_flag"], kept["run_shell"]) == (26, True, True)
+    assert kept == {"loop_flag": True, "run_shell": True}
+
+    monkeypatch.setenv("OPERON_TRUST_GATE", "off")  # "Run commands" loses its safety condition: left out
+    left = await frontdoor.check_abilities(follow, "browser")
+    assert left == {"loop_flag": True}
+
+
+async def test_a_follow_up_on_another_model_leaves_out_what_it_cannot_have(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-test-key")  # never called
+    loop = _loop(monkeypatch, tmp_path)
+    first = (await frontdoor.begin_run(RunTaskRequest(
+        intent="x", mode="batch", abilities={"loop_flag": True, "structure": True, "run_shell": True}), "browser")).run_id
+    await loop.run_store.set_status(first, RunStatus.CANCELLED)
+
+    claude = {"intent": "and this", "follow_up_of": first, "mode": "batch", "model": "claude-sonnet-5-5"}
+    left = await frontdoor.check_abilities(RunTaskRequest(**claude), "browser")
+    assert left == {"loop_flag": True}
+    with pytest.raises(frontdoor.FrontDoorError, match="Needs a Gemini model"):  # sent by the request itself
+        await frontdoor.check_abilities(RunTaskRequest(**claude, abilities={"run_shell": True}), "browser")
+
+
+async def test_a_follow_up_is_not_run_without_the_double_check_it_chose(monkeypatch, tmp_path) -> None:
+    loop = _loop(monkeypatch, tmp_path)
+    first = (await frontdoor.begin_run(RunTaskRequest(
+        intent="x", mode="batch", permission_mode="auto", abilities={"intent_check": True}), "browser")).run_id
+    await loop.run_store.set_status(first, RunStatus.CANCELLED)
 
     monkeypatch.setenv("OPERON_TRUST_GATE", "off")
+    follow = RunTaskRequest(intent="and this", follow_up_of=first, mode="batch", permission_mode="auto")
     with pytest.raises(frontdoor.FrontDoorError, match="The earlier task's choice cannot be used"):
         await frontdoor.check_abilities(follow, "browser")
+    asking = await frontdoor.check_abilities(follow.model_copy(update={"permission_mode": "ask"}), "browser")
+    assert asking is None  # the check does nothing while the person is asked, so nothing is left to choose
 
 
 async def test_a_schedule_keeps_the_choice_until_it_starts(monkeypatch, tmp_path) -> None:
@@ -276,6 +307,26 @@ def test_a_schedule_refuses_an_unpriced_extra_model(monkeypatch) -> None:
     assert "gemini-made-up" in scheduler.refusal("browser", 1.0, None, {"done_check": True})
 
 
+def test_a_benchmark_server_refuses_a_schedule_with_tools_when_it_is_saved(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_BENCHMARK", "on")
+    assert scheduler.refusal("browser", 1.0) is None
+    assert "settings of this computer" in scheduler.refusal("browser", 1.0, None, {"loop_flag": True})
+
+
+def test_the_scheduled_list_counts_a_tasks_own_tools() -> None:
+    client, headers = TestClient(create_app(), base_url="http://localhost"), {"X-API-Key": _KEY}
+    body = {"intent": "Read the news", "at": "2999-01-04 08:00", "max_cost_usd": 1.0}
+    assert client.post("/app/api/schedules", headers=headers, json=body).status_code == 201
+    chosen = client.post("/app/api/schedules", headers=headers, json={**body, "abilities": {"loop_flag": True}}).json()
+
+    plain, own = client.get("/app/api/schedules", headers=headers).json()["schedules"]
+    assert "tools_on" not in plain
+    usual = len(abilities.used({}, environment="browser", model=None, on_host=True))
+    assert (own["tools_on"], own["tools_changed"]) == (usual + 1, 1) == (chosen["tools_on"], chosen["tools_changed"])
+    assert f"{usual + 1} tools on, 1 changed" in schedule_command._line(own)
+    assert "tools" not in schedule_command._line(plain)
+
+
 async def test_settings_json_and_report_say_what_was_used(monkeypatch, tmp_path) -> None:
     loop = _loop(monkeypatch, tmp_path)
     chosen = await _started(loop, abilities=abilities.resolve({"loop_flag": True}, get_settings()))
@@ -284,7 +335,9 @@ async def test_settings_json_and_report_say_what_was_used(monkeypatch, tmp_path)
     report = await frontdoor.build_report(chosen)
     assert "Notice going in circles" in report["abilities"] and "Run commands" not in report["abilities"]
     assert "Abilities on: " in frontdoor.format_report(report)
-    assert (await frontdoor.run_status(chosen))["abilities"] == report["abilities"]
+    status = await frontdoor.run_status(chosen)
+    assert status["abilities"] == report["abilities"]
+    assert status["abilities_changed"] == [{"id": "loop_flag", "name": "Notice going in circles", "on": True}]  # the page's line
     unchosen = await frontdoor.build_report(plain)
     assert "abilities" not in unchosen and "Abilities" not in frontdoor.format_report(unchosen)
 
@@ -314,7 +367,7 @@ def test_the_routes_list_check_and_save_the_choice() -> None:
     assert client.post("/app/api/schedules", headers=headers, json={**later, **body}).status_code == 400
     saved = client.post("/app/api/schedules", headers=headers, json={**later, "abilities": {"loop_flag": True}})
     assert saved.status_code == 201, saved.text
-    assert len(store.list()[0].abilities) == 26 and store.list()[0].abilities["loop_flag"] is True
+    assert store.list()[0].abilities == store.list()[0].abilities_changed == {"loop_flag": True}
 
 
 def test_every_door_of_the_loop_enters_the_runs_abilities() -> None:
@@ -399,3 +452,102 @@ async def test_a_command_waits_for_the_person_when_the_check_has_no_key(monkeypa
     assert not [done for done in executor.executed if done.tool == "run_shell"]
     saved = next((tmp_path / "runs" / run_id).glob("step_*/intent_check.json")).read_text(encoding="utf-8")
     assert "GEMINI_API_KEY" in saved  # the check could not run, and said why
+
+
+async def _resumed(monkeypatch, tmp_path, loop, run_id: str) -> dict[str, bool]:
+    """What a step of the run sees from a store read afresh, as after a restart."""
+    loop.run_store = FileBackedRunStore(tmp_path / "runs", environment="browser")
+    seen = _probe(monkeypatch, loop)
+    await loop.step_run(StepRequest(run_id=run_id))
+    return seen[run_id]
+
+
+_POWERS = ("run_shell", "write_file", "secrets", "browser_profile")
+
+
+def _owner(monkeypatch, on: bool) -> None:
+    monkeypatch.setenv("OPERON_TOOLS", "all" if on else "off")
+    monkeypatch.setenv("OPERON_SECRETS", "on" if on else "off")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on" if on else "off")
+
+
+async def test_the_owners_off_reaches_a_resumed_run(monkeypatch, tmp_path) -> None:
+    _owner(monkeypatch, True)
+    loop = _loop(monkeypatch, tmp_path)
+    first = (await frontdoor.begin_run(RunTaskRequest(
+        intent="x", mode="batch", abilities={"loop_flag": True, "run_shell": True}), "browser")).run_id
+    _owner(monkeypatch, False)
+
+    seen = await _resumed(monkeypatch, tmp_path, loop, first)
+
+    assert [seen[name] for name in (*_POWERS, "loop_flag")] == [False] * 4 + [True]
+    assert (await loop.run_store.get_run(first)).abilities == {"loop_flag": True}  # "1 changed" after a restart
+
+
+async def test_a_tasks_own_switch_survives_the_owners_off(monkeypatch, tmp_path) -> None:
+    loop = _loop(monkeypatch, tmp_path)
+    first = (await frontdoor.begin_run(
+        RunTaskRequest(intent="x", mode="batch", abilities={"run_shell": True}), "browser")).run_id
+    _owner(monkeypatch, True)
+    _owner(monkeypatch, False)
+
+    assert (await _resumed(monkeypatch, tmp_path, loop, first))["run_shell"]
+    await loop.run_store.set_status(first, RunStatus.CANCELLED)
+    follow = (await frontdoor.begin_run(
+        RunTaskRequest(intent="and this", follow_up_of=first, mode="batch"), "browser")).run_id
+    record = await loop.run_store.get_run(follow)
+    assert (record.abilities, record.abilities_changed) == ({"run_shell": True},) * 2
+
+
+async def test_a_follow_up_has_none_of_what_only_the_server_had_on(monkeypatch, tmp_path) -> None:
+    _owner(monkeypatch, True)
+    loop = _loop(monkeypatch, tmp_path)
+    first = (await frontdoor.begin_run(
+        RunTaskRequest(intent="x", mode="batch", abilities={"loop_flag": True}), "browser")).run_id
+    await loop.run_store.set_status(first, RunStatus.CANCELLED)
+    _owner(monkeypatch, False)
+
+    follow = RunTaskRequest(intent="and this", follow_up_of=first, mode="batch")
+
+    assert await frontdoor.check_abilities(follow, "browser") == {"loop_flag": True}
+
+
+@pytest.mark.parametrize("own", [False, True])
+async def test_a_schedule_starts_with_the_owners_settings_of_that_day(monkeypatch, tmp_path, own: bool) -> None:
+    _owner(monkeypatch, not own)
+    loop = _loop(monkeypatch, tmp_path)
+    client = TestClient(create_app(), base_url="http://localhost")
+    asked = {"intent": "Save the form", "at": "2999-01-02 08:00", "abilities": {"loop_flag": True, "run_shell": True}}
+    assert client.post("/app/api/schedules", headers={"X-API-Key": _KEY}, json=asked).status_code == 201
+    entry = ScheduleStore().list()[0]
+    assert ("run_shell" in entry.abilities) is own
+    _owner(monkeypatch, False)
+
+    seen = _probe(monkeypatch, loop)
+    due = datetime.fromisoformat(entry.next_at).astimezone() + timedelta(seconds=5)
+    await scheduler.Scheduler(ScheduleStore(), lambda: due.astimezone(timezone.utc)).tick()
+    run_id = ScheduleStore().list()[0].last_run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    assert (seen[run_id]["run_shell"], seen[run_id]["loop_flag"]) == (own, True)
+
+
+async def test_a_record_of_every_value_keeps_only_what_narrows(monkeypatch, tmp_path) -> None:
+    _owner(monkeypatch, True)
+    monkeypatch.setenv("OPERON_FRESH_LOOK", "on")
+    everything = {**abilities.resolve({"write_file": False, "lessons": True}, get_settings()), "intent_check": False}
+    loop = _loop(monkeypatch, tmp_path)
+    run_id = await _started(loop, abilities=everything)
+    path = tmp_path / "runs" / run_id / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    del state["abilities_changed"]  # as a version that saved every value and no more wrote it
+    path.write_text(json.dumps(state), encoding="utf-8")
+    _owner(monkeypatch, False)
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "on")
+
+    seen = await _resumed(monkeypatch, tmp_path, loop, run_id)
+
+    assert [seen[name] for name in (*_POWERS, "lessons")] == [False] * 5
+    assert seen["intent_check"] and seen["fresh_look"]
+    record = await loop.run_store.get_run(run_id)
+    assert abilities.own_choice(record)["write_file"] is False

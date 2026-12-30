@@ -188,6 +188,9 @@ function page(room, options) {
     }
     // The open task's first answer can be made to hang.
     if (method === "GET" && server.slowRun && path === "/app/api/runs/r1") return new Promise(() => {});
+    // A test may answer a read itself, at once or later: ``server.get(path)`` returns a promise, or nothing.
+    const own = method === "GET" && server.get && server.get(path);
+    if (own) return own;
     const [status, body] = reply(path, method, init && init.body ? JSON.parse(init.body) : undefined);
     const answer = { ok: status < 400, status, json: () => Promise.resolve(body) };
     // A test may hold what was sent: it stays on its way until the test calls release().
@@ -212,7 +215,8 @@ function page(room, options) {
     encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN,
     location: window.location,
     history: { pushState(a, b, to) { window.location.pathname = to; }, replaceState(a, b, to) { window.location.pathname = to; } },
-    localStorage: { getItem: (k) => (k === "operon.apiKey" ? "key" : null), setItem() {}, removeItem() {} },
+    localStorage: { getItem: (k) => (k === "operon.apiKey" ? "key" : (opts.stored || {})[k] || null),
+      setItem() {}, removeItem() {} },
     URL: { createObjectURL: () => "blob:" + (++made), revokeObjectURL() {} },
     URLSearchParams,
     setTimeout(fn, ms) { timers.push({ fn, ms: ms || 0, done: false }); return timers.length; },

@@ -325,6 +325,11 @@ def _schedule_view(entry: Schedule) -> dict[str, Any]:
     view = entry.model_dump()
     for name in ("intent", "start_url", "last_error"):
         view[name] = mask_for_api(view[name])
+    if choice := abilities.own_choice(entry):  # KAN-639: for the list's "N tools on, M changed"
+        view["tools_on"], view["tools_changed"] = abilities.counts(
+            choice, environment=entry.environment, model=entry.model, mode=entry.permission_mode,
+            on_host=entry.environment != "desktop" or runtime_loops.desktop_runs_on_host(),
+        )
     return view
 
 
@@ -350,8 +355,8 @@ async def add_schedule(body: ScheduleRequest) -> dict[str, Any]:
     if refused:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=mask_for_api(refused))
     asked = body.model_dump()
-    if body.abilities:  # KAN-639: every value is saved, so the task keeps what was chosen
-        asked["abilities"] = abilities.resolve(body.abilities, get_settings())
+    if body.abilities:  # KAN-639: only what differs from this computer's settings now is the task's choice
+        asked["abilities"] = abilities.changed(abilities.resolve(body.abilities, get_settings()))
     try:
         entry = await asyncio.to_thread(ScheduleStore().add, now=datetime.now(timezone.utc), **asked)
     except ScheduleError as exc:

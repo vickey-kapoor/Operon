@@ -314,8 +314,9 @@ async def check_model(task: RunTaskRequest | FrontDoorTask, environment: str) ->
 
 
 async def check_abilities(task: RunTaskRequest | FrontDoorTask, environment: str) -> dict[str, bool] | None:
-    """Every ability's value for the new run (KAN-639), refused before anything is started. None when neither the
-    task nor the run it follows chose any: the server's settings then apply as they are."""
+    """The abilities the new run switches itself (KAN-639), refused before anything is started: what the request
+    has different from the server, or what the run it follows switched. None when neither chose any: the server's
+    settings then apply as they are."""
     from_phone = bool(getattr(task, "from_phone", False))
     benchmark = bool(getattr(task, "benchmark", None)) or get_settings().is_benchmark_run
     choice, inherited = task.abilities, False
@@ -324,21 +325,26 @@ async def check_abilities(task: RunTaskRequest | FrontDoorTask, environment: str
             earlier = await asyncio.to_thread(follow_up.load_ended, task.follow_up_of, environment, runs_root())
         except follow_up.FollowUpError as exc:
             raise FrontDoorError(error_for_api(exc), exc.status) from exc
-        choice, inherited = abilities.known(earlier.abilities), True
+        choice, inherited = abilities.own_choice(earlier), True
     if not choice:
         return None
     if from_phone:
         raise FrontDoorError("A task from a phone uses the settings of this computer.", 400)
     if benchmark:
         raise FrontDoorError("A benchmark run uses the settings of this computer.", 400)
-    refused = await asyncio.to_thread(
-        abilities.refusal, choice, environment=environment, model=await check_model(task, environment),
-        mode=resolve_permission_mode(task.permission_mode).value,
-        on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
-    )
+    where: dict[str, Any] = {
+        "environment": environment, "model": await check_model(task, environment),
+        "mode": resolve_permission_mode(task.permission_mode).value,
+        "on_host": environment != "desktop" or _loops.desktop_runs_on_host(),
+    }
+    if inherited:
+        choice = await asyncio.to_thread(abilities.usable, choice, **where)
+        if not choice:
+            return None
+    refused = await asyncio.to_thread(abilities.refusal, choice, **where)
     if refused:
         raise FrontDoorError(f"The earlier task's choice cannot be used. {refused}" if inherited else refused, 400)
-    return abilities.resolve(choice, get_settings())
+    return choice if inherited else abilities.changed(abilities.resolve(choice, get_settings()))
 
 
 async def begin_run(
@@ -743,20 +749,27 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "review_plan": getattr(record, "plan_review", None) is not None,
         "follow_up": bool(getattr(record, "follow_up_of", None)),
         "model": task_model.view(environment, getattr(record, "model", None)),
-        **await asyncio.to_thread(_abilities_field, loop, record),
+        **await asyncio.to_thread(_abilities_field, loop, record, environment),
     }
 
 
-def _abilities_field(loop, record) -> dict[str, list[str]]:
-    """``abilities`` (KAN-639): what a run whose task chose them had on, from its ``settings.json``."""
-    if not getattr(record, "abilities", None):
+def _abilities_field(loop, record, environment: str) -> dict[str, list]:
+    """For a run whose task chose them (KAN-639): ``abilities``, what it had on, from its ``settings.json``, and
+    ``abilities_changed``, what differed from the server's settings."""
+    if getattr(record, "abilities", None) is None:
         return {}
     try:
         path = Path(loop.run_store.root_dir) / record.run_id / "settings.json"
         saved = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {"abilities": abilities.used(saved)}
+    return {
+        "abilities": abilities.used(
+            saved, environment=environment, model=record.model,
+            on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+        ),
+        "abilities_changed": abilities.named(record.abilities_changed or {}),
+    }
 
 
 def _state_evidence(loop, record, environment: str) -> run_state.Evidence:
@@ -1427,7 +1440,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "cost_usd": cost,
         "step_table": step_table,
         **_loop_flag_field(record),
-        **await asyncio.to_thread(_abilities_field, loop, record),
+        **await asyncio.to_thread(_abilities_field, loop, record, feed.environment),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),
         "timeline": steps,

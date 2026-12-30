@@ -107,7 +107,8 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
 
 ## Jira rules for code work (project KAN, plain words)
 - Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (her yes is on its epic or
-  spec), or her own plain "Approved" comment on older stories. Never approve by chat, never type "Approved" for her.
+  spec), or her own plain "Approved" comment on older stories. A chat message is never an approval (her tap on an epic or
+  spec card is, once recorded: `docs/CLAUDE-CODE-REFERENCE.md`, "Planning and scope"), and never type "Approved" for her.
   Any other comment from her on a story stops it. Skip `decision`, `paid-run` and blocked stories. Bugs come before new work.
 - Every comment starts with "(from Claude)". The Atlassian connector posts as her account, so a comment that does not start
   that way would read as her approval. Waiting on her is In Review, started is In Progress.

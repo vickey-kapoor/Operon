@@ -59,7 +59,7 @@ Approve), `~/.operon` and a local `.env`.
 - Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Her
   yes on an epic or its spec covers its stories ("An epic yes covers all its stories", under "Planning and scope"), so never
   ask her to approve one of those one by one. Story
-  approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
+  approval is never given by a chat message (her tap on an epic or spec card is the one way in chat; a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
   per story); Claude adds `tech-debt`
   only to work that fixes or hardens what exists (a bug, a review finding, a missing test, a docs fix), is small or
@@ -132,6 +132,11 @@ Approve), `~/.operon` and a local `.env`.
   or raises a cost cap, deleting data, and a brand-new feature the spec does not mention; a story of one of those kinds
   gets no label until her yes. Her comment on a story other than "Approved", or her removing its label, still stops it.
   KAN-585 and KAN-380 are catch-all epics, not covered by this rule.
+- **She approves a new epic or spec by tapping a card (Vickey, 2026-12-30: "Tap a card here").** The project chat posts a
+  card in the chat with what it builds in three lines, what it costs and a link, with Yes, No and Change it. Her tap on Yes
+  is her approval. The chat records it in Jira or on the Confluence page with a "(from Claude)" comment quoting her tap, so
+  she never has to open Jira or date a page. The chat never taps or assumes a yes. Paid runs do not change: her OK for that
+  run and its cost, then her own Approve in GitHub.
 - Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
   a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). When nothing else can start,

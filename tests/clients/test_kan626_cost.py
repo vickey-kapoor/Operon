@@ -7,6 +7,8 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,23 +18,28 @@ from operon.agent.backends.base import BackendCompatibilityError, ModelBlockedEr
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
-from operon.agent.backends.model_adapter.registry import load_registry
+from operon.agent.backends.model_adapter.registry import ModelProfile, load_registry
 from operon.agent.backends.model_adapter.transports.openai_compat import (
     ModelTransportError,
+    OpenAICompatClient,
 )
 from operon.agent.backends.model_adapter.transports.openai_responses import (
     OpenAIResponsesClient,
 )
+from operon.agent.done_check import check_done
 from operon.clients.anthropic import AnthropicClientError, AnthropicHttpClient
 from operon.clients.anthropic_computer_use import AnthropicComputerUseHttpClient
 from operon.clients.gemini import GeminiHttpClient
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.core.paths import prompts_dir
+from operon.core.run_logging import trace_logger
 from operon.models.capture import CaptureFrame
-from operon.models.common import RunStatus
+from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage, run_spend_usd
 from operon.store.background_writer import bg_writer
+from tests.agent.backends.model_adapter.conftest import chat_reply, tool_call
+from tests.agent.test_words_only_stop import _model_loop
 
 # Sonnet 5.5: $2 in, $2.50 cache write, $10 out, per million.
 MODEL = "claude-sonnet-5-5"
@@ -402,3 +409,49 @@ async def test_an_echoed_key_in_a_connection_error_is_masked(monkeypatch: pytest
         await client.generate_turn(system="s", messages=[])
 
     assert FAKE_KEY[:20] not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "reply", [httpx.Response(401, text=FAKE_KEY), httpx.Response(200, text=FAKE_KEY), httpx.ReadError(FAKE_KEY)]
+)
+async def test_an_echoed_key_reaches_no_openai_compatible_error(monkeypatch: pytest.MonkeyPatch, reply) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    profile = ModelProfile(name="m", adapter="openai_compat", model="m1", base_url="http://gpu:8000/v1")
+    client = OpenAICompatClient(profile, transport=Script(reply).transport, max_retries=0)
+
+    with pytest.raises(ModelTransportError) as raised:
+        await client.chat([], tools=None)
+
+    assert FAKE_KEY[:20] not in str(raised.value)
+
+
+async def test_an_echoed_key_reaches_no_done_check_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
+    checker = SimpleNamespace(generate_perception=AsyncMock(side_effect=RuntimeError(f"boom {FAKE_KEY}")))
+
+    result = await check_done(checker, "task", "done", "shot.png")
+
+    assert result.verdict == "error" and FAKE_KEY[:20] not in result.error
+
+
+async def test_a_stored_key_stays_out_of_the_loops_trace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("OPERON_TRACE", "1")
+    traced: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            traced.append(record.getMessage())
+
+    reply = chat_reply(content=f"key {FAKE_KEY}", tool_calls=[tool_call("click", x=500, y=100)])
+    loop, _ = _model_loop(tmp_path, [reply])
+    handler = Keep()
+    trace_logger().addHandler(handler)
+    try:
+        run = await loop.start_run(RunTaskRequest(intent="Open the Products page", max_steps=10))
+        await loop.step_run(StepRequest(run_id=run.run_id))
+    finally:
+        trace_logger().removeHandler(handler)
+
+    (line,) = [text for text in traced if "3 POLICY OK" in text]
+    assert FAKE_KEY[:20] not in line

@@ -37,6 +37,7 @@ from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure import structure_enabled, structure_read_only
 from operon.agent.structure.backend import StructureBackend
 from operon.agent.tools import enabled_tools
+from operon.clients.errors import shown_text
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -56,7 +57,6 @@ from operon.core.key_names import (
 )
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.secret_text import (
-    mask_then_cut,
     note_step_frame,
 )
 from operon.core.settings import get_settings
@@ -785,7 +785,7 @@ class OSWorldExecutor:
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
                                                         or launch_reply.get("returncode", 0) not in (0, None)):
-                    shown = mask_then_cut(json.dumps(launch_reply), 300)
+                    shown = shown_text(json.dumps(launch_reply))
                     return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
@@ -867,7 +867,7 @@ class OSWorldExecutor:
                                                         masks), typed, bool(secret_values)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
-                    shown = mask_then_cut(json.dumps(redact(reply, masks)), 300)  # any stored value, not only the typed ones
+                    shown = shown_text(json.dumps(redact(reply, masks)))  # any stored value, not only the typed ones
                     # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
                     # KAN-457: the done check reads the prefix "VM refused type: ", so the note goes after it.
                     half = "the field may hold part of the text: " if t is ActionType.TYPE and not index else ""

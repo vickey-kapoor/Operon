@@ -225,7 +225,7 @@ front. Grounding cells run side by side on hosted runners; OSWorld cells run one
 shows) take `limit=<0..52>`, `only=<task id prefix>`, `steps=<1..200>` (default 30), `model=` (as `osworld`) and `cap=<USD>`
 (default $2), and run the default branch only, on hosted runners (`webgames.yml`). What a WebGames run costs is not measured yet.
 
-`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers), `steps=<1..200>` (default 30),
+`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers; Mind2Web: 1 to 32 hex characters that start one of its 25 ids), `steps=<1..200>` (default 30),
 `model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
 runners (`mind2web.yml`, `webarena.yml`). WebArena-Verified runs 25 fixed tasks on one site (shop admin), each on a fresh
 local copy of the site, graded by the benchmark's official checker, which calls no model. One site (shop admin) only:
@@ -387,7 +387,8 @@ tasks that did not pass), adds each run's score range and change vs the previous
 cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), and posts a Slack alert only for critical problems: a run that hit its
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
-Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
+Run the workflow by hand to import older runs. Scores are imported only from runs on `main`: a run on another
+branch has no report imported (only its cost record is saved). The dashboard's Cost tab shows what Operon is charged each
 month, typed into the bill storage (KAN-514); it does not count test runs. See
 [dashboard/README.md](../dashboard/README.md).
 

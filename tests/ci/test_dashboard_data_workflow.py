@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -91,7 +92,7 @@ def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screen
     tools.mkdir()
     (tools / "gh").write_text(
         '#!/usr/bin/env bash\n'
-        'if [ "$1 $2" = "run view" ]; then printf "https://x/7\\tworkflow_dispatch\\tabc\\tRun OSWorld\\n"; fi\n'
+        'if [ "$1 $2" = "run view" ]; then printf "https://x/7\\tworkflow_dispatch\\tabc\\tmain\\tRun OSWorld\\n"; fi\n'
         'if [ "$1 $2" = "run download" ]; then mkdir -p "$RUNNER_TEMP/artifacts/7"; fi\n',
         encoding="utf-8",
     )
@@ -103,6 +104,7 @@ def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screen
     env = {
         "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"), "RUN_IDS": "7",
         "GITHUB_REPOSITORY": "o/r", "BLOB_CLEANUP": "dry-run", "SCREENS": screens, "CALLS": str(calls),
+        "DEFAULT_BRANCH": "main",
     }
     done = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60
@@ -112,6 +114,78 @@ def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screen
     assert args[:3] == ["-m", "evals.dashboard", "import"] and "--run-url" in args
     assert ("--blob" in args) is uploads and ("--blob-cleanup" in args) is uploads
     assert "" not in args
+
+
+def _run_import(tmp_path: Path, step_name: str, branches: dict[str, str]) -> tuple[list[str], list[str], str]:
+    """Run an import step in bash with a fake gh and python3: (run ids downloaded, run ids imported, output)."""
+    step = next(s for s in DOC["jobs"]["import"]["steps"] if s.get("name") == step_name)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "gh").write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "$1" = api ]; then exit 0; fi\n'
+        'if [ "$1 $2" = "run view" ]; then\n'
+        '  branch="$(cat "$BRANCHES/$3")"\n'
+        '  jq="${@: -1}"\n'
+        '  printf \'{"url":"https://x/%s","event":"workflow_dispatch","headSha":"abc","headBranch":"%s",'
+        '"workflowName":"Run OSWorld test tasks"}\' "$3" "$branch" | jq -r "$jq"\n'
+        'fi\n'
+        'if [ "$1 $2" = "run download" ]; then echo "$3" >> "$DOWNLOADS"; mkdir -p "$RUNNER_TEMP/artifacts/$3"; fi\n',
+        encoding="utf-8",
+    )
+    (tools / "python3").write_text('#!/usr/bin/env bash\nbasename "$4" >> "$IMPORTS"\n', encoding="utf-8")
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    (tmp_path / "branches").mkdir()
+    for run_id, branch in branches.items():
+        (tmp_path / "branches" / run_id).write_text(branch, encoding="utf-8")
+    (tmp_path / "rt").mkdir()
+    first = next(iter(branches))
+    env = {
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
+        "GITHUB_REPOSITORY": "o/r", "BLOB_CLEANUP": "dry-run", "SCREENS": "true", "DEFAULT_BRANCH": "main",
+        "BRANCHES": str(tmp_path / "branches"), "DOWNLOADS": str(tmp_path / "downloads"),
+        "IMPORTS": str(tmp_path / "imports"), "RUN_IDS": " ".join(branches), "RUN_ID": first,
+        "HEAD_BRANCH": branches[first], "RUN_URL": "u", "GIT_SHA": "abc",
+    }
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path, capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    def lines(name: str) -> list[str]:
+        path = tmp_path / name
+        return path.read_text(encoding="utf-8").split() if path.exists() else []
+
+    return lines("downloads"), lines("imports"), done.stdout
+
+
+def test_both_import_paths_learn_the_branch_from_env_not_the_script_text() -> None:
+    steps = {s.get("name"): s for s in DOC["jobs"]["import"]["steps"]}
+    finished, requested = steps["Import the finished test run"], steps["Import the requested runs"]
+    assert finished["env"]["HEAD_BRANCH"] == "${{ github.event.workflow_run.head_branch }}"
+    for step in (finished, requested):
+        assert step["env"]["DEFAULT_BRANCH"] == "${{ github.event.repository.default_branch }}"
+        assert "${{" not in step["run"]
+    # The run's cost record is saved whatever branch it ran on.
+    assert "BRANCH" not in str(steps["Save what the run cost"])
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("jq"), reason="runs the workflow step in bash with jq")
+@pytest.mark.parametrize("branch, imported", [("main", True), ("kan-1-try", False), ("main-2", False), ("", False)])
+def test_a_finished_run_is_imported_only_from_the_default_branch(tmp_path: Path, branch: str, imported: bool) -> None:
+    downloads, imports, out = _run_import(tmp_path, "Import the finished test run", {"7": branch})
+    assert downloads == imports == (["7"] if imported else [])
+    assert ("::warning::Run 7 did not run on the default branch" in out) is not imported
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("jq"), reason="runs the workflow step in bash with jq")
+def test_a_requested_import_skips_the_runs_of_other_branches(tmp_path: Path) -> None:
+    downloads, imports, out = _run_import(
+        tmp_path, "Import the requested runs", {"7": "kan-1-try", "8": "main", "9": "", "10": "main"}
+    )
+    assert downloads == imports == ["8", "10"]
+    for run_id in ("7", "9"):
+        assert f"::warning::Run {run_id} did not run on the default branch" in out
 
 
 def test_the_sanity_workflows_name_is_the_same_wherever_it_is_followed() -> None:

@@ -33,7 +33,7 @@ version bump does not create either. Agents never create a tag or release on the
 
 ## Run videos and GitHub releases
 
-Today GitHub "releases" are only benchmark run-video uploads (OSWorld, Online-Mind2Web and WebArena, kept as prereleases), which clutters the release list
+Today GitHub "releases" are only benchmark run-video uploads (OSWorld and WebArena, kept as prereleases; older ones also hold Online-Mind2Web), which clutters the release list
 that real versions will use. The videos should move off GitHub releases, for example to workflow artifacts or
 object storage. That is a workflow change (`.github/workflows`), so it is left for Vickey; it is not part of KAN-259's
 code change.

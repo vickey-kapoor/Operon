@@ -464,7 +464,8 @@ def test_mind2web_checks_the_run_settings_before_any_approve_or_spend() -> None:
     assert "environment" not in check and check["permissions"] == {}
     assert "secrets." not in json.dumps(check)
     script = check["steps"][0]["run"]
-    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+    for name in ("$MIND2WEB_MODEL", "$MIND2WEB_GEMINI_MODEL", "$MIND2WEB_LIMIT", "$MIND2WEB_ONLY",
+                 "$MIND2WEB_STEPS", "$MAX_RUN_COST_USD"):
         assert name in script, name
     assert jobs["check-grader"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "check-grader"
 

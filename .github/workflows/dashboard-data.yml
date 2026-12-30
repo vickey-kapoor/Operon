@@ -20,6 +20,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # Every run it follows also gets one row in the run_costs table (KAN-521): its jobs, the benchmark VM's time and list
 # price, and the model cost of the reports imported from it, with a report or without.
 # Both secrets are optional: without them the results are imported on their own.
+# Scores come only from runs on main (KAN-408, Vickey): a followed run, or one in run_ids, whose head branch is not the
+# default branch has no report imported (a warning, not a failure). Its run_costs row is still saved.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
 # last: 14 days, OSWorld full list reports 90) or reports committed at a git ref (backfill_ref;
@@ -129,7 +131,14 @@ jobs:
           # A Benchmark run's head_sha is not the commit that was measured: its cells can each run a different
           # PR or ref. Nor is that of an older run started by a PR comment (issue_comment), which measured the PR's head.
           GIT_SHA: ${{ github.event.workflow_run.event != 'issue_comment' && github.event.workflow_run.path != '.github/workflows/benchmark.yml' && github.event.workflow_run.head_sha || '' }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          # A branch's run wrote its report with the branch's own code, so no report of it is imported (KAN-408).
+          if [ -z "$HEAD_BRANCH" ] || [ "$HEAD_BRANCH" != "$DEFAULT_BRANCH" ]; then
+            echo "::warning::Run $RUN_ID did not run on the default branch, so its reports are not imported."
+            exit 0
+          fi
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
           dir="$RUNNER_TEMP/artifacts/$RUN_ID"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --pattern 'runroom-report*' --dir "$dir" || true
@@ -173,12 +182,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_IDS: ${{ inputs.run_ids }}
           SCREENS: ${{ inputs.screens }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # Without screens nothing is uploaded and this import skips the blob store; links a stored run already has are kept.
           blob=(--blob --blob-cleanup "$BLOB_CLEANUP")
           if [ "$SCREENS" = "false" ]; then blob=(); echo "Importing without screenshots and traces."; fi
           for run_id in $RUN_IDS; do
-            read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
+            # An empty branch becomes "?" (no branch can be named that): read would drop an empty tab field.
+            read -r run_url event head_sha head_branch workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,headBranch,workflowName --jq '[.url, .event, .headSha, (if (.headBranch // "") == "" then "?" else .headBranch end), .workflowName] | @tsv')
+            # Scores only from runs on main (KAN-408).
+            if [ "$head_branch" != "$DEFAULT_BRANCH" ]; then
+              echo "::warning::Run $run_id did not run on the default branch, so its reports are not imported."
+              continue
+            fi
             # Click-accuracy keeps head_sha because it is the ref it ran. An OSWorld run takes the commit recorded in its own report instead.
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
             # A run with no matching artifact is fine (a Mind2Web run may have only mind2web-run*); any other

@@ -28,6 +28,7 @@ from operon.environments.base import EnvironmentUnavailableError, request_may_ha
 from operon.environments.guest import FILE_FIELDS
 from operon.environments.guest_cuts import resolve_cuts
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
+from operon.executor.tools import switched_off
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import ExecutedAction, ToolOutput
@@ -288,6 +289,9 @@ class RemoteDesktopExecutor:
         return secret_endpoint_ok(self.base_url, self._trusted_host)
 
     async def _execute_one(self, action: AgentAction) -> ExecutedAction:
+        # KAN-639: the guest has no task settings, so a tool this task has off is refused here and never sent.
+        if (refused := switched_off(action)) is not None:
+            return refused
         # KAN-103: the guest has no vault, so a {{secret:NAME}} placeholder is filled in here,
         # on the host, in the copy sent over the token-protected local connection. `action`
         # itself keeps the placeholder, and the guest's reply is masked before it is returned.

@@ -14,8 +14,8 @@
 #
 # Cost: a build is VM time only, about $0.10 for a 30-minute build and at most about $0.70 at its 200-minute limit. A
 # 25-task run on Gemini was planned at $3 to $5 at the old 3.5 Flash price (not measured, not re-estimated for the current default) plus the VM; its 150 GB disk is about $15 a month.
-# A task is stopped once it would take the run past max_cost_usd, or at max_task_cost_usd when set; a model call
-# already in flight can still bill past it. Vision only, no videos yet.
+# A task's spend is read every 5 s and it is stopped at what is left of max_cost_usd, or at max_task_cost_usd when that
+# is smaller; a model call already in flight can still bill, so a run can pass the cap slightly. Vision only, no videos yet.
 name: Run Windows Agent Arena test tasks (own VM)
 
 on:
@@ -36,7 +36,7 @@ on:
         description: "Stop starting tasks once this much is spent (full 25 on the default tier: planned $3-5 at the old Gemini 3.5 Flash price, not measured again for the current default; claude-fable-5-2 and gpt-6.3-astra cost about 16 to 27 times the default Gemini's per-token price, claude-opus-5-5 and gemini-4-carbon about 8 to 13 times, estimated from prices not measured: scale the cap)"
         default: "2"
       max_task_cost_usd:
-        description: "Stop one task at this spend in USD (empty: no separate task cap). A task never takes the run past max_cost_usd"
+        description: "Stop one task at this spend in USD (empty: no separate task cap). Spend is read every 5 s and a call in flight can still bill, so a run can pass max_cost_usd slightly"
         default: ""
       max_steps:
         description: "Step cap per task"

@@ -106,6 +106,37 @@ def test_an_ignored_hangup_stays_ignored(tmp_path: Path) -> None:
     assert gone(_child(tmp_path))
 
 
+DURING_POPEN = """
+import os, signal, subprocess, sys
+from evals import bench_runner
+
+class Signalled(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        if sys.argv[2] == "fails":
+            os.kill(os.getpid(), signal.SIGTERM)
+            raise OSError("no such program")
+        super().__init__(*args, **kwargs)
+        with open(sys.argv[1], "w") as handle:
+            handle.write(str(self.pid))
+        os.kill(os.getpid(), signal.SIGTERM)
+
+subprocess.Popen = Signalled
+bench_runner.run_in_group([sys.executable, "-c", "import time; time.sleep(60)"], timeout=60)
+"""
+
+
+@linux
+@pytest.mark.parametrize("popen", ["works", "fails"])
+def test_a_signal_while_the_task_starts_is_delivered_at_once(tmp_path: Path, popen: str) -> None:
+    root = Path(__file__).resolve().parents[2]
+    done = subprocess.run(
+        [sys.executable, "-c", DURING_POPEN, str(tmp_path / "child.pid"), popen], timeout=30, capture_output=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root / "src")])})
+    assert done.returncode == -signal.SIGTERM, done.stderr
+    if popen == "works":
+        assert gone(_child(tmp_path))
+
+
 def _suite(tmp_path: Path, python: str, monkeypatch: pytest.MonkeyPatch, *flags: str,
            score: float = 0.0) -> list[dict[str, Any]]:
     """``run_suite`` over two tasks of ``run_one`` with a real process as ``operon run``."""

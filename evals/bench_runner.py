@@ -446,34 +446,43 @@ def _signal_group(proc: subprocess.Popen) -> None:
 
 
 @contextlib.contextmanager
-def _signals_stop_group(started: list[subprocess.Popen]) -> Iterator[None]:
+def _signals_stop_group() -> Iterator[Callable[[subprocess.Popen], None]]:
     """The child is not in our process group, so a SIGTERM or SIGHUP sent to ours does not reach it: kill its group
     first, then deliver the signal again to the handler that was there before. An ignored signal stays ignored (nohup).
-    ``started`` holds the child once it exists; a signal before that is delivered right after. Main thread only."""
+    Yields the call that names the child once it exists. A signal before that (while ``Popen`` runs) is held and
+    delivered by that call, or on leaving when there never was a child. Main thread only."""
     if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
-        yield
+        yield lambda proc: None
         return
     previous: dict[int, Any] = {}
+    started: list[subprocess.Popen] = []
+    held: list[int] = []
 
     def stop(number: int, _frame: object) -> None:
-        if started:
-            _signal_group(started[0])
+        if not started:
+            held.append(number)
+            return
+        _signal_group(started[0])
         signal.signal(number, previous[number])
         os.kill(os.getpid(), number)
+
+    def child_started(proc: subprocess.Popen) -> None:
+        started.append(proc)
+        while held:
+            stop(held.pop(0), None)
 
     for number in (signal.SIGTERM, signal.SIGHUP):
         handler = signal.getsignal(number)
         if handler is not None and handler != signal.SIG_IGN:
             previous[number] = handler
-    held: list[int] = []
     try:
         for number in previous:
-            signal.signal(number, lambda n, f: stop(n, f) if started else held.append(n))
-        yield
+            signal.signal(number, stop)
+        yield child_started
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
-        for number in held:  # it arrived while the child was starting and was not yet delivered
+        for number in held:  # Popen raised: there is no child, and the signal is still owed
             os.kill(os.getpid(), number)
 
 
@@ -484,8 +493,7 @@ def run_in_group(cmd: list[str], *, env: dict[str, str] | None = None, cwd: str 
     killed whole after it ends, at the time limit, when ``stop_when()`` turns true (asked every ``poll_s``; the result
     is then a normal return) or when this process is interrupted. Not a new session on Python 3.11+: the OSWorld 2.0
     parent stops what is left by session. Output goes to files, so a process it left cannot hold a pipe open."""
-    started: list[subprocess.Popen] = []
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, _signals_stop_group(started):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, _signals_stop_group() as child_started:
         options: dict[str, Any] = {"env": env, "cwd": cwd, "stdin": subprocess.DEVNULL, "stdout": out, "stderr": err}
         if sys.platform != "win32":
             if sys.version_info >= (3, 11):
@@ -496,7 +504,7 @@ def run_in_group(cmd: list[str], *, env: dict[str, str] | None = None, cwd: str 
         timed_out = False
         proc = subprocess.Popen(cmd, **options)
         try:
-            started.append(proc)
+            child_started(proc)
             while True:
                 left = deadline - time.monotonic()
                 if left <= 0:

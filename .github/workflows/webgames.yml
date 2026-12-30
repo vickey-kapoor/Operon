@@ -37,7 +37,7 @@ on:
         description: "Stop starting tasks once the agent has spent this many USD (above 0)"
         default: "2"
       max_task_cost_usd:
-        description: "Stop one task at this spend in USD (empty: no separate task cap). A task never takes the run past max_cost_usd"
+        description: "Stop one task at this spend in USD (empty: no separate task cap). Spend is read every 5 s and a call in flight can still bill, so a run can pass max_cost_usd slightly"
         default: ""
       dry_run:
         description: "Check the key and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"

@@ -128,6 +128,12 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `auto` asks for nothing (except that, with `OPERON_INTENT_CHECK` on, it pauses on a flagged action the
   intent check does not accept, KAN-407). Deny rules and the domain allowlist block in every mode, and so
   does a vendor safety confirmation. `ask` asks even when `OPERON_TRUST_GATE=off`.
+- **One desktop task at a time (KAN-645).** While a desktop run of this process has not ended (paused and waiting ones
+  count) or a desktop start is on its way, another desktop start is refused with 409: `detail` is the words, and
+  `run_id` names the other run (left out while it is still starting). Nothing is created and no machine is started.
+  The same answer refuses bringing back a desktop run an earlier process saved (approve, decline, answer, take over,
+  hand back, input, resume-interrupted, `/desktop/resume`, `/desktop/step`). A run this process already drives goes
+  on as before. Browser tasks are not affected, and `/desktop/run-task` (benchmarks) still starts beside a waiting run.
 - **Report.** `GET /app/api/runs/{run_id}/report` gives the outcome, steps, approvals and
   takeovers once the run ends (or nothing runs it any more: `over: true`), and in `step_table` the time, cost, models and calls per step,
   `other` (calls and time that belong to no step) and the total (KAN-576). The run status also carries
@@ -143,7 +149,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `POST` takes only `{model, permission_mode, abilities}` (the changes) and starts one new run: its words,
   environment, start page, step limit, plan-first, folder, uploaded files (only if unchanged since the upload) and
   `follow_up_of` are the first run's, its tools what the first run had (`settings.json`), and it goes through the same
-  checks and limits as any start. The new run's status holds `compare_with`. 409 while another task runs.
+  checks and limits as any start. The new run's status holds `compare_with`. 409 while another task runs; for a
+  desktop task, while another task has the desktop (below).
   With no model to pick here (another model service), a first run that named one runs on the model set in the
   computer's settings, and `model_note` says so. A row with `off_now` is on as in the first run although the computer's settings have it off now.
   The model judged is the one that would run: when the first run's can no longer be used, `model_why` says so and

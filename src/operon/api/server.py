@@ -139,6 +139,20 @@ async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
+async def _desktop_busy(_request: Request, exc: Exception) -> JSONResponse:
+    """409 for a desktop task while another has the desktop (KAN-645): ``detail`` stays text, as every reader
+    expects, and ``run_id`` names the other run so the page can link to it."""
+    from operon.api.frontdoor import (
+        DesktopBusy,  # at call time: importing this module stays light
+    )
+
+    assert isinstance(exc, DesktopBusy)
+    content = {"detail": str(exc)}
+    if exc.run_id:
+        content["run_id"] = exc.run_id
+    return JSONResponse(status_code=exc.status, content=content)
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     from operon.core.paths import real_environment
@@ -159,6 +173,7 @@ def create_app() -> FastAPI:
         configured_cors_origins,
         require_api_key,
     )
+    from operon.api.frontdoor import DesktopBusy
     from operon.api.routes import router
     from operon.api.routes.runroom import router as runroom_router
     from operon.api.ws_stream import router as ws_router
@@ -170,6 +185,7 @@ def create_app() -> FastAPI:
         lifespan=_lifespan,
     )
     app.add_exception_handler(RequestValidationError, _validation_error)
+    app.add_exception_handler(DesktopBusy, _desktop_busy)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=sorted(configured_cors_origins()),

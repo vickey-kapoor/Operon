@@ -165,8 +165,9 @@
     document.querySelector(".bar").inert = false;
   }
 
-  function ApiError(status, detail, said) {
+  function ApiError(status, detail, said, runId) {
     this.status = status;
+    this.runId = runId || ""; // KAN-645: the other task, when a refusal names one
     this.detail = detail;
     this.said = !!said; // the detail is the server's own words, not a stand-in
   }
@@ -175,6 +176,31 @@
   // have gone through. The page says so and never sends it again by itself.
   function noGoodAnswer(e) {
     return !(e && e.status) || (e.status >= 500 && !e.said);
+  }
+
+  // KAN-645: a refusal that names the task on this PC's desktop gets a link to it, after its words.
+  function linkRefusal(node, e) {
+    if (!e || !e.runId) return;
+    var a = el("a", "", "Open that task");
+    a.href = "/app/runs/" + encodeURIComponent(e.runId);
+    a.addEventListener("click", function (ev) {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
+      ev.preventDefault();
+      navigate(a.getAttribute("href"));
+    });
+    node.appendChild(document.createTextNode(" "));
+    node.appendChild(a);
+  }
+
+  // An alert cannot hold that link, so on a task's page such a refusal shows in the line by the message box.
+  function noteRefusal(runId, e) {
+    if (!e || !e.runId || runId !== currentRunId) return false;
+    var note = $("message-note");
+    sentStep = null; // the next draw must not take it away
+    note.textContent = e.detail;
+    linkRefusal(note, e);
+    note.hidden = false;
+    return true;
   }
 
   function detailText(body) {
@@ -204,7 +230,8 @@
       return res.json().catch(function () { return unread; }).then(function (body) {
         if (!res.ok) {
           var said = detailText(body);
-          throw new ApiError(res.status, said || ("Request failed (" + res.status + ")"), said);
+          var other = body !== unread && body && typeof body.run_id === "string" ? body.run_id : "";
+          throw new ApiError(res.status, said || ("Request failed (" + res.status + ")"), said, other);
         }
         if (body !== unread) return body;
         if (init.method !== "GET") throw new ApiError(0, "");
@@ -545,11 +572,13 @@
 
   // Redrawn only when something changed, so a refresh never moves focus or re-enables a button in flight.
   function renderInterrupted() {
-    var sig = JSON.stringify([cutOff.runs, Object.keys(cutOff.resuming), cutOff.error]);
+    var other = cutOff.error && cutOff.refused ? cutOff.refused.runId : "";
+    var sig = JSON.stringify([cutOff.runs, Object.keys(cutOff.resuming), cutOff.error, other]);
     if (sig === cutOff.shown) return;
     cutOff.shown = sig;
     $("interrupted").hidden = !cutOff.runs.length && !cutOff.error;
     $("interrupted-error").textContent = cutOff.error;
+    if (other) linkRefusal($("interrupted-error"), cutOff.refused);
     $("interrupted-error").hidden = !cutOff.error;
     var list = $("interrupted-list");
     redrawList(list, function (control) { cutOff.runs.forEach(function (run) {
@@ -581,6 +610,7 @@
     rememberPress($("interrupted-list"), button);
     button.disabled = true;
     cutOff.error = "";
+    cutOff.refused = null;
     renderInterrupted();
     postResume(runId).then(function () {
       release(runId);
@@ -595,6 +625,7 @@
       delete cutOff.resuming[runId];
       if (!(e && e.status === 401)) {
         cutOff.error = resumeProblem(e);
+        cutOff.refused = e;
         if (currentRunId !== null) tell(runId, cutOff.error); // Home, which holds that line, is not on screen
       }
       renderInterrupted();
@@ -1775,6 +1806,7 @@
           refreshRuns();
         } else {
           err.textContent = e.detail || "Could not start the task.";
+          linkRefusal(err, e);
         }
         err.hidden = false;
       });
@@ -2953,7 +2985,7 @@
         return;
       }
       if (e && e.status === 409) refreshNow(); // KAN-473: show what the run asks now
-      tell(run.run_id, e.detail || "Could not send your answer.", typed);
+      if (!(e.runId && noteRefusal(run.run_id, e))) tell(run.run_id, e.detail || "Could not send your answer.", typed);
     });
   }
 
@@ -3116,10 +3148,12 @@
     var actions = el("div", "approve-actions");
     var button = el("button", "btn-approve", "Resume");
     button.type = "button";
+    var refused = null;
     button.addEventListener("click", function () {
       var had = document.activeElement === button;
       if (!claim(run.run_id)) return;
       var mark = markKeyboard();
+      if (refused) refused.hidden = true;
       postResume(run.run_id).then(function () {
         // The card goes with the press: the next poll draws whatever the run asks then.
         if (stepLog && run.run_id === currentRunId) {
@@ -3133,7 +3167,15 @@
         release(run.run_id);
         if (e && e.status === 401) return;
         refreshNow();
-        tell(run.run_id, resumeProblem(e));
+        if (!e || !e.runId || run.run_id !== currentRunId) { tell(run.run_id, resumeProblem(e)); return; }
+        if (!refused) { // KAN-645: on the card, where its link can be followed
+          refused = el("p", "error-line");
+          refused.setAttribute("role", "alert");
+          card.appendChild(refused);
+        }
+        refused.textContent = resumeProblem(e);
+        linkRefusal(refused, e);
+        refused.hidden = false;
       });
     });
     actions.appendChild(button);
@@ -3433,6 +3475,7 @@
       if (runId !== currentRunId) { tell(runId, words, text); return; }
       sentStep = null;
       note.textContent = words;
+      if (e && e.runId) linkRefusal(note, e);
       note.hidden = false;
     });
   }
@@ -3460,6 +3503,7 @@
         : e.detail || "Could not start the follow-up.";
       if (currentRunId !== after) { tell(after, words, text); return; }
       note.textContent = words;
+      linkRefusal(note, e);
       note.hidden = false;
     });
   }
@@ -4344,6 +4388,7 @@
     }).catch(function (e) {
       control.mark = null;
       if (e && e.status === 401) return;
+      if (e && e.runId && noteRefusal(runId, e)) return;
       tell(runId, noGoodAnswer(e)
         ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
         : e.detail || "Could not change who has control.", text);
@@ -4378,6 +4423,10 @@
           return;
         }
         controlError(e.detail);
+        if (e.runId) {
+          linkRefusal($("control-error"), e);
+          linkRefusal($("large-error"), e);
+        }
       });
     });
   }
@@ -4996,6 +5045,7 @@
       showNote("redo-error", noGoodAnswer(e)
         ? "Operon didn't answer, and the task may have started. Look in your tasks before you press Start again."
         : e.detail || "Could not start the task.");
+      linkRefusal($("redo-error"), e);
     });
   }
 

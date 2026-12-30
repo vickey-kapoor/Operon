@@ -77,6 +77,8 @@ class UserInputRequest(StrictModel):
 
 
 def _http(exc: frontdoor.FrontDoorError) -> HTTPException:
+    if isinstance(exc, frontdoor.DesktopBusy):
+        raise exc  # the app answers it itself, with the other run's id beside the words (server.py)
     headers = {"Retry-After": "5"} if exc.status == 429 else None
     return HTTPException(status_code=exc.status, detail=str(exc), headers=headers)
 
@@ -91,6 +93,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
 async def _ready(task: frontdoor.FrontDoorTask) -> None:
     """The checks before a task starts, the same for a new one and one run again (KAN-640)."""
     try:
+        frontdoor.refuse_busy_desktop(task.environment)  # KAN-645: before the slow checks
         await frontdoor.check_start(task)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
@@ -266,8 +269,10 @@ async def run_again(run_id: str, body: AgainRequest) -> dict[str, Any]:
         raise _http(exc) from exc
     runtime = current_runtime()
     # No await between the look and the flag, so a double press starts one run.
-    if scheduler._busy(environment):
+    # KAN-645: a desktop task asks only whether the desktop is taken, as any start does.
+    if runtime.again_starting or (environment != "desktop" and scheduler._busy(environment)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=again.BUSY)
+    frontdoor.refuse_busy_desktop(environment)
     runtime.again_starting = True
     try:
         await _ready(task)

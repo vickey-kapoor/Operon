@@ -298,6 +298,14 @@ def test_a_grey_tool_keeps_the_switch_and_counts_for_nothing_until_a_gemini_mode
     assert out["sent"] == [["r1/again", {"permission_mode": "risky", "abilities": {}, "model": "c"}]]
 
 
+def test_a_folder_the_first_run_did_not_have_is_said(tmp_path: Path) -> None:
+    out = _play(tmp_path, BOX + r"""
+  const p = await openBox({ new_folder: true });
+  out.said = p.shown("redo-notes");
+""")
+    assert out["said"] == "The first run had no folder. This one also works in the folder set in OPERON_WORK_FOLDER."
+
+
 def test_a_tool_on_as_in_the_first_run_but_off_now_is_said_until_switched_off(tmp_path: Path) -> None:
     out = _play(tmp_path, BOX + r"""
   const off = box.rows.map((row) => Object.assign({}, row,

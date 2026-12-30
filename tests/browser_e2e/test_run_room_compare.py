@@ -3,9 +3,11 @@ scripted model ($0): Compare, pick, click a step, download, the keyboard alone, 
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -302,5 +304,78 @@ def test_a_claude_pick_runs_from_the_box_and_grey_tools_and_files_are_said_befor
             model.select_option(gemini)
             expect(said).to_be_hidden()
             assert problems == []
+        finally:
+            browser.close()
+
+
+def test_a_first_model_that_is_gone_is_said_at_the_model_and_another_pick_starts(
+    tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    go = call("navigate", url=site.url("/t/buttons"))
+    with serve_run_room(tmp_path, monkeypatch, [go, say(ANSWER), go, say(ANSWER)]) as (url, _model), \
+            sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            problems: list[str] = []
+            page.on("pageerror", lambda exc: problems.append(str(exc)))
+            first = _run(page, url, INTENT)
+            store = current_runtime().browser_loop.run_store
+
+            async def retire_model() -> str:
+                record = await store.get_run(first)
+                used, record.model = record.model, "gemini-not-a-model"
+                await store.save_state(record)
+                return used
+
+            with ThreadPoolExecutor(1) as other_thread:  # Playwright holds this thread's event loop
+                used = other_thread.submit(asyncio.run, retire_model()).result()
+
+            page.goto(f"{url}/app/runs/{first}/compare")
+            page.locator("#cmp-again").click()
+            model, start = page.locator("#redo-model"), page.locator("#redo-start")
+            said = page.locator("#redo-model-why")
+            expect(said).to_contain_text("The first run's model cannot be used.")
+            expect(model).to_have_value("gemini-not-a-model")
+            expect(start).to_be_disabled()
+
+            model.select_option(used)
+            expect(said).to_be_hidden()
+            expect(start).to_be_enabled()
+            start.click()
+            page.wait_for_url(f"**/app/runs/{first}/compare/*", timeout=60_000)
+            expect(page.locator(".cmp-run")).to_have_count(2)
+            assert problems == []
+        finally:
+            browser.close()
+
+
+def test_a_switch_that_takes_the_dollar_limit_away_changes_the_cost_words(
+    tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    monkeypatch.setenv("OPERON_DONE_CHECK", "false")
+    monkeypatch.setenv("OPERON_DONE_CHECK_MODEL", "gemini-with-no-price")
+    go = call("navigate", url=site.url("/t/buttons"))
+    with serve_run_room(tmp_path, monkeypatch, [go, say(ANSWER)]) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            first = _run(page, url, INTENT)
+            monkeypatch.setenv("OPERON_DONE_CHECK", "true")  # on in the settings since that run
+
+            page.goto(f"{url}/app/runs/{first}/compare")
+            page.locator("#cmp-again").click()
+            cost = page.locator("#redo-cost")
+            expect(cost).to_contain_text("This one stops at about $1.00.")
+            page.locator("#redo-tools-btn").click()
+            switch = page.locator("#redo-tool-done_check")
+            switch.check()
+            expect(cost).to_contain_text("No dollar limit works for this one.")
+            switch.uncheck()
+            expect(cost).to_contain_text("This one stops at about $1.00.")
         finally:
             browser.close()

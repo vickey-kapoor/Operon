@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 
 from operon.agent import abilities as task_abilities
@@ -44,8 +44,11 @@ GRACE = timedelta(hours=1)
 STILL_OPEN = "another run was still open"
 
 
-def unpriced_model(environment: str, model: str | None = None) -> str | None:
-    """A model a run would call that Operon has no price for: its calls count as $0, so no dollar limit works."""
+def unpriced_model(
+    environment: str, model: str | None = None, helpers: Iterable[str] | None = None,
+) -> str | None:
+    """A model a run would call that Operon has no price for: its calls count as $0, so no dollar limit works.
+    ``helpers``: the helper switches to count, instead of the ones on."""
     settings = get_settings()
     config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
     models: list[tuple[str, str]] = []  # (price table, model id)
@@ -63,11 +66,17 @@ def unpriced_model(environment: str, model: str | None = None) -> str | None:
             return chosen
     models.extend(
         (company, getattr(settings, setting)) for flag, (company, setting) in HELPER_MODELS.items()
-        if getattr(settings, flag))
+        if (getattr(settings, flag) if helpers is None else flag in helpers))
     for provider, name in models:
         if catalog().price(provider, name.strip().lower(), price_date()) is None:
             return name
     return None
+
+
+def unpriced_helper(flag: str) -> bool:
+    """Whether the model the helper switch ``flag`` calls has no price."""
+    company, setting = HELPER_MODELS[flag]
+    return catalog().price(company, getattr(get_settings(), setting).strip().lower(), price_date()) is None
 
 
 def refusal(

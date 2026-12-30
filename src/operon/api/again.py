@@ -17,7 +17,7 @@ from operon.api import compare, frontdoor, scheduler
 from operon.api.runtime import loops as _loops
 from operon.core.paths import safe_run_dir
 from operon.core.secret_text import REDACTED, WITHHELD, error_for_api, mask_for_api
-from operon.core.settings import get_settings
+from operon.core.settings import HELPER_MODELS, get_settings
 from operon.models import task_model
 from operon.models.common import TaskFile
 
@@ -70,9 +70,15 @@ def _cannot_start(first: _First) -> None:
         if REDACTED in text or WITHHELD in text:
             raise frontdoor.FrontDoorError(
                 "The task's words held a password or key that was not kept. Type the task again with Run again.")
-    if record.model and task_model.default_model(first.environment) is not None:
-        if refused := task_model.refusal(first.environment, record.model):
-            raise frontdoor.FrontDoorError(f"The first run's model cannot be used. {refused}")
+
+
+def _first_unusable(first: _First, model: str | None) -> str | None:
+    """Why the first run's model cannot run it again, when that is the one that would run; another pick puts it
+    right. A picked one is judged by the start's own check."""
+    if not model or model != first.record.model or task_model.default_model(first.environment) is None:
+        return None
+    refused = task_model.refusal(first.environment, model)
+    return f"The first run's model cannot be used. {refused}" if refused else None
 
 
 def _screen_only(environment: str, model: str | None) -> bool:
@@ -89,22 +95,32 @@ def _model_refusal(first: _First, model: str | None) -> str | None:
             f"{' and '.join(used)}. Pick a Gemini model.")
 
 
+async def _is_the_set_folder(folder: str) -> bool:
+    """Whether OPERON_WORK_FOLDER names ``folder`` now, so a start that picks none works in it."""
+    limit = get_settings().file_limit_folder
+    return bool(limit) and await asyncio.to_thread(task_files.is_folder, folder, limit)
+
+
 async def _inputs(first: _First, model: str | None) -> tuple[list[TaskFile], str | None]:
     """The first run's uploaded files, checked unchanged, or its folder. Refused for a ``model`` that works from
     the screen only: the start would leave OPERON_WORK_FOLDER's own folder out without a word (KAN-626)."""
     record = first.record
     if refused := _model_refusal(first, model):
         raise frontdoor.FrontDoorError(refused)
+    folder = record.work_folder
     if record.task_files:
+        # With files, the start takes only OPERON_WORK_FOLDER's folder: no request may give both.
+        if folder and not await _is_the_set_folder(folder):
+            raise frontdoor.FrontDoorError(
+                "The first run used attached files and the folder OPERON_WORK_FOLDER named then. That setting has "
+                "changed, so this run cannot be repeated here. Use Run again and attach the files.")
         try:
             saved = await asyncio.to_thread(
                 task_files.saved_again, first.run_dir, record.task_files, record.task_file_digests)
         except task_files.TaskFilesError as exc:
             raise frontdoor.FrontDoorError(error_for_api(exc), exc.status) from exc
         return [TaskFile(name=name, data=base64.b64encode(data).decode("ascii")) for name, data in saved], None
-    folder = record.work_folder
-    limit = get_settings().file_limit_folder
-    if folder and limit and await asyncio.to_thread(task_files.is_folder, folder, limit):
+    if folder and await _is_the_set_folder(folder):
         return [], None  # OPERON_WORK_FOLDER's own: the start puts the run in it by itself
     return [], folder
 
@@ -129,6 +145,8 @@ async def build(
     _cannot_start(first)
     record = first.record
     model = model or record.model
+    if refused := _first_unusable(first, model):
+        raise frontdoor.FrontDoorError(refused)
     mode = permission_mode or first.mode
     kept, _lost = await asyncio.to_thread(_repeated, first, model, mode)
     choice = {**kept, **asked}
@@ -153,18 +171,20 @@ async def box(run_id: str, model: str | None = None, permission_mode: str | None
     model = (model or first_model) if choosable else None
     mode = permission_mode or first.mode
     why_not = None
-    model_why = _model_refusal(first, model)  # said at the model, where the box can put it right
+    unusable = _first_unusable(first, model)
+    model_why = unusable or _model_refusal(first, model)  # said at the model, where the box can put it right
     try:
         _cannot_start(first)
-        files, folder = ([], None) if model_why else await _inputs(first, model)
-        probe = frontdoor.FrontDoorTask(
-            intent=record.intent, environment=environment, files=files, work_folder=folder,
-            follow_up_of=record.follow_up_of, model=model, permission_mode=mode,
-            abilities=(await asyncio.to_thread(_repeated, first, model, mode))[0],
-        )
-        await frontdoor.check_follow_up(probe, environment)
-        await frontdoor.check_model(probe, environment)  # the model picked may have no key saved
-        await frontdoor.check_task_files(probe, environment)
+        if not unusable:  # else the start's own checks would only say it again
+            files, folder = ([], None) if model_why else await _inputs(first, model)
+            probe = frontdoor.FrontDoorTask(
+                intent=record.intent, environment=environment, files=files, work_folder=folder,
+                follow_up_of=record.follow_up_of, model=model, permission_mode=mode,
+                abilities=(await asyncio.to_thread(_repeated, first, model, mode))[0],
+            )
+            await frontdoor.check_follow_up(probe, environment)
+            await frontdoor.check_model(probe, environment)  # the model picked may have no key saved
+            await frontdoor.check_task_files(probe, environment)
     except frontdoor.FrontDoorError as exc:
         why_not = str(exc)
     report = await frontdoor.build_report(run_id)
@@ -182,7 +202,9 @@ def _box_view(
     now = abilities.current(get_settings())
     rows = [
         # ``off_now``: on as in the first run although Operon's settings have it off now, which the box says.
-        {**row, "on": kept.get(row["id"], row["on"]), "off_now": bool(kept.get(row["id"])) and not now[row["id"]]}
+        # ``unpriced``: while it is on, no dollar limit can stop the run.
+        {**row, "on": kept.get(row["id"], row["on"]), "off_now": bool(kept.get(row["id"])) and not now[row["id"]],
+         "unpriced": row["id"] in HELPER_MODELS and scheduler.unpriced_helper(row["id"])}
         for row in abilities.options(environment=environment, model=model, mode=mode, on_host=_on_host(environment))
         # Only what can work for this task (11357). With a Claude or GPT pick the others stay, grey and with the
         # reason, as on Home.
@@ -196,10 +218,17 @@ def _box_view(
         greyed = {name: on for name, on in lost.items() if name not in anyway}
         lost = {name: on for name, on in lost.items() if name in anyway}
     choices = task_model.options(environment)
+    if choices:  # the first run's model is shown and stays picked even when it is offered no more
+        listed = {option["id"] for option in choices["options"]}
+        choices["options"] += [
+            {"id": m, "name": f"{mask_for_api(task_model.name_of(m))} (no longer offered)", "company": None,
+             "available": False, "default": False}
+            for m in dict.fromkeys((first_model, model)) if m and m not in listed
+        ]
     models = [option["id"] for option in choices["options"]] if choices else [model]
     limit = get_settings().max_task_usd
-    with abilities.choice_scope(kept, mode):
-        no_limit = [m for m in models if not limit or scheduler.unpriced_model(environment, m)]
+    # The models alone; the page adds the switches as they stand (a row's ``unpriced``).
+    no_limit = [m for m in models if not limit or scheduler.unpriced_model(environment, m, helpers=())]
     return {
         "model": first_model, "permission_mode": first.mode, "models": choices, "rows": rows,
         "cannot_repeat": [row["name"] for row in abilities.named(lost)],
@@ -209,5 +238,7 @@ def _box_view(
         # How many tools the first run had on are now grey: still a change from it.
         "greyed_were_on": sum(on for name, on in greyed.items() if name not in _NOT_IN_THE_BOX),
         "model_why": mask_for_api(model_why),
-        "same_folder": bool(record.work_folder), "why_not": mask_for_api(why_not),
+        "same_folder": bool(record.work_folder) and not why_not, "why_not": mask_for_api(why_not),
+        # OPERON_WORK_FOLDER puts a run that picks no folder in its own, which the first run did not work in.
+        "new_folder": bool(get_settings().file_limit_folder) and not (record.work_folder or screen_only or why_not),
     }

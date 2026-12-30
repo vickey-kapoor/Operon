@@ -252,7 +252,6 @@ async def test_the_same_folder_is_used_and_a_gone_folder_is_refused(runs, monkey
     ({"from_phone": True}, "from a phone"),
     ({"benchmark": "osworld"}, "benchmark"),
     ({"intent": "Sign in with [secret]"}, "Type the task again"),
-    ({"model": "gemini-not-a-model"}, "first run's model"),
 ])
 async def test_what_a_run_cannot_repeat_is_said_and_nothing_starts(runs, change: dict, words: str) -> None:
     first = await runs.make([_done()])
@@ -375,3 +374,81 @@ async def test_what_the_first_run_had_is_read_by_its_own_machine_and_the_new_run
     box = (await _get(f"/app/api/runs/{first}/again")).json()
 
     assert "Notice what flashes by" in box["cannot_repeat"], box
+
+
+def _upload() -> list[TaskFile]:
+    return [TaskFile(name="data.csv", data=base64.b64encode(_DATA).decode())]
+
+
+@pytest.mark.parametrize("now", ["other", "unset"])
+async def test_uploads_in_the_set_folder_are_not_run_again_in_another_or_none(
+    runs, monkeypatch, tmp_path: Path, now: str,
+) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    folder, other = tmp_path.parent / f"{tmp_path.name}-work", tmp_path.parent / f"{tmp_path.name}-other"
+    folder.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(folder))
+    first = await runs.make([_done()], files=_upload())
+    again_there = await _record(runs, await _again(runs, first))
+    assert again_there.work_folder == (await _record(runs, first)).work_folder and again_there.task_files
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(other) if now == "other" else "")
+
+    box = (await _get(f"/app/api/runs/{first}/again")).json()
+
+    words = "The first run used attached files and the folder OPERON_WORK_FOLDER named then"
+    assert words in box["why_not"] and box["same_folder"] is False and box["new_folder"] is False
+    await _refused(runs, first, words)
+
+
+@pytest.mark.parametrize("files", [True, False])
+async def test_a_folder_set_since_is_said_before_start(
+    runs, company_keys, monkeypatch, tmp_path: Path, files: bool,
+) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    first = await runs.make([_done()], **({"files": _upload()} if files else {}))
+    assert (await _get(f"/app/api/runs/{first}/again")).json()["new_folder"] is False
+    folder = tmp_path.parent / f"{tmp_path.name}-work"
+    folder.mkdir()
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(folder))
+
+    box = (await _get(f"/app/api/runs/{first}/again")).json()
+
+    assert (box["new_folder"], box["same_folder"], box["why_not"]) == (True, False, None)
+    assert (await _record(runs, await _again(runs, first))).work_folder == str(folder.resolve())
+    claude = (await _get(f"/app/api/runs/{first}/again?model=claude-sonnet-5-5")).json()
+    assert claude["new_folder"] is False  # its start gets no folder
+
+
+@pytest.mark.parametrize("gone", ["removed", "no key"])
+async def test_another_model_runs_it_when_the_first_cannot_be_used(runs, company_keys, monkeypatch, gone: str) -> None:
+    first = await runs.make([_done()], **({"model": "claude-sonnet-5-5"} if gone == "no key" else {}))
+    if gone == "no key":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    else:
+        record = await runs.loop.run_store.get_run(first)
+        record.model = "gemini-not-a-model"
+        await runs.loop.run_store.save_state(record)
+
+    box = (await _get(f"/app/api/runs/{first}/again")).json()
+
+    assert box["model_why"].startswith("The first run's model cannot be used.") and box["why_not"] is None
+    assert box["model"] in [option["id"] for option in box["models"]["options"]]
+    await _refused(runs, first, "first run's model")
+    pick = task_model.default_model("browser")
+    picked = (await _get(f"/app/api/runs/{first}/again?model={pick}")).json()
+    assert (picked["model_why"], picked["why_not"]) == (None, None)
+    assert (await _record(runs, await _again(runs, first, model=pick))).model == pick
+
+
+async def test_a_switch_with_an_unpriced_model_says_no_dollar_limit_works(runs, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_DONE_CHECK", "false")
+    monkeypatch.setenv("OPERON_DONE_CHECK_MODEL", "gemini-with-no-price")
+    first = await runs.make([_done()])
+    monkeypatch.setenv("OPERON_DONE_CHECK", "true")
+
+    box = (await _get(f"/app/api/runs/{first}/again")).json()
+
+    rows = {row["id"]: row for row in box["rows"]}
+    assert (rows["done_check"]["on"], rows["done_check"]["unpriced"], rows["batch_hint"]["unpriced"]) == (False, True, False)
+    assert box["model"] not in box["no_limit"]  # off, as in the first run: the limit holds until it is switched on

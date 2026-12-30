@@ -4925,13 +4925,15 @@
     var data = redo.data;
     var words = typeof data.cost_usd === "number" ? "The first run cost " + costText(data.cost_usd) + "."
       : "The first run's cost was not recorded.";
-    if (data.no_limit.indexOf(redo.model) >= 0 || data.limit_usd === null) return words + " No dollar limit works for this one.";
+    var unpriced = data.rows.some(function (row) { return row.unpriced && toolOn(row, redo.tools); });
+    if (unpriced || data.no_limit.indexOf(redo.model) >= 0 || data.limit_usd === null) return words + " No dollar limit works for this one.";
     return words + " This one stops at about " + costText(data.limit_usd) + ".";
   }
 
   function redoNotes() {
     var data = redo.data, notes = [];
     if (data.same_folder) notes.push("It works in the same folder, with what the first run changed.");
+    if (data.new_folder) notes.push("The first run had no folder. This one also works in the folder set in OPERON_WORK_FOLDER.");
     if (data.cannot_repeat.length) notes.push("Cannot be repeated now: " + data.cannot_repeat.join(", ") + ".");
     var back = data.rows.filter(function (row) { return row.off_now && toolOn(row, redo.tools); })
       .map(function (row) { return row.name; });

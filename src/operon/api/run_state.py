@@ -30,6 +30,7 @@ from operon.core.secret_text import (
     says_more_than_secrets,
 )
 from operon.core.settings import get_settings
+from operon.models import task_model
 from operon.models.common import ModelErrorKind, RunFailureCause, RunStatus
 from operon.models.policy import ActionType
 from operon.store import owner as run_owner
@@ -111,7 +112,12 @@ _MODEL_ERRORS: dict[str, tuple[str, str]] = {
         "The AI model's service is not working right now", "Try again in a few minutes."),
     ModelErrorKind.NOT_REACHED.value: (
         "Operon couldn't reach the AI model, or it didn't answer in time", "Check the internet connection, then try again."),
+    ModelErrorKind.MODEL_UNAVAILABLE.value: (
+        "The AI model's service does not offer this model to your key",
+        "Check that your account may use this model, or try again with another one."),
 }
+# KAN-626: an error of unknown kind from a named company; an account without credit can answer this way too.
+_UNKNOWN_FROM_COMPANY = "Check the internet connection, your API key and your account's credit, then try again."
 # The model's own words on the card (its reason for giving up, the plan step it was on) are cut here.
 _QUOTE_LIMIT = 200
 # Those words must not close the card's quote and go on as if Operon said them, so their double quotes become
@@ -336,8 +342,13 @@ def _note(
             if cause == RunFailureCause.MODEL_ONLY_TALKED.value and not _took_no_action(record):
                 title, text = _TALKED_AFTER_ACTING
             kind = getattr(record, "model_error_kind", None)
-            if cause == RunFailureCause.API_ERROR.value and kind:
-                title, text = _MODEL_ERRORS[kind.value]
+            if cause == RunFailureCause.API_ERROR.value:
+                if kind:
+                    title, text = _MODEL_ERRORS[kind.value]
+                company = task_model.company_of(record)
+                if company:  # KAN-626: say whose service it was
+                    title = title.replace("The AI model", company).replace("the AI model", company)
+                    text = text if kind else _UNKNOWN_FROM_COMPANY
             text = text.replace("{n}", str(record.max_steps))  # before the model's words are added
             detail = getattr(record, "failure_detail", None)
             if cause in _FAILURES:

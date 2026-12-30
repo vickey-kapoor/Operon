@@ -422,8 +422,8 @@ def _new_browser_loop(*, run_store=None, memory_store=None, loop_cls=AgentLoop):
     ``(loop, raw executor)``. Stores are given when several loops share them."""
     browser_config = browser_mode_config()
     executor = _build_browser_executor()
-    services = build_browser_services(executor)
     run_store = run_store or FileBackedRunStore(environment="browser")
+    services = build_browser_services(executor, model_of=run_store.model_of)
     memory_store = memory_store or FileBackedMemoryStore()
     loop = loop_cls(
         capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),
@@ -562,11 +562,11 @@ def get_desktop_agent_loop() -> AgentLoop:
     runtime = current_runtime()
     if runtime.desktop_loop is None:
         desktop_config = desktop_mode_config()
-        services = build_desktop_services()
+        run_store = FileBackedRunStore(environment="desktop")
+        services = build_desktop_services(model_of=run_store.model_of)
         # KAN-80: the environment provider owns the machine and builds its executor.
         provider = desktop_provider()
         executor = provider.build_executor()
-        run_store = FileBackedRunStore(environment="desktop")
         memory_store = FileBackedMemoryStore()
         runtime.desktop_loop = AgentLoop(
             capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),

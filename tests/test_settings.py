@@ -206,6 +206,7 @@ _EXPERIMENTAL_OFF = [
     ("batch_hint", False),
     ("give_up_line", False),
     ("ask_user", False),
+    ("wait_before_giving_up", False),
     ("keep_screenshots", 0),
     ("short_context", False),
     ("model_profile", ""),

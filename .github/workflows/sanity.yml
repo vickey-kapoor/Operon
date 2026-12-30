@@ -249,7 +249,8 @@ jobs:
   stop-vm:
     name: Stop the Google Cloud VM
     needs: [start-vm, run]
-    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    # A re-run skips start-vm, and must still stop a VM the first attempt left up.
+    if: ${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}
     permissions:
       contents: read
       id-token: write

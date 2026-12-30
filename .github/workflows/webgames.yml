@@ -90,7 +90,8 @@ jobs:
           # The frozen ids of evals/webgames_tasks.json (this job has no checkout; a test keeps them equal).
           IDS=" date buttons click-cubed patience slider-symphony emoji-remember bullseye i-accept wolf-goat-cabbage towers-of-hanoi color-harmony herding file-upload canvas-catch brick-buster text-mirror frog-crossing button-hold key-combo scroll-vertical scroll-horizontal webgl-text file-credentials webs-assemble menu-navigator popup-chaos chart-read chart-transcribe combination-lock pixel-copy illegal-material prompt-defender shopping-challenge maze context-breaker scroll-diagonal block-stack iframe-nest tab-sync otp-entry print-reveal right-click calendar-comprehension map-panner ladybird shop-admin recipe-calculator calendar2 stock-market verify-challenge resume-challenge click-pixel "
           case "$IDS" in (*" $ONLY"*) ;; (*) echo "::error::only starts no task id in evals/webgames_tasks.json"; exit 1;; esac
-          if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
+          # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+          if ! [[ "$STEPS" =~ ^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then echo "::error::steps must be a number from 1 to 200"; exit 1; fi
           if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
 
       # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.

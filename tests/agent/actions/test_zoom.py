@@ -307,6 +307,19 @@ def test_backend_pauses_when_the_zoomed_click_needs_confirmation(monkeypatch):
     assert backend.has_held_actions("zoom-run")
 
 
+def test_backend_ignores_a_zoom_reply_cut_off_at_its_length_limit(monkeypatch):
+    frame = _screen(4000, 2000)
+    decision = {"decision": "require_confirmation", "explanation": "Buys the item"}
+    zoomed = _reply("click_at", 999, 0, safety_decision=decision)
+    zoomed["raw_candidate"] = {"finish_reason": "MAX_TOKENS"}
+    client = ZoomClient(turn=_reply("click_at", 500, 500), zoomed=zoomed)
+    backend = _backend(client, monkeypatch, "dense")
+    clicked = _decide(backend, frame)
+    assert clicked.action.x == pytest.approx(2001.5, abs=1)
+    assert not backend.has_held_actions("zoom-run")
+    assert backend.latest_debug_artifacts().usage.estimated_cost_usd == pytest.approx(0.014)
+
+
 class UnparsableZoomClient(ZoomClient):
     """The zoom request is billed (usage recorded), then its reply cannot be parsed."""
 

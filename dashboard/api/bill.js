@@ -1,12 +1,12 @@
-// GET /api/bill: what Operon is charged each month (KAN-514). The typed bill comes from Global Config; the Google and
-// Azure costs the clouds billed come from the database (KAN-545) and replace the typed ones.
-import { db, handle } from "../server/db.js";
+// GET /api/bill: what Operon is charged each month (KAN-514). The typed bill comes from the database table typed_bill;
+// the Google, Azure and Gemini costs the clouds billed (table cloud_costs, KAN-545) replace the typed ones.
+import { databaseUrl, db, handle, WAIT_MS, within } from "../server/db.js";
 import { readBill, withCloud } from "../server/bill.js";
 
 const day = (value) => `to_char(${value} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 
 async function readCloud() {
-  if (!(process.env.DASHBOARD_DATABASE_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL)) return null;
+  if (!databaseUrl()) return null;
   // The tables are made by the first daily run that has a cloud set up.
   const exists = await db().query("SELECT to_regclass('cloud_costs') IS NOT NULL AS ok");
   if (!exists.rows[0]?.ok) return null;
@@ -24,17 +24,6 @@ async function readCloud() {
   return { rows: costs.rows, others: others.rows };
 }
 
-const CLOUD_WAIT_MS = 5000;
-
-// A database that never answers must not hold back the typed bill.
-function within(ms, promise) {
-  let timer;
-  const late = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(), { name: "TimeoutError" })), ms);
-  });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
-}
-
 export default function handler(req, res) {
   return handle(res, async () => {
     // Each source is read by itself: either one failing leaves the other showing.
@@ -47,7 +36,7 @@ export default function handler(req, res) {
     }
     const typed = bill ?? { configured: true, months: [], skipped: [] };
     try {
-      const cloud = await within(CLOUD_WAIT_MS, readCloud());
+      const cloud = await within(WAIT_MS, readCloud());
       if (typedError && !cloud?.rows.length) throw typedError;
       const merged = cloud ? withCloud(typed, cloud.rows, cloud.others) : typed;
       return typedError ? { ...merged, typed_error: true } : merged;

@@ -296,7 +296,7 @@ def test_the_adapter_models_hear_stolen_focus_titles_marked() -> None:
     )
 
     state = SimpleNamespace(run_id="r", action_history=[_stolen()])
-    turn = SimpleNamespace(outcome=None, parsed=SimpleNamespace(invalid=None, question=None, action_ends=[1]))
+    turn = SimpleNamespace(outcome=None, parsed=SimpleNamespace(cut_off=False, invalid=None, question=None, action_ends=[1]))
     ModelAdapterBackend._settle_last_turn(None, _Run(turns=[turn]), state)
     _titles_marked(turn.outcome)
     _titles_marked(OpenAIComputerUseBackend._outcome(None, _Conversation(), state))

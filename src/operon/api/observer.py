@@ -45,6 +45,7 @@ from operon.models.progress import ProgressState
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.store.approval_audit import read_events
+from operon.store.cleanup import ENDED_STATUSES
 from operon.store.masked import state_json
 from operon.store.replay import load_run_replay
 from operon.store.run_lifecycle import record_run_end
@@ -289,6 +290,18 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything except the
     owner file (KAN-558).
     """
+    while True:
+        status, bundle = _zip_run(run_id, raw=raw)
+        # KAN-643: a run that ended while its files were read is zipped again, so an ending state never
+        # comes without the last step. The saved ending is written after the step's rows; a run ends once.
+        if status in ENDED_STATUSES:
+            return bundle
+        if load_state_from_path(safe_run_dir(runs_root(), run_id) / "state.json").status not in ENDED_STATUSES:
+            return bundle
+
+
+def _zip_run(run_id: str, *, raw: bool) -> tuple[RunStatus, bytes]:
+    """One pass over the run's files: the status the run had before them, and the zip."""
     run_dir = safe_run_dir(runs_root(), run_id)
     if not run_dir.exists():
         raise FileNotFoundError(f"Run not found: {run_id}")
@@ -326,7 +339,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
                 bundle.writestr(arcname, data)
             bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped, run_dir))
 
-    return buffer.getvalue()
+    return state.status, buffer.getvalue()
 
 
 def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> AgentState | None:

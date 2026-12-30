@@ -353,7 +353,7 @@ def test_each_state_shows_its_own_parts_once(tmp_path: Path) -> None:
   const parts = (p) => ({
     state: p.shown("status-pill"), bold: p.shown("headline-text"), box: p.$("message-input").placeholder,
     cards: p.all(p.$("run-ask")).filter((n) => n.tag === "h2").map((n) => n.textContent),
-    buttons: ["control-btn", "stop-run", "replay-btn", "report-download", "again-btn", "report-btn"]
+    buttons: ["control-btn", "stop-run", "replay-btn", "report-download", "again-btn", "compare-btn", "report-btn"]
       .map((id) => p.shown(id)).filter(Boolean),
     answer: p.shown("ended"), plan: p.shown("run-plan") !== "",
   });
@@ -375,7 +375,7 @@ def test_each_state_shows_its_own_parts_once(tmp_path: Path) -> None:
     assert out["control"]["state"] == "Your turn" and out["control"]["box"] == "Tell me what you did"
     assert out["control"]["buttons"] == ["Hand back", "Stop"] and out["control"]["bold"] == ""
     assert out["couldnt"]["answer"].startswith("I couldn't finish.Step limitTry again.")
-    assert out["couldnt"]["buttons"] == ["Replay", "Download report", "Try again", "Show report"]
+    assert out["couldnt"]["buttons"] == ["Replay", "Download report", "Try again", "Compare", "Show report"]
 
 
 def test_in_control_the_waiting_card_is_put_aside_and_comes_back_as_it_was(tmp_path: Path) -> None:

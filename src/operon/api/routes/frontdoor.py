@@ -8,24 +8,30 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
-from fastapi.responses import FileResponse
-from pydantic import Field
+from fastapi.responses import FileResponse, Response
+from pydantic import Field, StrictBool
 
-from operon.agent import task_files
+from operon.agent import abilities, task_files
 from operon.agent.backends.model_adapter.registry import (
     ModelRegistryError,
     resolve_profile,
 )
-from operon.agent.policy.trust_gate import default_permission_mode
-from operon.api import frontdoor, scheduler, stream_tokens
+from operon.agent.policy.trust_gate import (
+    default_permission_mode,
+    resolve_permission_mode,
+)
+from operon.api import compare, frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
+from operon.api.run_export import EXPORT_WITHHELD
+from operon.api.runtime import loops as runtime_loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
+from operon.core.vault import SecretError
 from operon.models import task_model
 from operon.models.common import MAX_INTENT_CHARS, MAX_MODEL_CHARS, StrictModel
 from operon.store.schedules import (
@@ -77,6 +83,7 @@ def _http(exc: frontdoor.FrontDoorError) -> HTTPException:
 async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     """Start a task in the browser or on the desktop and step it in the background."""
     try:
+        await frontdoor.check_abilities(task, task.environment)
         await frontdoor.check_task_files(task, task.environment)
         await frontdoor.check_follow_up(task, task.environment)
         await frontdoor.check_model(task, task.environment)
@@ -111,14 +118,36 @@ def _task_models() -> dict[str, str]:
     return models
 
 
+def _ability_rows(model: str | None = None, permission_mode: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    """The abilities of a task per environment (KAN-639), for the model and "Ask me" given, or the defaults."""
+    mode = resolve_permission_mode(permission_mode).value
+    return {
+        name: abilities.options(
+            environment=name, model=model, mode=mode,
+            on_host=name != "desktop" or runtime_loops.desktop_runs_on_host(),
+        )
+        for name in frontdoor.ENVIRONMENTS
+    }
+
+
+def _task_files_offered() -> bool:
+    """Whether some task may use files or a folder: the setting is on, or a task can switch it on."""
+    return get_settings().task_files or any(
+        row["id"] == "task_files" and row["available"] for rows in _ability_rows().values() for row in rows)
+
+
 @router.get("/defaults")
-async def defaults() -> dict[str, Any]:
+async def defaults(
+    model: Annotated[str | None, Query(max_length=MAX_MODEL_CHARS)] = None,
+    permission_mode: Annotated[str | None, Query(pattern=r"^(ask|risky|auto)$")] = None,
+) -> dict[str, Any]:
     """What a task gets when it names nothing, so the Run room says the real value (KAN-581)."""
     return {
         "permission_mode": default_permission_mode().value,
         "desktop": get_settings().environment,
         "models": _task_models(),  # KAN-584
         "model_choice": {name: task_model.options(name) for name in frontdoor.ENVIRONMENTS},  # KAN-625
+        "abilities": await asyncio.to_thread(_ability_rows, model, permission_mode),
     }
 
 
@@ -133,9 +162,12 @@ async def task_files_setting() -> dict[str, Any]:
 
 
 @router.get("/folders")
-async def folders(path: str | None = Query(default=None, max_length=4096)) -> dict[str, Any]:
+async def folders(
+    path: str | None = Query(default=None, max_length=4096), for_task: bool = Query(default=False),
+) -> dict[str, Any]:
     """The folder picker's listing (KAN-397): the subfolders of one folder, the home folder by default."""
-    if not get_settings().task_files:
+    # ``for_task`` (KAN-639): the person is switching "Use my files or a folder" on for one task.
+    if not (get_settings().task_files or (for_task and await asyncio.to_thread(_task_files_offered))):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     try:
         return await asyncio.to_thread(task_files.list_folders, path)
@@ -167,6 +199,34 @@ async def get_report(run_id: str) -> dict[str, Any]:
         return await frontdoor.build_report(run_id)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
+
+
+@router.get("/runs/{run_id}/compare")
+async def get_one_column(run_id: str) -> dict[str, Any]:
+    """KAN-640: one ended run as a column of the comparison, while no second run is picked."""
+    return await _call(compare.build_single, run_id)
+
+
+@router.get("/runs/{run_id}/compare/{other_id}")
+async def get_comparison(run_id: str, other_id: str) -> dict[str, Any]:
+    """KAN-640: two ended runs side by side. Calls no model."""
+    return await _call(compare.build_comparison, run_id, checked_run_id(other_id))
+
+
+@router.get("/runs/{run_id}/compare/{other_id}/download")
+async def download_comparison(run_id: str, other_id: str) -> Response:
+    """KAN-640: ``comparison.txt`` and both runs' cleaned bundles in one zip."""
+    run_id, other_id = checked_run_id(run_id), checked_run_id(other_id)
+    try:
+        bundle = await compare.build_download(run_id, other_id)
+    except frontdoor.FrontDoorError as exc:
+        raise _http(exc) from exc
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
+    except SecretError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EXPORT_WITHHELD) from None
+    headers = {"Content-Disposition": f'attachment; filename="comparison-{run_id}-{other_id}.zip"'}
+    return Response(content=bundle, media_type="application/zip", headers=headers)
 
 
 @router.get("/runs/{run_id}/steps/{step}/screenshot")
@@ -288,12 +348,18 @@ class ScheduleRequest(StrictModel):
     max_steps: int = Field(default=25, ge=1, le=200)
     max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)  # None = OPERON_MAX_TASK_USD
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)  # None = the default then
+    abilities: dict[str, StrictBool] | None = Field(default=None, max_length=64)  # KAN-639
 
 
 def _schedule_view(entry: Schedule) -> dict[str, Any]:
     view = entry.model_dump()
     for name in ("intent", "start_url", "last_error"):
         view[name] = mask_for_api(view[name])
+    if choice := abilities.own_choice(entry):  # KAN-639: for the list's "N tools on, M changed"
+        view["tools_on"], view["tools_changed"] = abilities.counts(
+            choice, environment=entry.environment, model=entry.model, mode=entry.permission_mode,
+            on_host=entry.environment != "desktop" or runtime_loops.desktop_runs_on_host(),
+        )
     return view
 
 
@@ -312,15 +378,17 @@ async def list_schedules() -> dict[str, Any]:
 
 @router.post("/schedules", status_code=status.HTTP_201_CREATED)
 async def add_schedule(body: ScheduleRequest) -> dict[str, Any]:
-    refused = scheduler.refusal(body.environment, body.max_cost_usd, body.model)
+    refused = scheduler.refusal(
+        body.environment, body.max_cost_usd, body.model, body.abilities, body.permission_mode)
     if refused is None and body.start_url and not is_web_url(body.start_url):
         refused = web_url_refusal(body.start_url, "start_url")
     if refused:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=mask_for_api(refused))
+    asked = body.model_dump()
+    if body.abilities:  # KAN-639: only what differs from this computer's settings now is the task's choice
+        asked["abilities"] = abilities.changed(abilities.resolve(body.abilities, get_settings()))
     try:
-        entry = await asyncio.to_thread(
-            ScheduleStore().add, now=datetime.now(timezone.utc), **body.model_dump()
-        )
+        entry = await asyncio.to_thread(ScheduleStore().add, now=datetime.now(timezone.utc), **asked)
     except ScheduleError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
     except ScheduleFileError as exc:

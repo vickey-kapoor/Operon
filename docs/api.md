@@ -6,7 +6,7 @@ The API is a FastAPI app (`operon.api.server:app`). Start it with:
 python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
 ```
 
-Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}`, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) needs an `X-API-Key` header, and `/ws/stream` takes the key
+Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}` and its `/compare` pages, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) needs an `X-API-Key` header, and `/ws/stream` takes the key
 as an `x-api-key` subprotocol (never in the URL, which is logged). The key is one of `API_KEYS`,
 or, when that is unset, the one the server generates on first start: `~/.operon/api-key` when
 Operon is installed with pip, `.var/api-key` in a source checkout (see `OPERON_RUNTIME_ROOT`):
@@ -59,15 +59,43 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
   environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
   into the box under a finished run.
-- **Model per task (KAN-625).** `POST /app/api/runs` and `POST /app/api/schedules` (and `/run-task`,
-  `/desktop/run-task`) take an optional `model`: a Gemini id from `model_choice` of `GET /app/api/defaults`, which
-  gives per environment the default, the offered models (`run_room: true` in `models.yaml`) and their prices per
-  million tokens today; it is null when that environment uses another model service. A run keeps its model until it
-  ends. Without `model` it is the default, or for a follow-up the earlier run's model. A scheduled task with no model
-  takes the default of the day it runs; a paired phone always uses the default. A model that is not offered is
-  refused (400) before anything starts. The planner, the done and intent checks and `OPERON_STUCK_MODEL` keep their
-  own models. Run status and report carry `model` (`id`, `name`, `offered`), null when not recorded. After a
-  restart, a run whose model is no longer offered cannot be resumed (409); stop it and start a new one.
+- **Model per task (KAN-625, KAN-626).** `POST /app/api/runs` and `POST /app/api/schedules` (and `/run-task`,
+  `/desktop/run-task`) take an optional `model`: a Gemini, Claude or GPT model id from `model_choice` of
+  `GET /app/api/defaults`. A run keeps its model until it ends. Without `model` it is the default (always a Gemini
+  model), or for a follow-up the earlier run's model. A scheduled task with no model takes the default of the day it
+  runs; a paired phone always uses the default.
+  - `model_choice` gives, per environment, `default`, `options` and `add_key`; it is null when that environment uses
+    another model service. Each option has `id`, `name`, `default`, `input_usd` and `output_usd` (per million tokens
+    today), `long` (the higher price of a long request as `above`, `input_usd`, `output_usd`, else null), `company`
+    (Google, Anthropic or OpenAI), `available` (that company's key is saved), `screen_only` (Claude and GPT) and
+    `add_key` (how to add the missing key, else null). The choice's own `add_key` says it for every company that has
+    no key. No key value is ever returned.
+  - Refused with 400 before anything starts: a model that is not offered, a model whose company has no key saved, and
+    uploaded files or a work folder with a Claude or GPT model (they work from the screen only).
+  - `OPERON_WORK_FOLDER` still limits every run, but a Claude or GPT run is not given the folder.
+  - A chosen Claude model is never passed on to another model. The planner, the done and intent checks and
+    `OPERON_STUCK_MODEL` keep their own models; `OPERON_STUCK_MODEL` does nothing for a Claude or GPT run.
+  - Run status and report carry `model` (`id`, `name`, `offered`, and `add_key` when its key is gone), null when not
+    recorded. After a restart, a run whose model is no longer offered, or whose key is gone, cannot be resumed (409);
+    it can still be stopped.
+- **Abilities per task (KAN-639).** `POST /app/api/runs`, `POST /app/api/schedules`, `/run-task` and
+  `/desktop/run-task` take an optional `abilities`: `{"<id>": true|false}`, only what the task wants different from
+  the server. Without it the server's settings apply. The ids and their current state are in `abilities` of
+  `GET /app/api/defaults` (`?model=` and `?permission_mode=` judge them for that model and "Ask me"), per
+  environment, each `{id, group, name, says, on, available, why_not, note, costs_extra, locked}`: `on` is the
+  server's setting, `available` whether a task can change it (`why_not` says why not). A change that is not available
+  is refused (400) before anything starts, as is an unknown id. A task cannot turn off "Double-check risky steps",
+  "Look again before clicking" or "Check the right window is open" where the server has it on, cannot turn "Stay signed in" on where it is off, and turns "Run commands" on only with
+  the trust gate on and "Ask me" not Never or "Double-check risky steps" on. A desktop task on another machine can
+  only switch things off. A task's choice is only what it had different from the server when it was asked: a run
+  keeps that through resume and restart, a follow-up and a schedule keep it too and are checked again, and every
+  other ability follows the server's settings as they are then. A run or schedule saved with every value and no
+  record of what changed keeps only what narrows its power. A scheduled task is judged again each
+  time it starts: a switch of its own that then matches the server's setting is not its choice for that run, so a
+  later change of that setting holds for the run too. A follow-up that sends none leaves out what it can no longer have (another model, say), except
+  "Double-check risky steps" with "Ask me" on Never, which refuses. A schedule with `abilities` is listed with
+  `tools_on` and `tools_changed`. A phone and a benchmark take no choice. Run status and report of such a run carry
+  `abilities`, the names it had on, and `abilities_changed` (`[{id, name, on}]`), what differed from the server.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
@@ -109,6 +137,30 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the
   same `outcome` and `done_checked`. Benchmarks score with their own checker, so this label
   does not change any score (KAN-206).
+- **Compare two runs (KAN-640).** `GET /app/api/runs/{a}/compare/{b}` puts two ended runs side by side from their
+  reports, with no model call. The older one is `first`, whichever is named first. `409` "That task has not ended
+  yet" for a run still going, `404` for an unknown run, `400` for the same run twice. Run reports and the rows of
+  `GET /app/api/runs` carry `started_at` (seconds since 1970, null when not recorded). The answer:
+
+  ```
+  {sentence, caveat, different_tasks, differ_from,
+   first:  {run_id, intent, environment, started_at, state, state_label, state_note: {title, text}|null, answer,
+            steps, seconds, time_note, cost_usd, takeover_note, model, permission_mode,
+            changes: [{label, value}], step_list: [{step, label, ok, seconds, screenshot_url, screen_before}]},
+   second: {the same}}
+  ```
+
+  `GET /app/api/runs/{a}/compare` gives the same with `first` only (`second` null, empty `sentence`), for the page
+  while no second run is picked. `answer` is the report's `final_message`. `seconds` are whole seconds, `permission_mode` is `ask`, `risky`, `auto`
+  or null, and any number or name that was not recorded is null. `changes` holds only what differed (`Worked in`, `Model`,
+  `Ask me`, `Tools`, `Tool(s) turned on|off`), from the values each run ran with; it is empty when nothing did.
+  `differ_from` is the 0-based position, in both `step_list`s, of the first step that differs in kind of action,
+  label, how far it got, what was entered or passed (typed text, key, address, held keys, a tool's arguments, values
+  set on controls by name, a scroll's direction; compared on the server, never sent) or click spot (over 30 px; how
+  far a scroll went and how long a wait was do not count); null when the lists match or the tasks differ. A list shorter than
+  `differ_from + 1` has no mark. "Same answer" is in `sentence` only when the two answers match, ignoring case and spaces.
+  `GET .../compare/{b}/download` gives a zip of `comparison.txt`, `first-run.zip` and `second-run.zip` (each the
+  run's cleaned export); `409` when a stored secret cannot be read.
 - **Observer.** `GET /observer/api/runs`, `GET /observer/api/run/{run_id}` (under `run`) and
   `GET /observer/api/usage` carry the same `outcome` and `done_checked`, and the run's closing
   `run_succeeded` or `run_aborted` event in `event_log` has the `outcome` too; for an unchecked
@@ -128,7 +180,7 @@ operon run --desktop "Open Notepad and type hello"
 operon run --request "Search Wikipedia for Alan Turing"   # send to a running API (OPERON_API_URL)
 operon run --review-plan "Search Wikipedia for Alan Turing"   # check and edit the plan before it starts
 operon run --after <run_id> "Now also open the article on Enigma"   # follow up on a run that has ended
-operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick the Gemini model for this task
+operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick this task's model: Gemini, Claude or GPT
 ```
 
 `operon run` prints each step and asks in the terminal when the run waits for you: `y`
@@ -179,17 +231,20 @@ GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the 
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of, model}
-GET  /app/api/defaults                 # {permission_mode, desktop, models, model_choice: {browser, desktop}}: each {default, options} or null (KAN-581, KAN-625)
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of, model, abilities}
+GET  /app/api/defaults                 # {permission_mode, desktop, models, model_choice: {browser, desktop}, abilities: {browser, desktop}} (KAN-581, KAN-625, KAN-639)
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
-GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
+GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off, unless for_task=true and a task may switch it on
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/schedules                # KAN-556: scheduled tasks, next time and last result
-POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd, model}
+POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd, model, abilities}
 DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
+GET  /app/api/runs/{a}/compare         # KAN-640: one ended run as a column
+GET  /app/api/runs/{a}/compare/{b}     # KAN-640: two ended runs side by side
+GET  /app/api/runs/{a}/compare/{b}/download   # zip: comparison.txt and both cleaned run bundles
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}
 POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER), typed or one of waiting.choices; approves nothing
@@ -206,6 +261,7 @@ POST /app/api/stream-token             # {scope: view|control}
 # Run room page (no key needed; its API calls need it)
 GET  /app
 GET  /app/runs/{run_id}
+GET  /app/runs/{run_id}/compare[/{other_id}]
 GET  /app/static/{name}
 
 # Live stream

@@ -82,9 +82,9 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # also writes summary.md (every result, and what to look at first). Keys are taken out of the text files
 # (`evals.sanity scrub`) before the upload: artifact sanity-report[-planner-<id>] (reports, logs, run folders, videos,
 # summary), kept 30 days. The repository is public, so signed-in users can download it; the data is made up.
-# It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs two Approve clicks:
-# press the second right away, the VM bills while it waits. A dry run (dry_run=true) checks the settings, the model keys
-# and the Google sign-in and starts no VM.
+# It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs one Approve click:
+# the VM bills from it, and a start that fails stops the VM and cancels the run. A dry run (dry_run=true) checks the
+# settings, the model keys and the Google sign-in and starts no VM.
 # Each task cut off (time limit, or its run still going) adds 0.25 to the counted spend at once, also for that model's
 # later tasks; a killed or incomplete run or uncounted calls add 0.25 once for that model. The table's total stays the
 # recorded cost and says the real cost may be higher.
@@ -346,7 +346,7 @@ start with are picked by a rule written before anyone read a task (see `evals/os
 print task text, file names or error messages from the datasets.
 
 **Running the tasks** (`evals/osworld_v2.py`, costs credits, needs Vickey's OK for the run and cost): Actions > Run
-OSWorld 2.0 test tasks (own VM) (`osworld-v2-bench.yml`), started by hand only, two Approve clicks. It runs the tasks in
+OSWorld 2.0 test tasks (own VM) (`osworld-v2-bench.yml`), started by hand only, one Approve click. It runs the tasks in
 `evals/osworld_v2_subset.json` (the first five of the 17 runnable tasks, picked by the rule above; with no task to run it
 stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at
@@ -401,8 +401,10 @@ with `dry_run`) runs `python -m evals.cloud_bill`: it reads this and the two ear
 export and Azure's Cost Management, and saves them in `cloud_costs` (cost before credits; Google's credit beside it).
 A day it gets is replaced; a stored day it does not get is kept. Only projects in the secret `GCP_BILLING_PROJECTS`
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
-in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
-a month's typed items stay, with a note saying why, until that provider's records hold every UTC day from the 1st through
+in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there). The Gemini services
+replace the typed "Gemini..." Model APIs item by the same rules, and the Cloud page's "up to" date comes from the
+records once every Cloud cost is billed (details in `dashboard/README.md`, "Billed amounts").
+A month's typed items stay, with a note saying why, until that provider's records hold every UTC day from the 1st through
 the month's last day, or through 3 days before today if that is earlier (the export fills in late and can leave holes,
 and a stopped daily job must not make a part of a month pass). A month with nothing typed shows the billed item at once,
 with "Not all days are in yet." while its records are not complete by the same rule.
@@ -432,7 +434,7 @@ One-time setup (a cloud that is not set up is skipped):
 The dashboard shows only paid runs of the five focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, ScreenSpot-Pro; KAN-543); it has no nightly check tab, and the rest stays in the database.
 A run's summary holds its per-model spend and token sums (`by_model`, `unpriced_calls`), which no page charts (the Cost
 tab shows the monthly bill, not runs);
-a run opened on Results shows what it cost from its summary and `run_costs` (model, VM, grader, total; KAN-543), plus what its lost model calls cost when `run_lost_calls` has the run (`dashboard/README.md`);
+a run opened on Results shows what it cost from its summary and `run_costs` (model, VM, grader, total; KAN-543), plus what its lost model calls cost when the table `lost_calls` has the run (`dashboard/README.md`);
 the tasks' `usage` is not shown yet. A number that is not known is null or flagged, never a silent 0.
 Known gap: a done check or start plan whose request failed after it was sent is not counted (KAN-443), nor is a
 failed or blocked Gemini request that raises.

@@ -10,6 +10,7 @@ from the run itself, so callers only pass a run id.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -17,10 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
+from operon.agent import abilities, follow_up, task_files
 from operon.agent import control as run_control
-from operon.agent import follow_up, task_files
 from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import (
     AgentLoop,
@@ -106,8 +107,10 @@ class FrontDoorTask(StrictModel):
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     # KAN-554: an ended run this task follows up on ("now also do this").
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
-    # KAN-625: the Gemini model for this task, from ``/app/api/defaults``.
+    # KAN-625, KAN-626: the model for this task (Gemini, Claude or GPT), from ``/app/api/defaults``.
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
+    # KAN-639: abilities this task switches on or off; the rest are as the server has them.
+    abilities: dict[str, StrictBool] | None = Field(default=None, max_length=64)
 
 
 class FrontDoorError(Exception):
@@ -220,6 +223,7 @@ async def start_task(
         work_folder=task.work_folder,
         follow_up_of=task.follow_up_of,
         model=task.model,
+        abilities=task.abilities,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -231,16 +235,27 @@ async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: st
 
     ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``).
     It also refuses an ``OPERON_WORK_FOLDER`` that cannot be used, and a picked folder outside it (KAN-563)."""
+    choice = await check_abilities(task, environment)
     if not (task.files or task.work_folder):
         try:
             await asyncio.to_thread(task_files.under_limit, None)
         except task_files.TaskFilesError as exc:
             raise FrontDoorError(error_for_api(exc), exc.status) from exc
         return
+    with abilities.choice_scope(choice, task.permission_mode):
+        await _check_given_files(task, environment)
+
+
+async def _check_given_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
     if task.files and task.work_folder:
         raise FrontDoorError("Upload files or work in a folder, not both.", 400)
     if not get_settings().task_files:
         raise FrontDoorError("Giving a task files or a folder is off (set OPERON_TASK_FILES=on).", 400)
+    # KAN-626: the run's own model, which for a follow-up is the earlier run's.
+    await check_follow_up(task, environment)
+    model = await check_model(task, environment)
+    if model and task_model.screen_only(environment, model):
+        raise FrontDoorError(task_model.screen_only_words(model), 400)
     config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
     needed = {READ_FILE, LIST_DIR} if task.work_folder else {READ_FILE}
     if not needed <= set(_loops.model_tools(config)):
@@ -298,6 +313,40 @@ async def check_model(task: RunTaskRequest | FrontDoorTask, environment: str) ->
     return earlier.model
 
 
+async def check_abilities(task: RunTaskRequest | FrontDoorTask, environment: str) -> dict[str, bool] | None:
+    """The abilities the new run switches itself (KAN-639), refused before anything is started: what the request
+    has different from the server, or what the run it follows switched. None when neither chose any: the server's
+    settings then apply as they are."""
+    from_phone = bool(getattr(task, "from_phone", False))
+    benchmark = bool(getattr(task, "benchmark", None)) or get_settings().is_benchmark_run
+    choice, inherited = task.abilities, False
+    if choice is None and task.follow_up_of and not from_phone and not benchmark:
+        try:
+            earlier = await asyncio.to_thread(follow_up.load_ended, task.follow_up_of, environment, runs_root())
+        except follow_up.FollowUpError as exc:
+            raise FrontDoorError(error_for_api(exc), exc.status) from exc
+        choice, inherited = abilities.own_choice(earlier), True
+    if not choice:
+        return None
+    if from_phone:
+        raise FrontDoorError("A task from a phone uses the settings of this computer.", 400)
+    if benchmark:
+        raise FrontDoorError("A benchmark run uses the settings of this computer.", 400)
+    where: dict[str, Any] = {
+        "environment": environment, "model": await check_model(task, environment),
+        "mode": resolve_permission_mode(task.permission_mode).value,
+        "on_host": environment != "desktop" or _loops.desktop_runs_on_host(),
+    }
+    if inherited:
+        choice = await asyncio.to_thread(abilities.usable, choice, **where)
+        if not choice:
+            return None
+    refused = await asyncio.to_thread(abilities.refusal, choice, **where)
+    if refused:
+        raise FrontDoorError(f"The earlier task's choice cannot be used. {refused}" if inherited else refused, 400)
+    return choice if inherited else abilities.changed(abilities.resolve(choice, get_settings()))
+
+
 async def begin_run(
     request: RunTaskRequest,
     environment: str,
@@ -338,6 +387,9 @@ async def _begin_run(
     close_apps_when_done: bool,
     files_checked: bool,
 ) -> RunResponse:
+    choice = await check_abilities(request, environment)
+    if choice is not None:
+        request = request.model_copy(update={"abilities": choice})
     if not files_checked:
         await check_task_files(request, environment)
     await check_follow_up(request, environment)
@@ -351,8 +403,9 @@ async def _begin_run(
                 raise FrontDoorError(error_for_api(exc), 429) from exc
         else:
             if environment == "desktop":
-                if get_settings().subtask_planner:
-                    check_planner_config(get_settings())  # KAN-396: before a billed machine starts
+                with abilities.run_scope(request):
+                    if get_settings().subtask_planner:
+                        check_planner_config(get_settings())  # KAN-396: before a billed machine starts
                 await _loops.replace_dead_desktop()  # KAN-607: only a new task replaces a machine
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
@@ -525,6 +578,8 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             "screenshot": masked.screenshot(_screenshot(entry)),
             **step_feed.step_fields(feed, entry, why),
         })
+        # With the controls as this step's label named them.
+        feed.acted[entry.step_index] = (entry.executed_action, feed.controls)
     return steps, feed
 
 
@@ -696,6 +751,26 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "review_plan": getattr(record, "plan_review", None) is not None,
         "follow_up": bool(getattr(record, "follow_up_of", None)),
         "model": task_model.view(environment, getattr(record, "model", None)),
+        **await asyncio.to_thread(_abilities_field, loop, record, environment),
+    }
+
+
+def _abilities_field(loop, record, environment: str) -> dict[str, list]:
+    """For a run whose task chose them (KAN-639): ``abilities``, what it had on, from its ``settings.json``, and
+    ``abilities_changed``, what differed from the server's settings."""
+    if getattr(record, "abilities", None) is None:
+        return {}
+    try:
+        path = Path(loop.run_store.root_dir) / record.run_id / "settings.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        "abilities": abilities.used(
+            saved, environment=environment, model=record.model,
+            on_host=_loops.run_was_on_host(environment, saved),
+        ),
+        "abilities_changed": abilities.named(record.abilities_changed or {}),
     }
 
 
@@ -1124,6 +1199,11 @@ def outcome_banner(record) -> dict[str, str]:
     return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
 
 
+def _epoch(moment: datetime | None) -> float | None:
+    """A saved time as seconds since 1970, as the pages read ``updated_at``."""
+    return None if moment is None else moment.timestamp()
+
+
 def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool = False) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
@@ -1167,6 +1247,7 @@ def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool =
             "over": shown["over"],
             "step_count": state.step_count,
             "cost_usd": _usage_cost(state.run_id),  # None when usage is missing: a gap is not $0 (KAN-177)
+            "started_at": _epoch(state.started_at),
             "updated_at": state_path.stat().st_mtime,
         })
         if len(runs) >= limit:
@@ -1285,14 +1366,17 @@ async def settle_run(run_id: str, *, timeout_s: float | None = None) -> bool:
     return False
 
 
-async def build_report(run_id: str) -> dict[str, Any]:
-    """A short result report: outcome, what it did, what the person approved or did."""
+async def build_report(run_id: str, *, acted: dict[int, Any] | None = None) -> dict[str, Any]:
+    """A short result report: outcome, what it did, what the person approved or did. ``acted`` is filled with each
+    step's executed action and known controls: what it did that the report itself does not carry (KAN-640)."""
     loop, record = await _require_run(run_id, drive=False)
     ended = record.status in TERMINAL
     if ended:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
     steps, feed, evidence = await _read_run(loop, record)
+    if acted is not None:
+        acted.update(feed.acted)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1310,7 +1394,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     retries = len(steps) - len(final_rows)
     cost, step_table = await asyncio.to_thread(_cost_and_step_table, run_id, final_rows, duration)  # KAN-192
     if not ended and record.status in TERMINAL:
-        return await build_report(run_id)  # KAN-636: it ended during the read, so settle its writes and read again
+        return await build_report(run_id, acted=acted)  # KAN-636: it ended during the read, so settle its writes and read again
     failed_steps = sum(1 for step in final_rows if not step["ok"])
     outcome = outcome_label(record)
     approvals = getattr(record, "approval_count", 0)
@@ -1363,10 +1447,12 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "permission_mode": resolve_permission_mode(getattr(record, "permission_mode", None)).value,
         "start_url": mask_for_api(record.start_url),
         "max_steps": record.max_steps,
+        "started_at": _epoch(record.started_at),
         "duration_s": duration,
         "cost_usd": cost,
         "step_table": step_table,
         **_loop_flag_field(record),
+        **await asyncio.to_thread(_abilities_field, loop, record, feed.environment),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),
         "timeline": steps,
@@ -1414,6 +1500,8 @@ def format_report(report: dict[str, Any]) -> str:
     if report.get("failure_cause"):
         facts.append(f"cause {report['failure_cause']}")
     lines.append(" · ".join(facts))
+    if "abilities" in report:
+        lines.append(f"Abilities on: {', '.join(report['abilities']) or 'none'}")
     if report.get("failure_detail") and not quoted:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):

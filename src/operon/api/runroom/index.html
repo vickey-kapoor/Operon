@@ -57,15 +57,29 @@
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
               <button id="options-btn" class="options-btn" type="button" aria-controls="options" aria-expanded="false">Options</button>
             </div>
+            <div id="tools-wrap" class="tools-wrap" hidden>
+              <button id="tools-btn" class="options-btn tools-btn" type="button" aria-controls="tools-list" aria-expanded="false" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 1 5-3.5L17 5.5l.5 2 2 .5L22 5.5a4 4 0 0 1-5.5 5L8 19a2.1 2.1 0 0 1-3-3z"/></svg> Tools <span id="tools-count" class="tools-count" aria-hidden="true"></span></button>
+              <div id="tools-list" class="tools-list" role="dialog" aria-labelledby="tools-title" hidden>
+                <div class="tools-head">
+                  <h2 id="tools-title" class="tools-title">Tools</h2>
+                  <button id="tools-all-on" class="pill-btn" type="button">All on</button>
+                  <button id="tools-all-off" class="pill-btn" type="button">All off</button>
+                  <button id="tools-normal" class="pill-btn" type="button">Back to normal</button>
+                </div>
+                <div id="tools-rows" class="tools-rows"></div>
+                <p id="tools-foot" class="tools-foot" role="status"></p>
+              </div>
+            </div>
             <div class="send-group">
               <div id="model-opt" class="model-opt" hidden>
                 <label for="model-select" class="sr-only">Model</label>
                 <span id="model-name" class="model-name" aria-hidden="true"></span>
-                <select id="model-select" class="model-pick"></select>
+                <select id="model-select" class="model-pick" aria-describedby="model-note"></select>
               </div>
               <button id="send" class="send-btn start-arrow" type="submit" title="Start">Start</button>
             </div>
           </div>
+          <p id="model-note" class="schedule-line model-note" role="status" hidden></p>
           <p id="schedule-line" class="schedule-line" role="status" hidden></p>
           <p id="schedule-note" class="schedule-line" role="status" hidden></p>
           <p id="home-error" class="error-box" role="alert" hidden></p>
@@ -118,6 +132,8 @@
             <h1 id="run-title" class="run-title" hidden></h1>
             <ul id="run-files" class="file-chips run-files" aria-label="Given to this task" hidden></ul>
             <p id="run-model" class="run-model" hidden></p>
+            <button id="run-tools" class="run-tools" type="button" aria-expanded="false" aria-controls="run-tools-used" hidden></button>
+            <div id="run-tools-used" class="run-tools-used" hidden></div>
             <details id="run-plan" class="run-plan" hidden>
               <summary id="plan-count">Plan</summary>
               <div id="plan-box" class="plan-box"></div>
@@ -146,6 +162,7 @@
             <div id="finish" class="finish" role="group" aria-label="Report" hidden>
               <button id="report-download" class="pill-btn" type="button">Download report</button>
               <button id="again-btn" class="pill-btn" type="button" hidden>Run again</button>
+              <button id="compare-btn" class="pill-btn" type="button" hidden>Compare</button>
               <button id="report-btn" class="pill-btn" type="button" aria-expanded="false" aria-controls="report">Show report</button>
             </div>
             <form id="composer" class="composer" novalidate>
@@ -216,6 +233,18 @@
         </section>
       </section>
 
+      <section id="compare" class="compare" aria-label="Compare two runs" hidden>
+        <div class="cmp-top">
+          <button id="cmp-back" class="pill-btn cmp-back" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>Back to the task</button>
+          <button id="cmp-download" class="pill-btn black" type="button" hidden>Download report</button>
+        </div>
+        <h1 id="cmp-title" class="cmp-title"></h1>
+        <p id="cmp-sum" class="cmp-sum" role="status" aria-live="polite"></p>
+        <div id="cmp-cols" class="cmp-cols"></div>
+        <template id="cmp-ok"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg></template>
+        <template id="cmp-no"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10M17 7L7 17"/></svg></template>
+      </section>
+
       <section id="settings-panel" class="settings-page" aria-labelledby="settings-title" hidden>
         <h1 id="settings-title" class="settings-title">Settings</h1>
         <div class="set-group">
@@ -242,6 +271,7 @@
           <select id="set-model" class="mode-select wide" aria-describedby="set-model-hint set-model-gone"></select>
           <p id="set-model-hint" class="hint">Used for every new task on this device.</p>
           <p id="set-model-gone" class="hint" hidden></p>
+          <p id="set-model-add" class="hint" hidden></p>
         </div>
         <div id="model-group" class="set-group">
           <h2 class="set-label">Model</h2>

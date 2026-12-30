@@ -13,6 +13,10 @@ def fake_operon_python(folder: Path, cost: float = 0.0, *, ends: bool = False) -
     script = folder / "fake_operon_python"
     script.write_text(f"""#!{sys.executable}
 import json, os, subprocess, sys, time
+# Before the cost: a runner that reads it may stop this process at once, and the test then reads child.pid.
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open({str(folder / "child.pid")!r}, "w") as handle:
+    handle.write(str(child.pid))
 run_id = "%08x" % os.getpid()
 step = os.path.join(os.environ["OPERON_RUNS_ROOT"], run_id, "step_1")
 os.makedirs(step, exist_ok=True)
@@ -20,9 +24,6 @@ with open(os.path.join(os.path.dirname(step), "state.json"), "w") as handle:
     json.dump({{"status": "running"}}, handle)
 with open(os.path.join(step, "model_usage.json"), "w") as handle:
     json.dump({{"estimated_cost_usd": {cost}}}, handle)
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-with open({str(folder / "child.pid")!r}, "w") as handle:
-    handle.write(str(child.pid))
 print("Run " + run_id + " started", flush=True)
 time.sleep({0 if ends else 60})
 """, encoding="utf-8")

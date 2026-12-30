@@ -45,6 +45,10 @@ saying json was removed.
 
 ## All settings
 
+A single task may switch some of these on or off for itself (`abilities`, KAN-639; see [api.md](api.md)); the
+settings here are what a task gets when it chooses nothing, and the trust gate, limits, keys and file roots are never
+a task's choice.
+
 `operon serve --log-level` sets console verbosity for Operon and Uvicorn (`operon app` uses `info`).
 The default is `info`. Supported levels are `debug`, `info`, `warning`,
 `error`, and `critical`.
@@ -54,7 +58,7 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | unset | Gemini API key (Gemini Computer Use reads `GEMINI_API_KEY` only) |
 | `OPERON_CONFIG_DIR` | `~/.operon` | Per-user folder for `operon.env`, an optional file that can hold the key. Every `operon` command and the API read it after `.env`; a value in `.env` or the environment wins. |
 | `GEMINI_API_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/models` | Base URL for Gemini calls, e.g. a proxy. The Gemini Computer Use client always uses it; the JSON Gemini client ignores it when `OPERON_USE_VERTEX=true` and calls Vertex AI instead. The benchmark runners (OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames) ignore this and `ANTHROPIC_API_BASE_URL` / `OPENAI_API_BASE_URL` in their shell and set them for every task (Mind2Web takes `--gemini-base-url` and `--grader-base-url`, WebArena and WebGames `--gemini-base-url`). |
-| `API_KEYS` | unset | Comma-separated API keys. Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}`, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) requires a matching `X-API-Key` header, and the `/ws/stream` WebSocket requires it as an `x-api-key` subprotocol (`["x-api-key", "<key>"]`). Unset = the server generates one key on first start in `.var/api-key` (mode 0600), which the benchmark harness reads. |
+| `API_KEYS` | unset | Comma-separated API keys. Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}` and its `/compare` pages, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) requires a matching `X-API-Key` header, and the `/ws/stream` WebSocket requires it as an `x-api-key` subprotocol (`["x-api-key", "<key>"]`). Unset = the server generates one key on first start in `.var/api-key` (mode 0600), which the benchmark harness reads. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Fallback for the plain Gemini client when its caller names no model; does not change the browser or desktop model |
 | `OPERON_USE_VERTEX` / `VERTEX_PROJECT` / `VERTEX_LOCATION` | `false` / unset / `us-central1` | The plain Gemini client calls Vertex AI with Application Default Credentials instead of an API key |
 | `OPERON_MODEL_PROFILE` / `OPERON_MODEL_REGISTRY` | unset | With a `model` backend: the profile to run, and a registry file to use instead of the packaged `models.yaml` |

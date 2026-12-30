@@ -21,8 +21,8 @@ session and subagent): read it when you build a story. It adds what used to live
 - Work in worktrees only when a coder subagent needs one.
 - Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
-  same tests. GitHub also does it for free: the PR's own `ci.yml` run covers every free job (Linux, Windows
-  and macOS tests, lint, types, browser and desktop e2e).
+  same tests. GitHub also does it for free: the PR's own `ci.yml` run covers every free job (Linux and Windows
+  tests, lint, types, browser and desktop e2e).
 - Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
   any benchmark in the session. CI runs them for $0. "Never open a PR with failing tests" refers to the tests run in the
   session.
@@ -93,10 +93,7 @@ another story, and say so.
 Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
-the failing workflow on main to check it is still red; never re-run the old run. A cancelled "Test (macOS, Python 3.14)" or
-"Run room tasks (Mac)" job whose note says it "was not acquired by Runner" is GitHub being short of Macs, not a break. The "Re-run dropped Mac jobs"
-workflow re-runs it by itself (one job at a time), up to 3 times per run, when the run is still the newest one and its commit is still current.
-After that (the last attempt on main opens a "No Mac was available" issue), re-run the job by hand. One fix try per break. Give up when the
+the failing workflow on main to check it is still red; never re-run the old run. One fix try per break. Give up when the
 cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a line to the lesson file for that code.
 Open a `main-broken` issue only if one is not open already.
 

@@ -13,12 +13,13 @@ from typing import Any
 from operon.agent import structure
 from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
-from operon.agent.tools import summary
+from operon.agent.tools import TOOL_NAMES, enabled_tools, summary
 from operon.agent.tools.runner import ToolRunner
 from operon.core.secret_text import (
     cut_without_fragment,
     note_step_frame,
 )
+from operon.core.settings import in_task_settings
 from operon.executor.batch_detail import (
     batch_blocked_fields,
     batch_failure_fields,
@@ -35,6 +36,31 @@ def _has_tool(action: AgentAction) -> bool:
     return action.action_type is ActionType.BATCH and any(_has_tool(child) for child in action.actions or [])
 
 
+def switched_off(action: AgentAction) -> ExecutedAction | None:
+    """The refusal of a call, alone or in a batch, to a tool that the task's own settings have off (KAN-639);
+    None when nothing is to be refused, always so outside them."""
+    if not in_task_settings():
+        return None
+    if action.action_type is ActionType.BATCH:
+        for child in action.actions or []:
+            if switched_off(child) is not None:
+                return _refused(action, child.tool or "tool")
+        return None
+    if action.action_type is not ActionType.TOOL:
+        return None
+    offered = {*enabled_tools(), *structure.offered_tool_names()}
+    known = {*TOOL_NAMES, *structure.STRUCTURE_TOOL_NAMES}
+    return _refused(action, action.tool) if action.tool in known - offered else None
+
+
+def _refused(action: AgentAction, tool: str) -> ExecutedAction:
+    result = ToolOutput(tool=tool, ok=False, output=f"The {tool} tool is not turned on for this run.")
+    return ExecutedAction(
+        action=action, success=False, detail=f"{tool}: {result.output}",
+        failure_category=FailureCategory.EXECUTION_ERROR, failure_stage=LoopStage.EXECUTE, tool_outputs=[result],
+    )
+
+
 class ToolExecutor:
     def __init__(
         self, inner: Any, tools: tuple[str, ...], structure_tools: bool = False, runner: Any = None,
@@ -45,13 +71,21 @@ class ToolExecutor:
         self.__dict__["runner"] = runner if runner is not None else ToolRunner(tools)
         # KAN-562: reading only (OPERON_STRUCTURE_READ), so act_on_controls is refused.
         self.__dict__["structure_read_only"] = read_only
-        # KAN-270: read_controls / act_on_controls, only when a structure switch is on. The
+        # KAN-270: read_controls / act_on_controls, used only when a structure switch is on. The
         # backend is looked up on the wrapped executor at each call.
-        self.__dict__["structure_runner"] = (
-            StructureRunner(lambda: backend_of(self.__dict__["inner"])) if structure_tools else None
-        )
+        self.__dict__["structure_tools"] = structure_tools
+        # Built with no tool and no runner of its own: outside a task's own settings it is as if the executor were not wrapped.
+        self.__dict__["offers"] = bool(tools) or structure_tools or runner is not None
+        self.__dict__["structure_runner"] = StructureRunner(lambda: backend_of(self.__dict__["inner"]))
         self.__dict__["_child_check"] = None
         self.__dict__["_run_id"] = None
+
+    def _structure(self) -> tuple[StructureRunner | None, bool]:
+        """The structure runner (None: off) and whether it only reads: as built, or a task's own (KAN-639)."""
+        scoped = in_task_settings()
+        on = structure.structure_enabled() if scoped else self.__dict__["structure_tools"]
+        read_only = structure.structure_read_only() if scoped else self.__dict__["structure_read_only"]
+        return (self.__dict__["structure_runner"] if on else None), read_only
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.__dict__["inner"], name)
@@ -84,14 +118,15 @@ class ToolExecutor:
     async def aclose_run(self, run_id: str) -> int:
         """The run ended or was stopped: kill its shell commands, then let the wrapped executor clean up."""
         await self.runner.kill_running(run_id)
-        if self.__dict__["structure_runner"] is not None:
-            self.__dict__["structure_runner"].forget(run_id)
+        self.__dict__["structure_runner"].forget(run_id)
         inner_close = getattr(self.inner, "aclose_run", None)
         if inner_close is None:
             return 0
         return int(await inner_close(run_id) or 0)
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
+        if not (self.__dict__["offers"] or in_task_settings()):
+            return await self.inner.execute(action)
         if action.action_type is ActionType.TOOL:
             return await self._run_tool(action)
         if action.action_type is ActionType.BATCH and _has_tool(action):
@@ -102,10 +137,10 @@ class ToolExecutor:
         """The controls an ``act_on_controls`` call names, as one synthetic action each, from the
         model's last view for ``run_id`` (nothing is read). The loop's gates judge these before the
         call runs. The run is passed in, not read from the shared ``_run_id`` (KAN-266)."""
-        runner = self.__dict__["structure_runner"]
+        runner, read_only = self._structure()
         if runner is None or action.action_type is not ActionType.TOOL or action.tool != structure.ACT_ON_CONTROLS:
             return []
-        if self.__dict__["structure_read_only"]:
+        if read_only:
             return []  # the call is refused, so there is no control to judge
         return [control_action(ref) for ref in runner.referenced(run_id, action.tool_args)]
 
@@ -117,8 +152,8 @@ class ToolExecutor:
         return await check(control_action(ref))
 
     async def _run_tool(self, action: AgentAction) -> ExecutedAction:
-        runner = self.__dict__["structure_runner"]
-        if self.__dict__["structure_read_only"] and action.tool == structure.ACT_ON_CONTROLS:
+        runner, read_only = self._structure()
+        if read_only and action.tool == structure.ACT_ON_CONTROLS:
             # KAN-562: never reaches the backend, so nothing can act by name.
             result = ToolOutput(
                 tool=action.tool, ok=False,
@@ -126,6 +161,8 @@ class ToolExecutor:
             )
             name = action.tool
             artifact_path = None
+        elif (refused := switched_off(action)) is not None:
+            return refused
         elif runner is not None and action.tool in structure.STRUCTURE_TOOL_NAMES:
             backend = backend_of(self.inner)
             if backend is not None:

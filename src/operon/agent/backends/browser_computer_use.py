@@ -9,8 +9,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from operon.agent import structure
 from operon.agent import tools as _tools
-from operon.agent._agent_utils import collect_latest_usage
+from operon.agent._agent_utils import saved_usage
 from operon.agent.actions import zoom as _zoom
 from operon.agent.actions.translation import (
     KeyHold,
@@ -37,6 +38,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload, gemini_cut_off
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
@@ -60,12 +62,13 @@ from operon.clients.gemini_computer_use import (
     GeminiComputerUseError,
     GeminiPromptBlockedError,
     current_model_override,
+    use_declarations,
     use_model,
 )
 from operon.core.answer_text import safe_cut
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import saved_json, saved_text
-from operon.core.settings import get_settings
+from operon.core.settings import get_settings, in_task_settings
 from operon.core.text_parts import join_text_parts
 from operon.core.untrusted import is_marked_fetch, mark, mark_focus_titles
 from operon.models.capture import CaptureFrame
@@ -329,19 +332,50 @@ class BrowserComputerUseBackend(AgentBackend):
     def prompt_texts(self) -> dict[str, str]:
         return {
             "template": self._prompt_template,
-            "skills": self._skill_text,
+            "skills": self._skills(),
             "retry": self._retry_suffix,
             "hints_heading": self._hint_text([("{note}", "")]),
             "task_suffix": task_suffix(get_settings()),
             "batch": batch_instruction(),
             "plan": plan_prompt_text(running_plan_on(), None),
             "tools": tool_text({
-                "functions": getattr(self.client, "function_declarations", None),
+                "functions": self._task_declarations() or getattr(self.client, "function_declarations", None),
                 "environment": getattr(self.client, "environment", None),
                 "excluded": getattr(self.client, "excluded_predefined_functions", None),
             }),
             **({"ask_user": ask_user_instruction()} if ask_user_on() else {}),
         }
+
+    # KAN-639: what the settings decide is built once for the server, and again on each use inside a task's own.
+
+    @property
+    def zoom(self) -> _zoom.ZoomSettings:
+        return _zoom.zoom_settings() if in_task_settings() else self._zoom
+
+    @zoom.setter
+    def zoom(self, value: _zoom.ZoomSettings) -> None:
+        self._zoom = value
+
+    def _skills(self) -> str:
+        if not in_task_settings():
+            return self._skill_text
+        controls = structure.structure_skill_text() if structure.structure_enabled() else ""
+        return _tools.skill_text(_tools.enabled_tools()) + controls
+
+    def _task_declarations(self) -> list[dict[str, Any]] | None:
+        """The custom tools a task with its own settings is offered, in the order they are built for the server
+        (``build_browser_services``, then ``__init__``); None outside one."""
+        built = getattr(self.client, "function_declarations", None)
+        if not in_task_settings() or not isinstance(built, list):
+            return None
+        switched = {*_tools.TOOL_NAMES, *structure.STRUCTURE_TOOL_NAMES, GIVE_UP, ASK_USER}
+        return [
+            *(d for d in built if d.get("name") not in switched),
+            *_tools.function_declarations(_tools.enabled_tools()),
+            *(structure.function_declarations() if structure.structure_enabled() else []),
+            GIVE_UP_FUNCTION,
+            *([GEMINI_DECLARATION] if ask_user_on() else []),
+        ]
 
     @property
     def model_label(self) -> str | None:
@@ -361,7 +395,7 @@ class BrowserComputerUseBackend(AgentBackend):
 
     async def perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
         # KAN-625: every call of the step goes to the run's own model; the stuck model's calls override it inside.
-        with use_model(state.model):
+        with use_model(state.model), use_declarations(self._task_declarations()):
             return await self._perceive(screenshot, state)
 
     async def _perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
@@ -377,6 +411,33 @@ class BrowserComputerUseBackend(AgentBackend):
         usage_path = step_dir / "computer_use_usage.json"
 
         zoom_usage = None
+        # A step cancelled while perceiving did not count, so the next one uses this folder again: add to what
+        # that call spent (KAN-596).
+        await bg_writer.flush()
+        earlier_usage = saved_usage(usage_path)
+
+        def save_usage(usage: ModelUsage | None) -> ModelDebugArtifacts:
+            """Add the step's billed, failed and earlier calls to ``usage`` and save the sum."""
+            usage = _zoom.merge_usage(self._blocked_usage.pop(state.run_id, None), usage)
+            # Second, so the record keeps the name of the model that answered.
+            usage = _zoom.merge_usage(usage, self._failed_usage.pop(state.run_id, None))
+            usage = _zoom.merge_usage(usage, earlier_usage)
+            if usage is not None:
+                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+            return ModelDebugArtifacts(
+                prompt_artifact_path=str(prompt_path),
+                raw_response_artifact_path=str(raw_path),
+                parsed_artifact_path=str(parsed_path),
+                usage_artifact_path=str(usage_path) if usage is not None else None,
+                usage=usage,
+            )
+
+        def save_cut_off() -> None:
+            """A step with no answer still keeps what its calls cost."""
+            failed = save_usage(None)
+            if failed.usage is not None:
+                self._last_debug_artifacts = failed
+
         # The client's answers for this step (retries and zoom included), saved below
         # so the run can be replayed (KAN-167).
         answers = getattr(self.client, "answers", None)
@@ -421,26 +482,34 @@ class BrowserComputerUseBackend(AgentBackend):
                 # The model never saw these hints: queue them again for the next try.
                 restore_hints(self._advisory_hints, saved_hints)
                 # The step has no answer, but its billed calls still count towards the run's cost.
-                usage = _zoom.merge_usage(
-                    self._blocked_usage.pop(state.run_id, None), self._failed_usage.pop(state.run_id, None)
-                )
-                if usage is not None:
-                    bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+                save_cut_off()
                 raise
-            asked = _ask_call(response_payload.get("function_calls") or [])
+            cut_off = gemini_cut_off(response_payload)
+            asked = None if cut_off else _ask_call(response_payload.get("function_calls") or [])
             if (
                 self.zoom.enabled
+                and not cut_off
                 and asked is None
                 and _give_up_call(response_payload.get("function_calls") or []) is None
             ):
-                with use_model(self._stronger.get(state.run_id)):
-                    response_payload, zoom_usage = await self._zoom_first_click(response_payload, screenshot, state)
+                try:
+                    with use_model(self._stronger.get(state.run_id)):
+                        response_payload, zoom_usage = await self._zoom_first_click(
+                            response_payload, screenshot, state
+                        )
+                except BaseException:  # a stop or the step's time limit: the zoom does not catch those
+                    save_cut_off()
+                    raise
             self._step_model = self._stronger.get(state.run_id) or state.model
             function_calls = response_payload.get("function_calls") or []
             conversation = self._conversations[state.run_id]
             conversation.last_calls = list(function_calls)
             conversation.last_rationale = response_payload.get("rationale")
-            if asked is not None:
+            if cut_off:
+                # KAN-509: nothing of this turn runs or is held; the next turn answers its calls with why.
+                conversation.last_calls = []
+                conversation.not_run_reason = CUT_OFF_NOTE
+            elif asked is not None:
                 # KAN-575: nothing of this turn runs, so nothing is ever held for a yes.
                 conversation.last_calls = []
                 if len(function_calls) > 1:
@@ -448,6 +517,18 @@ class BrowserComputerUseBackend(AgentBackend):
             elif _give_up_call(function_calls) is None and any(_requires_confirmation(call) for call in function_calls):
                 conversation.held_calls = function_calls
                 conversation.held_rationale = conversation.last_rationale
+
+        if not model_turn:
+            # No model call this step: the client's latest usage is the previous turn's,
+            # and recording it again would count that turn twice.
+            usage = None
+        elif zoom_usage is None:
+            usage = self._client_usage()
+        else:
+            # The client only remembers the zoom request; the step's turn is the one before it.
+            usage = _zoom.merge_usage(zoom_usage[0], zoom_usage[1])
+        # Before the reply is parsed, so a reply that cannot be handled keeps its cost.
+        self._last_debug_artifacts = save_usage(usage if isinstance(usage, ModelUsage) else None)
 
         bg_writer.enqueue(raw_path, saved_json(response_payload, indent=2))
         if isinstance(answers, list) and answers:
@@ -458,13 +539,16 @@ class BrowserComputerUseBackend(AgentBackend):
             payload=perception_payload,
             screenshot_path=screenshot.artifact_path,
         )
+        cut_off = model_turn and gemini_cut_off(response_payload)
         give_up = (
             _give_up_call(response_payload.get("function_calls") or [response_payload["function_call"]])
-            if "function_call" in response_payload
+            if "function_call" in response_payload and not cut_off
             else None
         )
-        asked = _ask_call(response_payload.get("function_calls") or []) if model_turn else None
-        if asked is not None:
+        asked = _ask_call(response_payload.get("function_calls") or []) if model_turn and not cut_off else None
+        if cut_off:
+            response_payload = {**response_payload, **cut_off_payload(state, self._all_words_of(response_payload))}
+        elif asked is not None:
             response_payload = {
                 **response_payload,
                 "action": question_action(asked.get("args")),
@@ -520,35 +604,6 @@ class BrowserComputerUseBackend(AgentBackend):
                     "decision": decision.model_dump(mode="json"),
                 }
             ),
-        )
-        if not model_turn:
-            # No model call this step: the client's latest usage is the previous turn's,
-            # and recording it again would count that turn twice.
-            usage = None
-        elif zoom_usage is None:
-            usage = collect_latest_usage(self.client, usage_path)
-        else:
-            # The client only remembers the zoom request; the step's turn is the one before it.
-            usage = _zoom.merge_usage(zoom_usage[0], zoom_usage[1])
-            if usage is not None:
-                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        blocked_usage = self._blocked_usage.pop(state.run_id, None)
-        if blocked_usage is not None:
-            usage = _zoom.merge_usage(blocked_usage, usage)
-            if usage is not None:
-                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        failed_usage = self._failed_usage.pop(state.run_id, None)
-        if failed_usage is not None:
-            # Second, so the record keeps the name of the model that answered.
-            usage = _zoom.merge_usage(usage, failed_usage)
-            if usage is not None:
-                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        self._last_debug_artifacts = ModelDebugArtifacts(
-            prompt_artifact_path=str(prompt_path),
-            raw_response_artifact_path=str(raw_path),
-            parsed_artifact_path=str(parsed_path),
-            usage_artifact_path=str(usage_path) if usage is not None else None,
-            usage=usage,
         )
         return perception
 
@@ -632,6 +687,8 @@ class BrowserComputerUseBackend(AgentBackend):
             return
         if conversation.held_calls:
             return  # Already held for the model's own confirmation request.
+        if conversation.not_run_reason == CUT_OFF_NOTE:
+            return  # Nothing of a cut-off reply could run anyway: the model hears that (KAN-509).
         if conversation.last_calls and conversation.not_run_reason is None:
             if ran:
                 # Whatever the person answers, the keys the first actions left held (or let go) stay so (KAN-459).
@@ -674,16 +731,22 @@ class BrowserComputerUseBackend(AgentBackend):
         if not function_calls:
             return response_payload, None
         turn_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
-        result = await _zoom.refine_click(
-            client=self.client,
-            settings=self.zoom,
-            function_calls=function_calls,
-            screenshot_path=screenshot.artifact_path,
-            width=screenshot.width,
-            height=screenshot.height,
-            intent=state.intent,
-            rationale=visible_words(str(response_payload.get("rationale") or "")),
-        )
+        try:
+            result = await _zoom.refine_click(
+                client=self.client,
+                settings=self.zoom,
+                function_calls=function_calls,
+                screenshot_path=screenshot.artifact_path,
+                width=screenshot.width,
+                height=screenshot.height,
+                intent=state.intent,
+                rationale=visible_words(str(response_payload.get("rationale") or "")),
+            )
+        except BaseException:  # keep the turn's own usage and the cut-off zoom's
+            self._add_failed_usage(state.run_id, turn_usage)
+            if (latest := self._client_usage()) is not turn_usage:
+                self._add_failed_usage(state.run_id, latest)
+            raise
         if result.detail:
             logger.info("%s", result.detail)
         zoom_usage = result.usage
@@ -748,6 +811,12 @@ class BrowserComputerUseBackend(AgentBackend):
             if isinstance(first_usage, ModelUsage) and self.client.latest_usage() is not first_usage:
                 self._add_retry_usage(state.run_id, first_usage)
             return response_payload
+        except BaseException:  # a stop or the step's time limit: both turns were paid for
+            latest = self._client_usage()
+            self._add_failed_usage(state.run_id, first_usage)
+            if latest is not first_usage:
+                self._add_failed_usage(state.run_id, latest)
+            raise
         # Both turns were paid for: the step's usage is this first turn plus the retry
         # (the client's latest), whichever answer is kept.
         if isinstance(first_usage, ModelUsage):
@@ -778,8 +847,8 @@ class BrowserComputerUseBackend(AgentBackend):
         self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
     ) -> dict:
         """One turn, from the stronger model when the loop asked for it (KAN-574). An API error there asks the
-        normal model instead, but not after a timeout: that call may be billed and is not counted against the
-        dollar cap. Only which model is asked changes, never an action."""
+        normal model instead, but not after a timeout: that call may be billed (it counts as lost), so asking
+        again could pay twice. Only which model is asked changes, never an action."""
         run_id = state.run_id
         strong = self._stronger.get(run_id)
         if strong:
@@ -947,6 +1016,10 @@ class BrowserComputerUseBackend(AgentBackend):
                     image_path=Path(screenshot.artifact_path),
                 )
             )
+            if conversation.not_run_reason == CUT_OFF_NOTE:
+                # A cut-off reply with words only: there is no call whose answer could say so.
+                conversation.contents[-1]["parts"].append({"text": CUT_OFF_NOTE})
+                conversation.not_run_reason = None
 
         try:
             try:
@@ -1043,7 +1116,7 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + ask_user_instruction() + plan_prompt_text(
+        ) + self._skills() + task_suffix(get_settings()) + batch_instruction() + ask_user_instruction() + plan_prompt_text(
             running_plan_on(), state
         ) + task_files_note(state) + earlier_task_note(state)
 

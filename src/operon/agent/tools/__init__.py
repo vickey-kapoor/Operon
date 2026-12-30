@@ -41,6 +41,14 @@ _OFF = {"", "off", "false", "0", "no"}
 _ON = {"on", "true", "1", "yes"}
 
 
+def unknown_tools(setting: str) -> list[str]:
+    """The names in ``setting`` that are no tool of Operon's."""
+    raw = setting.strip().lower()
+    if raw in _OFF or raw in _ON or raw == "all":
+        return []
+    return sorted({name.strip() for name in raw.split(",") if name.strip()} - set(TOOL_NAMES))
+
+
 def enabled_tools(setting: str | None = None) -> tuple[str, ...]:
     """The tools ``OPERON_TOOLS`` (or ``setting``) turns on, in a fixed order; empty when off."""
     if setting is None:
@@ -54,8 +62,7 @@ def enabled_tools(setting: str | None = None) -> tuple[str, ...]:
     if raw == "all":
         return TOOL_NAMES
     names = {name.strip() for name in raw.split(",") if name.strip()}
-    unknown = sorted(names - set(TOOL_NAMES))
-    if unknown:
+    if unknown := unknown_tools(raw):
         logger.warning("OPERON_TOOLS names unknown tools %s; known: %s", unknown, ", ".join(TOOL_NAMES))
     return tuple(name for name in TOOL_NAMES if name in names)
 
@@ -125,6 +132,11 @@ _DECLARATIONS: dict[str, dict[str, Any]] = {
 def function_declarations(names: tuple[str, ...]) -> list[dict[str, Any]]:
     """The Gemini function declarations for ``names``."""
     return [_DECLARATIONS[name] for name in names]
+
+
+def argument_names(name: str) -> tuple[str, ...]:
+    """The arguments the tool ``name`` declares to the model; empty for no tool of Operon's."""
+    return tuple(_DECLARATIONS.get(name, {}).get("parameters", {}).get("properties", {}))
 
 
 def skill_text(names: tuple[str, ...]) -> str:

@@ -66,7 +66,7 @@ doc.querySelector = () => ({ value: envValue });
 doc.querySelectorAll = () => $("recent").children.filter((n) => n.tag === "a");
 const ctx = {
   $, el, document: doc, settings: { mode: "", maxSteps: 25 }, getKey: () => "k", encodeURIComponent, JSON, Promise,
-  currentRunId: null, lastRun: { done: true, environment: "browser" },
+  currentRunId: null, compared: null, lastRun: { done: true, environment: "browser" },
   given: { on: true, files: [], folder: null }, fileChip: (t) => el("li", "file-chip", t),
   navigate: (to) => went.push(to), refreshSchedules() {}, setComposer() {}, window: {},
   api(path, opts) {

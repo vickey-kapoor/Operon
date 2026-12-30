@@ -11,7 +11,6 @@ import httpx
 import pytest
 
 from evals import bench_runner as br
-from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import (
     ModelProfile,
@@ -151,13 +150,15 @@ async def test_the_step_saves_the_retries_without_the_key_or_the_prompt(monkeypa
     assert not any(word in text for word in ("sk-test", "private", "secret words"))
 
 
-async def test_a_cut_off_reply_is_never_acted_on_and_a_failed_step_says_so(monkeypatch, frame) -> None:
+async def test_a_cut_off_reply_is_never_acted_on_and_the_run_pauses(monkeypatch, frame) -> None:
     client, _ = _client(monkeypatch, ANSWER, CUT)
     backend = _backend(client)
     await backend.perceive(frame("step_1"), state())
     shot = frame("step_2")
-    with pytest.raises(BackendCompatibilityError, match="reached the limit"):
-        await backend.perceive(shot, state((ActionType.CLICK, True)))
+    run_state = state((ActionType.CLICK, True))
+    perception = await backend.perceive(shot, run_state)
+    decision = await backend.choose_action(run_state, perception)
+    assert decision.action.action_type is ActionType.WAIT_FOR_USER and decision.cut_off  # KAN-509: paused, not failed
     await bg_writer.flush()
     step = Path(shot.artifact_path).parent
     assert not (step / "model_raw.json").exists() and not (step / "model_parsed.json").exists()

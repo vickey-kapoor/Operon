@@ -1,6 +1,7 @@
-// The monthly bill, typed into Vercel Global Config as one key per month (bill_2026-12). GLOBAL_CONFIG is that
-// store's connection string; its token is a secret, so neither is ever logged or sent to the page.
-const KEY = /^bill_(\d{4}-(0[1-9]|1[0-2]))$/;
+// The monthly bill, typed into the database table typed_bill, one row per month (dashboard/schema/typed_costs.sql).
+import { typedRows, WAIT_MS, within } from "./db.js";
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const GROUPS = ["Model APIs", "Cloud", "Other"];
 export const BASES = ["billed", "estimated", "from you", "free plan", "unknown"];
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
@@ -8,41 +9,24 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 
-export async function readBill(connection = process.env.GLOBAL_CONFIG) {
-  if (!connection?.trim()) return { configured: false, months: [], skipped: [] };
+export async function readBill() {
+  let rows;
+  try {
+    rows = await within(WAIT_MS, typedRows("typed_bill", "SELECT month, value FROM typed_bill"));
+  } catch (err) {
+    // Only the code or the error's name: its message can name the database's user or host.
+    console.error("Could not read the bill storage:", err.code ?? err.name);
+    throw Object.assign(new Error("Could not read the bill storage"), { status: 502 });
+  }
+  if (rows === null) return { configured: false, months: [], skipped: [] };
   const months = [];
   const skipped = [];
-  const entries = Object.entries(await readItems(connection.trim())).filter(([key]) => KEY.test(key));
-  for (const [key, value] of entries.sort(([a], [b]) => b.localeCompare(a))) {
-    const month = key.match(KEY)[1];
+  for (const { month, value } of rows.filter((r) => MONTH.test(r.month)).sort((a, b) => b.month.localeCompare(a.month))) {
     const reason = problem(value, month);
     if (reason) skipped.push({ month, reason });
     else months.push(known(value));
   }
   return { configured: true, months, skipped };
-}
-
-export async function readItems(connection) {
-  let status;
-  try {
-    const url = new URL(connection);
-    const token = url.searchParams.get("token");
-    if (url.protocol !== "https:" || !token) throw new TypeError();
-    const response = await fetch(`${url.origin}${url.pathname.replace(/\/+$/, "")}/items`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5000),
-    });
-    status = response.status;
-    if (response.ok) {
-      const items = await response.json();
-      if (isObject(items)) return items;
-    }
-    throw new Error();
-  } catch (err) {
-    // Only the status or the error's name: its message can hold the connection string.
-    console.error("Could not read the bill storage:", status ?? err.name);
-    throw Object.assign(new Error("Could not read the bill storage"), { status: 502 });
-  }
 }
 
 // Why a month is left out, or null. A reason never repeats an amount.
@@ -129,7 +113,7 @@ const PROVIDERS = {
   google: { name: "Google Cloud", records: "Google's billing records" },
   azure: { name: "Azure", records: "Azure's cost records" },
 };
-// Gemini is already listed under Model APIs.
+// Gemini is listed under Model APIs, not under Cloud.
 const GEMINI = new Set(["Gemini API", "Generative Language API"]);
 // A month nobody typed yet gets Vickey's monthly cap for paid use (docs/CLAUDE-CODE-REFERENCE.md, "$100/month cap").
 const CLOUD_ONLY_CAP_USD = 100;
@@ -154,27 +138,77 @@ function complete(month, rows) {
   return true;
 }
 
-function billedItem(provider, rows, left, whole) {
-  const { name, records } = PROVIDERS[provider];
-  const counted = rows.filter((r) => !(provider === "google" && GEMINI.has(r.service)));
-  const lines = counted.filter((r) => cents(r.usd) !== 0).map((r) => ({ name: r.service || "Other", usd: cents(r.usd) }));
-  const first = rows.map((r) => r.first_day).sort()[0];
-  const last = rows.map((r) => r.last_day).sort().at(-1);
-  const note = [
-    `From ${records}, ${dayName(first)} to ${dayName(last)}.`,
+const firstDay = (rows) => rows.map((r) => r.first_day).sort()[0];
+const lastDay = (rows) => rows.map((r) => r.last_day).sort().at(-1);
+const monthName = (key) => new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" })
+  .format(Date.parse(`${key}-01T00:00:00Z`));
+
+function billedNote(records, rows, left, whole) {
+  return [
+    `From ${records}, ${dayName(firstDay(rows))} to ${dayName(lastDay(rows))}.`,
     "Use paid by credit is counted in full.",
     left ? `${left} other project${left === 1 ? "" : "s"} not counted.` : "",
     whole ? "" : "Not all days are in yet.",
   ].filter(Boolean).join(" ");
+}
+
+function billedItem(provider, rows, left, whole) {
+  const { name, records } = PROVIDERS[provider];
+  const counted = rows.filter((r) => !(provider === "google" && GEMINI.has(r.service)));
+  const lines = counted.filter((r) => cents(r.usd) !== 0).map((r) => ({ name: r.service || "Other", usd: cents(r.usd) }));
+  const note = billedNote(records, rows, left, whole);
   return {
     group: "Cloud", item: name, usd: cents(counted.reduce((n, r) => n + r.usd, 0)), basis: "billed", counted: true, note,
     ...(lines.length ? { lines } : {}),
   };
 }
 
-// The typed bill with each provider's typed Cloud items replaced, in the months its billed records are complete, by
-// one item. A month with nothing typed for that provider shows the billed item whatever its records hold, and says so
-// when they are not complete. `updated_at` moves only for a billed item, not for a note on a typed one.
+// `rows` are all of Google's records of the month. A typed breakdown stays only while it fits the billed amount.
+function billedGemini(typed, rows, left, whole) {
+  const usd = cents(rows.filter((r) => GEMINI.has(r.service)).reduce((n, r) => n + r.usd, 0));
+  // What a breakdown is short of the billed amount; null when a line's amount is not known.
+  const short = (lines) => (lines.some((l) => l.usd === null) ? null : usd - lines.reduce((n, l) => n + l.usd, 0));
+  let lines;
+  const rest = typed?.lines ? short(typed.lines) : null;
+  if (rest !== null && rest > -0.005) {
+    lines = rest < 0.005 ? typed.lines : [...typed.lines, { name: "Other Gemini use", usd: cents(rest) }];
+  }
+  const off = typed?.detail ? short(typed.detail.lines) : null;
+  return {
+    group: "Model APIs", item: "Gemini", usd, basis: "billed", counted: true,
+    note: billedNote(PROVIDERS.google.records, rows, left, whole),
+    ...optional({ title: typed?.title, lines, detail: off !== null && Math.abs(off) <= 0.01 + 1e-9 ? typed.detail : undefined }),
+  };
+}
+
+// The typed items `typed` picks, each with a note saying why its amount stays.
+function keptTyped(items, typed, records, rows, key) {
+  const start = firstDay(rows);
+  const why = start > `${key}-01` ? `start ${dayName(start)}` : "are not complete yet";
+  const said = `${records} ${why}, so the typed amount stays.`;
+  return items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
+}
+
+// `items` with the ones `typed` picks replaced by `item`, where the first of them was, else at the end.
+function replaced(items, typed, item) {
+  const at = items.findIndex(typed);
+  const kept = items.filter((i) => !typed(i));
+  kept.splice(at < 0 ? kept.length : at, 0, item);
+  return kept;
+}
+
+// The line under the Cloud page's total, from what was billed: a date only when the records cover every cost there.
+// `billed` maps each item made from records to their last day.
+function cloudSaid(key, items, billed) {
+  const whole = items.every((i) => i.group !== "Cloud" || i.usd === 0 || billed.has(i));
+  const upTo = whole ? `, up to ${dayName([...billed.values()].sort()[0])}` : "";
+  return `${monthName(key)}${upTo}. What each provider cost, by service.`;
+}
+
+// The typed bill with each provider's typed Cloud items, and the typed Gemini item under Model APIs, replaced in the
+// months the billed records are complete, by one item each. A month with nothing typed for one shows the billed item
+// whatever its records hold, and says so when they are not complete. `updated_at` moves only for a billed item, not for
+// a note on a typed one.
 // `rows` are {month, provider, service, usd, first_day, last_day, days, fetched_at}; `others` {month, provider, projects}.
 export function withCloud(bill, rows, others = []) {
   if (!rows.length) return bill;
@@ -185,30 +219,39 @@ export function withCloud(bill, rows, others = []) {
     const month = months.get(key) ?? { month: key, updated_at: fetched, cap_usd: CLOUD_ONLY_CAP_USD, items: [] };
     let items = month.items;
     let billed = false;
-    for (const provider of Object.keys(PROVIDERS)) {
-      const records = mine.filter((r) => r.provider === provider);
-      // Nothing but Gemini (listed under Model APIs) is no record of the cloud cost: what was typed stays.
-      if (!records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) continue;
-      const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
-      const at = items.findIndex(typed);
+    const cloudBilled = new Map();
+    // Replaces or notes the items `typed` picks, from the records of `provider`; returns the billed item, if one went in.
+    const take = (provider, records, typed, make) => {
       // Records with days missing are only a part of the month: a typed amount stays.
       const whole = complete(key, records);
-      if (at >= 0 && !whole) {
-        const start = records.map((r) => r.first_day).sort()[0];
-        const why = start > `${key}-01` ? `start ${dayName(start)}` : "are not complete yet";
-        const said = `${PROVIDERS[provider].records} ${why}, so the typed amount stays.`;
-        items = items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
-        continue;
+      const was = items.find(typed);
+      if (was && !whole) {
+        items = keptTyped(items, typed, PROVIDERS[provider].records, records, key);
+        return null;
       }
       const left = others.find((o) => o.month === key && o.provider === provider)?.projects;
-      const kept = items.filter((i) => !typed(i));
-      kept.splice(at < 0 ? kept.length : at, 0, billedItem(provider, records, left, whole));
-      items = kept;
+      const item = make(was, left, whole);
+      items = replaced(items, typed, item);
       billed = true;
+      return item;
+    };
+    for (const provider of Object.keys(PROVIDERS)) {
+      const records = mine.filter((r) => r.provider === provider);
+      // Nothing but Gemini is no record of the cloud cost: what was typed under Cloud stays.
+      if (records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) {
+        const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
+        const item = take(provider, records, typed, (_, left, whole) => billedItem(provider, records, left, whole));
+        if (item) cloudBilled.set(item, lastDay(records));
+      }
+      if (provider === "google" && records.some((r) => GEMINI.has(r.service))) {
+        const typed = (i) => i.group === "Model APIs" && i.item.startsWith("Gemini");
+        take(provider, records, typed, (was, left, whole) => billedGemini(was, records, left, whole));
+      }
     }
     if (items === month.items) continue;
     const newer = billed && Date.parse(fetched) > Date.parse(month.updated_at) ? fetched : month.updated_at;
-    months.set(key, { ...month, updated_at: newer, items });
+    const said = cloudBilled.size ? { group_notes: { ...month.group_notes, Cloud: cloudSaid(key, items, cloudBilled) } } : {};
+    months.set(key, { ...month, ...said, updated_at: newer, items });
   }
   return { ...bill, months: [...months.values()].sort((a, b) => b.month.localeCompare(a.month)) };
 }

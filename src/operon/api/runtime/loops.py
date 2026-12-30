@@ -23,7 +23,7 @@ from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.runtime import current_runtime
-from operon.core.settings import get_settings
+from operon.core.settings import Settings, get_settings, server_settings_scope
 from operon.environments import EnvironmentProvider, get_provider
 from operon.models.common import RunStatus
 from operon.models.task_model import check_saved_model
@@ -126,6 +126,7 @@ async def _wait_for_pending_start(runtime: Any) -> bool:
 _PROVIDER_START_LOCK = threading.Lock()
 
 
+@server_settings_scope()
 def desktop_provider() -> EnvironmentProvider:
     """The desktop run environment (``OPERON_ENVIRONMENT``), built and started once.
 
@@ -223,6 +224,7 @@ async def replace_dead_desktop() -> None:
     await asyncio.shield(task)
 
 
+@server_settings_scope()
 def _replace_if_dead() -> None:
     """The blocking half of ``replace_dead_desktop``. The executor is re-pointed here, in the worker
     thread, so a cancelled request cannot leave the loop driving the old machine."""
@@ -394,18 +396,31 @@ def desktop_runs_on_host() -> bool:
     return provider.runs_on_host
 
 
+def run_was_on_host(environment: str, saved: dict[str, Any]) -> bool:
+    """Whether a finished run acted on this machine, by the provider in its own ``settings.json``; today's
+    setting is never used. A run that names none counts as this PC, where ``live``, the default, runs."""
+    if environment != "desktop":
+        return True
+    name = saved.get(Settings.env_names()["environment"])
+    if not name:
+        return True
+    try:
+        return get_provider(name).runs_on_host
+    except ValueError:  # a provider this version does not know
+        return True
+
+
 def _with_tools(executor, config):
-    """The executor plus Operon's tools when ``OPERON_TOOLS``, ``OPERON_STRUCTURE`` or
-    ``OPERON_STRUCTURE_READ`` turns them on (RFC 0002).
-    Only the Gemini computer-use backend declares tools, so only its runs get them."""
-    tools = model_tools(config)
-    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE, or OPERON_STRUCTURE_READ to read only)
-    with_structure = structure_enabled() and config.backend == "computer_use"
-    if not (tools or with_structure):
+    """The executor plus Operon's tools (RFC 0002). Only the Gemini computer-use backend declares tools, so only
+    its runs get them. Wrapped even with every switch off, since a task may have its own (KAN-639)."""
+    if config.backend != "computer_use":
         return executor
     from operon.executor.tools import ToolExecutor
 
-    return ToolExecutor(executor, tools, structure_tools=with_structure, read_only=structure_read_only())
+    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE, or OPERON_STRUCTURE_READ to read only)
+    return ToolExecutor(
+        executor, model_tools(config), structure_tools=structure_enabled(), read_only=structure_read_only()
+    )
 
 
 def _loop_layers(*, services) -> dict:
@@ -417,13 +432,14 @@ def _loop_layers(*, services) -> dict:
     }
 
 
+@server_settings_scope()
 def _new_browser_loop(*, run_store=None, memory_store=None, loop_cls=AgentLoop):
     """One browser AgentLoop with its own executor, backends and policy; returns
     ``(loop, raw executor)``. Stores are given when several loops share them."""
     browser_config = browser_mode_config()
     executor = _build_browser_executor()
-    services = build_browser_services(executor)
     run_store = run_store or FileBackedRunStore(environment="browser")
+    services = build_browser_services(executor, model_of=run_store.model_of)
     memory_store = memory_store or FileBackedMemoryStore()
     loop = loop_cls(
         capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),
@@ -447,6 +463,7 @@ def _announce_ending(run_id: str, status: RunStatus) -> None:
     publish_run_completed(run_id, status)
 
 
+@server_settings_scope()
 def get_agent_loop() -> AgentLoop:
     """Build the browser runtime lazily so env loading can happen first."""
     runtime = current_runtime()
@@ -557,16 +574,17 @@ def desktop_loop_holds_run(run_id: str) -> bool:
     return bool(holds is not None and holds(run_id))
 
 
+@server_settings_scope()
 def get_desktop_agent_loop() -> AgentLoop:
     """Build the desktop runtime lazily so env loading can happen first."""
     runtime = current_runtime()
     if runtime.desktop_loop is None:
         desktop_config = desktop_mode_config()
-        services = build_desktop_services()
+        run_store = FileBackedRunStore(environment="desktop")
+        services = build_desktop_services(model_of=run_store.model_of)
         # KAN-80: the environment provider owns the machine and builds its executor.
         provider = desktop_provider()
         executor = provider.build_executor()
-        run_store = FileBackedRunStore(environment="desktop")
         memory_store = FileBackedMemoryStore()
         runtime.desktop_loop = AgentLoop(
             capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),

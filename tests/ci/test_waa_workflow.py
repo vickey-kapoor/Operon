@@ -61,8 +61,8 @@ def test_the_task_choice_picks_the_waa_job() -> None:
 @pytest.mark.parametrize("job", ["waa", "waa_image"])
 def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(job: str) -> None:
     spec = _wf()["jobs"][job]
-    assert spec["needs"] == ["check", "start-vm"]
-    assert spec["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
+    assert spec["needs"] == "check"
+    assert spec["runs-on"] == "${{ needs.check.outputs.runner_label }}"
     assert spec["environment"] == "paid-runs"
     assert spec["permissions"] == {"contents": "read"}
     assert "inputs.dry_run != 'true'" in spec["if"]

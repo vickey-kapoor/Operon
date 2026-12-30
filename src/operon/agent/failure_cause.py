@@ -139,6 +139,8 @@ def kind_of_error(exc: BaseException) -> ModelErrorKind | None:
                 and _is(item, frozenset({"GeminiClientError", "GeminiComputerUseError"})))
         ):
             return ModelErrorKind.KEY_REFUSED
+        if status == 404 and code in ("not_found_error", "model_not_found"):  # Anthropic's and OpenAI's codes
+            return ModelErrorKind.MODEL_UNAVAILABLE
         if status in (402, 429):
             return ModelErrorKind.LIMIT_REACHED
         if status is not None and 500 <= status < 600:

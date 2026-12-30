@@ -146,7 +146,7 @@ async def test_a_stuck_step_without_usage_names_the_model_that_answered(monkeypa
     await _drive(loop, run_id, 4)
 
     assert fake.models[2] == STRONG and fake.models[1 + len(third)] == answered
-    assert _source(loop, run_id, 3) == f"[LLM] {answered}"
+    assert _source(loop, run_id, 3) == f"[LLM] gemini:{answered}"  # the unreported call still leaves a record
     assert _source(loop, run_id, 4) == f"[LLM] gemini:{NORMAL}"
 
 

@@ -18,6 +18,9 @@ VM_START_JOB = "Start the Google Cloud VM"
 VM_STOP_JOB = "Stop the Google Cloud VM"
 VM_START_STEP = "Start the VM"
 VM_STOP_STEP = "Stop the VM"
+# KAN-471: the start job stops the VM itself when its start fails or is cancelled. The stop job may come a day later (it
+# waits for a queued job nothing will run), so the VM's time ends at this step.
+VM_START_STOP_STEP = "Stop the VM when the start did not finish"
 # The VM of older OSWorld runs (KAN-543): Azure `operon-linux`, Standard_D2s_v4, westus3. Its USD per hour is the Linux
 # pay-as-you-go list price, checked 2026-12-26 (KAN-543 comment), not checked against a bill (no disk or network). Its
 # time runs from the end of the `az vm start` step to the end of the `az vm deallocate` step.
@@ -111,13 +114,27 @@ def _stopped_the_vm(job: dict) -> bool:
     return (step.get("conclusion") if step else job["conclusion"]) == "success"
 
 
+def _start_stopped_at(job: dict) -> str | None:
+    """When a start job's own step stopped the VM (the API's time string), or None when it did not."""
+    if not (job["ran"] and _leaf(job).startswith(VM_START_JOB)):
+        return None
+    step = _step(job, VM_START_STOP_STEP)
+    if not step or step.get("conclusion") != "success":
+        return None
+    at = step.get("completed_at")
+    return at if _time(at) else job["completed_at"]
+
+
 def vm_time(jobs: list[dict]) -> tuple[bool, int | None, str | None]:
     """(a VM was started, the seconds it was on, why that is unknown). ``jobs`` are ``_job`` rows."""
     starts = [j for j in jobs if _started_the_vm(j)]
     if not starts:
         asked = any(_leaf(j).startswith(VM_START_JOB) for j in jobs)
         return False, 0, "the VM was never started" if asked else None
-    seconds, detail = _seconds_on(starts, [j for j in jobs if _stopped_the_vm(j)])
+    stops = [j for j in jobs if _stopped_the_vm(j)]
+    stops += [{**j, "end": end} for j in jobs if (end := _time(_start_stopped_at(j)))]
+    # The earliest stop ends a start, so a stop job after the start's own one adds no time.
+    seconds, detail = _seconds_on(starts, stops)
     return True, seconds, detail
 
 
@@ -250,6 +267,8 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         # Each execution owes a report: ``rows`` already counts a job listed again by a later attempt once.
         "paid_cells": sum(_reports_owed(j) for j in ran),
         "grader_ran": any(_leaf(j) in GRADER_JOBS for j in ran),
-        "jobs": [{k: j[k] for k in ("name", "conclusion", "started_at", "completed_at", "seconds")} for j in rows[:MAX_JOBS]],
+        # ``stopped_vm_at`` is kept for evals.cloud_bill, which has no steps to read it from.
+        "jobs": [{k: j[k] for k in ("name", "conclusion", "started_at", "completed_at", "seconds")}
+                 | ({"stopped_vm_at": at} if (at := _start_stopped_at(j)) else {}) for j in rows[:MAX_JOBS]],
         "detail": detail,
     }

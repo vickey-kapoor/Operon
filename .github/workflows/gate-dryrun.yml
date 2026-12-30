@@ -181,11 +181,12 @@ jobs:
   real-osworld:
     name: Real OSWorld workflow, dry run
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'real' && github.ref == 'refs/heads/main' }}
-    # The called workflow's publish-videos job asks for contents: write and actions: read (it is skipped in a dry
-    # run, but a caller must still grant them), as in benchmark.yml.
+    # The called workflow's publish-videos job asks for contents: write and actions: read, and its
+    # cancel-if-start-failed job for actions: write (both are skipped in a dry run, but a caller must still grant
+    # them), as in benchmark.yml.
     permissions:
       contents: write
-      actions: read
+      actions: write
       id-token: write
     uses: ./.github/workflows/osworld-bench.yml
     with:

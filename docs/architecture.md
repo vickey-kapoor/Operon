@@ -533,13 +533,13 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 
 | Layer | Where | Cost and gate |
 |---|---|---|
-| Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80`, on Windows and on macOS (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
+| Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80`, and on Windows (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
 | Static invariants | `tests/test_invariants.py`, `tests/test_env_example_contract.py` | Free; part of the suite |
 | Scripted evals | `python -m evals` (`evals/harness.py`, `evals/scenarios.py`): the real loop with a scripted model and world | Free; CI job "Scripted evals" on every PR |
 | Replay recordings | `evals/replay.py`, `evals/recordings/*.json`, `tests/evals/test_replay.py` | Free; thin-harness runs only; checks the action sequence |
 | Real Chromium | `tests/browser/test_real_browser*.py`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" on every PR |
 | Browser end to end | `tests/browser_e2e/`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" on every PR |
-| Run room tasks | `tests/browser_e2e/test_run_room_tasks.py`: nine tasks done in the Run room like a person, scripted model; report by `tests/run_room_report.py` (KAN-603) | Free; CI jobs "Run room tasks (Linux, Windows, Mac)" and "Run room tasks report" on every PR, not required yet |
+| Run room tasks | `tests/browser_e2e/test_run_room_tasks.py`: nine tasks done in the Run room like a person, scripted model; report by `tests/run_room_report.py` (KAN-603) | Free; CI jobs "Run room tasks (Linux, Windows)" and "Run room tasks report" on every PR, not required yet |
 | Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" on every PR |
 | Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" on every PR (KAN-285) |
 | Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it on every PR (KAN-286); deselected by `addopts` |
@@ -550,11 +550,12 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Paid benchmarks | `evals/osworld.py`, `osworld_full.py` (the full list, in parts, KAN-524), `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `webgames.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` (all four OSWorld-VM ones share `osworld-vm-start.yml` and `osworld-vm-stop.yml`, as the sanity test does), `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
-Windows and macOS repeat the runtime tests. They omit `tests/ci/` and `tests/evals/` on PRs, so
-tooling regressions specific to those systems may first surface on the next full run. Every other job except "Nightly report" runs
+Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so
+Windows-only tooling regressions may first surface on the next full run. CI runs nothing on macOS, so a
+Mac-only bug is not caught there. Every other job except "Nightly report" runs
 on PRs, browser and desktop end to end, live server tests and scripted evals included; Terraform may skip steps (below).
-All three jobs print the ten slowest pytest durations. Windows real input still runs separately.
-Pushes to main, nightly runs and manual dispatches also run the full Windows and macOS suites. The PR's own run is the
+Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
+Pushes to main, nightly runs and manual dispatches also run the full Windows suite. The PR's own run is the
 pre-merge E2E evidence, so there is no need to dispatch CI on a PR branch. The dashboard Node tests are part of
 Scripted evals.
 
@@ -562,13 +563,6 @@ Chromium and Linux desktop E2E each use two pytest workers on one runner. Each b
 owns its fixture server, and all five repetitions of a reliability scenario run together. Linux desktop
 workers each start a separate XFCE container from the same image and keep tests grouped by file.
 Windows desktop and live-server tests remain serial.
-
-GitHub sometimes drops a macOS job ("Test (macOS, Python 3.14)" or "Run room tasks (Mac)") because no Mac is free.
-`.github/workflows/mac-rerun.yml` (`scripts/mac_rerun.py`) re-runs one dropped job at a time (the other on a later look),
-up to 3 times per run, only in the newest run of its concurrency group and only
-while the run's commit is current. It runs when any CI run finishes, every 30 minutes and by hand, looks at runs of the
-last 24 hours, keeps looking while it waits for its re-runs, and starts the PR gate after a pull request's re-run. "Nightly report" does not call dropped Mac jobs, with nothing else wrong, a failure; after the fourth attempt it opens
-a "No Mac was available" issue.
 
 Terraform still reports a required check on every PR. It skips the expensive steps only when the
 merge tree matches the base for the infrastructure inputs; its workflow file (`ci.yml`) counts as an

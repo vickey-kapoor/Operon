@@ -215,13 +215,15 @@
 
   // ---- settings kept on this computer ----
   function loadSettings() {
-    var s = { mode: "", maxSteps: 25, model: "" };
+    var s = { mode: "", maxSteps: 25, model: "", tools: {} };
     try {
       var saved = JSON.parse(localStorage.getItem(SETTINGS_NAME) || "{}");
       if (typeof saved.mode === "string" && ["", "ask", "risky", "auto"].indexOf(saved.mode) >= 0) s.mode = saved.mode;
       var n = parseInt(saved.maxSteps, 10);
       if (n >= 1 && n <= 200) s.maxSteps = n;
       if (typeof saved.model === "string") s.model = saved.model;
+      var tools = saved.tools || {};
+      Object.keys(tools).forEach(function (id) { if (typeof tools[id] === "boolean") s.tools[id] = tools[id]; });
     } catch (e) { /* defaults */ }
     return s;
   }
@@ -608,10 +610,16 @@
 
   function whenText(value) { return String(value).replace("T", " "); }
 
+  // The same words for a saved task and for a task's own page (KAN-639).
+  function toolsWords(on, changed) {
+    return on + (on === 1 ? " tool on" : " tools on") + (changed ? ", " + changed + " changed" : "");
+  }
+
   function scheduleText(item) {
     var parts = [item.next_at ? "Next: " + whenText(item.next_at) : "Done"];
     if (item.repeat === "weekly") parts.push("every week");
     if (item.model) parts.push("Model: " + modelName(item.model));
+    if (item.tools_on !== undefined) parts.push(toolsWords(item.tools_on, item.tools_changed));
     if (item.last_status === "missed") parts.push("Missed " + whenText(item.last_at) + (item.last_error ? " (" + item.last_error + ")" : ""));
     if (item.last_status === "failed") parts.push("Failed: " + (item.last_error || "did not start"));
     return parts.join(" \u00b7 ");
@@ -693,28 +701,41 @@
     err.hidden = true;
     $("schedule-note").hidden = true;
     if (folderStillComing(err)) return;
-    if (!intent) problem = "Type a task first.";
-    else if (!$("schedule-at").value) problem = "Pick a date and time.";
-    else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Run it later.";
-    else if ($("review-plan").checked) problem = "A scheduled task cannot show its plan first. Untick one of the two.";
-    if (problem) {
+    function refuse(problem) {
       if (intent) setOptions(true); // what is wrong is put right in there
       err.textContent = problem;
       err.hidden = false;
-      return;
     }
-    var send = $("send");
-    send.disabled = true;
-    send.textContent = send.title = "Scheduling";
+    if (!intent) { refuse("Type a task first."); return; }
+    var env = document.querySelector('input[name="env"]:checked').value;
     var body = {
-      intent: intent, environment: document.querySelector('input[name="env"]:checked').value,
-      max_steps: settings.maxSteps, at: $("schedule-at").value,
+      intent: intent, environment: env, max_steps: settings.maxSteps, at: $("schedule-at").value,
       repeat: $("schedule-weekly").checked ? "weekly" : "once"
     };
     if (settings.mode) body.permission_mode = settings.mode;
-    var model = sentModel(body.environment, true);
+    var model = sentModel(env, true);
     if (model) body.model = model;
     var picked = pickedModel;
+    var choice = Object.assign({}, toolChoice());
+    var attached = given.files.length || given.folder;
+    var other = !body.at ? "Pick a date and time."
+      : attached ? "Files and folders cannot be scheduled. Remove them, or untick Run it later."
+      : $("review-plan").checked ? "A scheduled task cannot show its plan first. Untick one of the two."
+      : modelProblem(env);
+    withTools(body, choice, "Scheduling", "nothing was scheduled. Press Schedule again.", function (rows) {
+      var problem = toolsProblem(attached, rows, choice) || other;
+      if (problem) { refuse(problem); return; }
+      var picks = sentTools(rows, choice);
+      if (picks) body.abilities = picks;
+      postSchedule(body, intent, picked);
+    });
+  }
+
+  function postSchedule(body, intent, picked) {
+    var err = $("home-error");
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = send.title = "Scheduling";
     api("/app/api/schedules", { method: "POST", body: body }).then(function (item) {
       send.disabled = false;
       if (pickedModel === picked) pickedModel = "";
@@ -722,6 +743,7 @@
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
       renderOptions();
       clearAgain();
+      renderOptions(); // the list is the person's own again
       $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
       $("schedule-note").hidden = false;
       refreshSchedules();
@@ -745,7 +767,7 @@
     api("/app/api/task-files").then(function (body) {
       given.on = !!(body && body.on);
       if (body) { given.maxFiles = body.max_files; given.maxBytes = body.max_bytes; }
-      if (!given.on) { given.files = []; given.folder = null; }
+      if (!given.on && toolChoice().task_files !== true) { given.files = []; given.folder = null; }
       renderGiven();
       fillAgainFolder(true);
     }).catch(function () { fillAgainFolder(false); /* the next visit to the home page tries again */ });
@@ -765,8 +787,8 @@
   }
 
   function renderGiven() {
-    $("task-files").hidden = !given.on;
-    if (!given.on) setAddMenu(false);
+    $("task-files").hidden = !filesOn();
+    if (!filesOn()) setAddMenu(false);
     var list = $("file-chips");
     list.textContent = "";
     given.files.forEach(function (item) {
@@ -867,7 +889,10 @@
     var mark = markKeyboard();
     $("folder-use").disabled = true;
     $("folder-error").hidden = true;
-    api("/app/api/folders" + (path ? "?path=" + encodeURIComponent(path) : "")).then(function (listing) {
+    var query = path ? "?path=" + encodeURIComponent(path) : "";
+    // Where the server has files off, the person has switched them on for this task (KAN-639).
+    if (!given.on) query += (query ? "&" : "?") + "for_task=true";
+    api("/app/api/folders" + query).then(function (listing) {
       if (token !== picker.token) return;
       showListing(listing);
       lateFocus(mark, $("folder-path"));
@@ -959,6 +984,7 @@
 
   // Rebuilt only when what it names changes: a poll must not reset its scroll or be read out again.
   function renderRunFiles(run) {
+    renderRunTools(run); // with what else the task was given (KAN-639)
     var sig = JSON.stringify([run.files || [], run.work_folder || null]);
     if (sig === shownRunFiles) return;
     shownRunFiles = sig;
@@ -981,6 +1007,7 @@
       server.environment = (body && body.desktop) || null;
       server.models = (body && body.models) || null;
       server.modelChoice = (body && body.model_choice) || null;
+      learnTools((body && body.abilities) || null);
       renderMode();
     }
     api("/app/api/defaults").then(known).catch(function () { known(null); });
@@ -1024,9 +1051,15 @@
     return choice && choice.options && choice.options.length ? choice : null;
   }
 
-  function offers(choice, id) { return choice.options.some(function (o) { return o.id === id; }); }
+  function optionOf(choice, id) { return choice.options.filter(function (o) { return o.id === id; })[0]; }
 
-  // A saved model that is not offered there is left out, never sent.
+  // Offered and usable: a company with no key saved is listed, greyed out, and never picked for the person.
+  function offers(choice, id) {
+    var found = optionOf(choice, id);
+    return !!found && found.available !== false;
+  }
+
+  // A saved model that cannot be used there is left out, never sent.
   function usualModel(choice) {
     return settings.model && offers(choice, settings.model) ? settings.model : choice.default;
   }
@@ -1067,8 +1100,13 @@
 
   function modelText(o) {
     var known = typeof o.input_usd === "number" && typeof o.output_usd === "number";
-    return o.name + ", " + (known
+    var text = o.name + ", " + (known
       ? priceText(o.input_usd) + " in and " + priceText(o.output_usd) + " out per million tokens" : "price not known");
+    if (known && o.long) {
+      text += ", " + priceText(o.long.input_usd) + " and " + priceText(o.long.output_usd)
+        + " above " + o.long.above.toLocaleString("en-US") + " tokens";
+    }
+    return text;
   }
 
   // Rebuilt only when the choices change: a refresh must not close an open list or move the keyboard.
@@ -1077,10 +1115,21 @@
     if (select.itemsShown !== sig) {
       select.itemsShown = sig;
       select.textContent = "";
+      var groups = {};
       items.forEach(function (item) {
         var option = el("option", "", item.text);
         option.value = item.value;
-        select.appendChild(option);
+        option.disabled = !!item.disabled;
+        var parent = select;
+        if (item.group) {
+          parent = groups[item.group];
+          if (!parent) {
+            parent = groups[item.group] = el("optgroup");
+            parent.label = item.group;
+            select.appendChild(parent);
+          }
+        }
+        parent.appendChild(option);
       });
       select.value = value;
     } else if (select.value !== value) {
@@ -1088,11 +1137,66 @@
     }
   }
 
-  function modelItem(o) { return { value: o.id, text: modelText(o) }; }
+  // A company with no key says so in its group's name; how to add one is said under Settings.
+  function modelItem(o) {
+    var off = o.available === false;
+    return { value: o.id, text: modelText(o), group: o.company && o.company + (off ? " (no key saved, see Settings)" : ""),
+      disabled: off };
+  }
+
+  function screenOnlyWords(o) {
+    return o.name + " works from the screen only, so it cannot use attached files or a folder."
+      + " Remove them or pick a Gemini model.";
+  }
+
+  // Why a new task cannot start on the model shown, or "".
+  function modelProblem(env) {
+    var choice = choiceFor(env);
+    var picked = choice && optionOf(choice, taskModel(env));
+    if (!picked) return "";
+    if (picked.available === false) return picked.name + " has no key saved, so this task cannot start.";
+    return picked.screen_only && (given.files.length || given.folder) ? screenOnlyWords(picked) : "";
+  }
+
+  // Why the model saved in Settings is not used, or "". Said under Settings and at the task box's picker, for
+  // the ``choices`` shown there: a saved model that is itself a default has no default to be passed over for.
+  function savedGone(choices) {
+    if (!settings.model) return "";
+    var saved = allModels().filter(function (o) { return o.id === settings.model; })[0];
+    if (saved && saved.available !== false) return "";
+    var isDefault = choices.some(function (c) { return c && c.default === settings.model; });
+    return (saved ? saved.name + " has no key saved" : settings.model + " is no longer offered")
+      + (isDefault ? "." : ", so the default is used.");
+  }
+
+  // The line under the picker: why the saved model is not the one shown, then about the one shown.
+  function modelNote(env, choice, picked) {
+    var picks = pickedModel && offers(choice, pickedModel);
+    // "Run again" of a task on that same model says it in its own note.
+    var said = again && again.run.model && !again.run.model.offered && again.run.model.id === settings.model;
+    // It can also be usable for the other kind of task only: a model set as that one's default.
+    var passed = savedGone([choice]) || (settings.model && !optionOf(choice, settings.model)
+      ? modelName(settings.model) + " is not offered for " + env + " tasks, so the default is used." : "");
+    return [picks || said ? "" : passed, shownNote(picked)].filter(Boolean).join(" ");
+  }
+
+  // About the model shown: how to add its key when it cannot be used, else that it works from the screen only.
+  function shownNote(picked) {
+    if (!picked) return "";
+    if (picked.available === false) return picked.add_key || "";
+    if (!picked.screen_only) return "";
+    return given.files.length || given.folder ? screenOnlyWords(picked) : picked.name + " works from the screen only.";
+  }
+
+  function showNote(id, words) {
+    $(id).hidden = !words;
+    setText($(id), words);
+  }
 
   function renderModelOption(env) {
     var choice = choiceFor(env);
     $("model-opt").hidden = !choice;
+    showNote("model-note", choice ? modelNote(env, choice, optionOf(choice, taskModel(env))) : "");
     if (!choice) return;
     fillSelect($("model-select"), choice.options.map(function (o) {
       var item = modelItem(o);
@@ -1101,7 +1205,7 @@
     }), taskModel(env));
     // Closed, the control shows the name only; the price and "default" are in its list and its description,
     // without the name, which a screen reader has already read as the picked value.
-    var picked = choice.options.filter(function (o) { return o.id === taskModel(env); })[0];
+    var picked = optionOf(choice, taskModel(env));
     if (!picked) return;
     setText($("model-name"), String(picked.name));
     $("model-select").title = modelText(Object.assign({}, picked, { name: "" })).replace(/^, /, "")
@@ -1121,11 +1225,11 @@
       ? "Default (" + modelName(browser.default) + " in a browser, " + modelName(desktop.default) + " on a desktop)"
       : modelText(Object.assign({}, models.filter(function (o) { return o.id === one; })[0],
         { name: "Default (" + modelName(one) + ")" }));
-    var gone = !!settings.model && !models.some(function (o) { return o.id === settings.model; });
+    var gone = savedGone([browser, desktop]);
     fillSelect($("set-model"), [{ value: "", text: usual }].concat(models.map(modelItem)),
       gone ? "" : settings.model);
-    $("set-model-gone").hidden = !gone;
-    setText($("set-model-gone"), gone ? settings.model + " is no longer offered, so the default is used." : "");
+    showNote("set-model-gone", gone);
+    showNote("set-model-add", (browser || desktop).add_key || "");
   }
 
   // Only for an ended task whose own model can no longer be used: else a follow-up keeps that model.
@@ -1142,8 +1246,132 @@
     var choice = shown ? followChoice() : null;
     $("follow-model-row").hidden = !choice;
     if (!choice) return;
-    setText($("follow-model-note"), lastRun.model.name + " is no longer offered. Pick a model for this follow-up.");
+    var picked = optionOf(choice, followModelId(choice));
+    var add = picked && picked.available === false ? " " + picked.add_key : "";
+    setText($("follow-model-note"), lastRun.model.name
+      + (lastRun.model.add_key ? " has no key saved." : " is no longer offered.")
+      + " Pick a model for this follow-up." + add);
     fillSelect($("follow-model"), choice.options.map(modelItem), followModelId(choice));
+  }
+
+  // ---- what a task sends of the tools list (KAN-639) ----
+  // ``base`` is the server's list per environment for its own model and "Ask me", ``asked`` the lists judged for
+  // another one. ``again`` is what "Run again" filled in, until the person changes the list.
+  var tools = { base: null, sig: "", asked: {}, again: null, note: "" };
+  function envPicked() {
+    var radio = document.querySelector('input[name="env"]:checked');
+    return radio ? radio.value : "browser";
+  }
+
+  // What a list must be judged for: "" for the server's own list, else the query that asks for another.
+  function queryFor(env, model, mode) {
+    var parts = [];
+    var choice = choiceFor(env);
+    if (model && !(choice && model === choice.default)) parts.push("model=" + encodeURIComponent(model));
+    if (mode && mode !== server.mode) parts.push("permission_mode=" + encodeURIComponent(mode));
+    return parts.join("&");
+  }
+
+  function toolsQuery(env) { return queryFor(env, choiceFor(env) ? taskModel(env) : "", settings.mode); }
+
+  // One request for each environment and query; one that fails is forgotten, so it is asked again.
+  function askTools(env, query) {
+    var key = env + "&" + query;
+    if (tools.asked[key]) return tools.asked[key];
+    var asked = tools.asked[key] = { rows: null };
+    asked.load = api("/app/api/defaults" + (query ? "?" + query : "")).then(function (body) {
+      var rows = body && body.abilities && body.abilities[env];
+      if (!rows) throw new Error("no tools list");
+      asked.rows = rows;
+      if (tools.asked[key] === asked) { renderOptions(); renderGiven(); }
+      return rows;
+    });
+    asked.load.catch(function () { if (tools.asked[key] === asked) delete tools.asked[key]; });
+    return asked;
+  }
+
+  function learnTools(base) {
+    var sig = JSON.stringify(base);
+    if (sig === tools.sig) return;
+    tools.sig = sig;
+    tools.base = base;
+    tools.asked = {};
+  }
+
+  // The rows for the environment, model and "Ask me" shown; the last ones read while another list is on its way.
+  function toolRows() {
+    if (!tools.base) return null;
+    var env = envPicked();
+    var base = tools.base[env];
+    if (!base) return null;
+    var query = toolsQuery(env);
+    if (!query) return base;
+    return askTools(env, query).rows || tools.shown || base;
+  }
+
+  // ``go`` with the list judged for what ``body`` sends, never another model's (``toolRows`` shows the last one
+  // read while the next is on its way). Where the person changed a switch and that list is not in hand, the button
+  // waits for it; if it cannot be read, nothing is sent.
+  function withTools(body, choice, waiting, nothing, go) {
+    var env = body.environment, query = queryFor(env, body.model, body.permission_mode);
+    var rows = query ? (tools.asked[env + "&" + query] || {}).rows : tools.base && tools.base[env];
+    if (rows || !Object.keys(choice).length) { go(rows); return; }
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = send.title = waiting;
+    function done() {
+      send.disabled = false;
+      renderOptions();
+    }
+    askTools(env, query).load.then(function (read) {
+      done();
+      go(read);
+    }, function (e) {
+      done();
+      if (e && e.status === 401) return;
+      $("home-error").textContent = "Operon couldn't read the tools for this task, so " + nothing;
+      $("home-error").hidden = false;
+    });
+  }
+
+  function toolChoice() { return tools.again || settings.tools || {}; }
+
+  function toolRow(rows, id) { return (rows || []).filter(function (row) { return row.id === id; })[0]; }
+
+  function toolOn(row, choice) {
+    if (row.locked) return row.on;
+    if (!row.available) return false;
+    return choice[row.id] === undefined ? row.on : choice[row.id];
+  }
+
+  // Only what the person changed and the server will take; null sends nothing.
+  function sentTools(rows, choice) {
+    rows = rows || toolRows();
+    choice = choice || toolChoice();
+    var sent = {}, any = false;
+    Object.keys(choice).forEach(function (id) {
+      var row = toolRow(rows, id);
+      if (rows && !(row && row.available && !row.locked && choice[id] !== row.on)) return;
+      sent[id] = choice[id];
+      any = true;
+    });
+    return any ? sent : null;
+  }
+
+  // Whether this task may be given files or a folder: the server's setting, unless the person changed the row.
+  // What the task asks for, before a list says whether its model can have it.
+  function filesWanted(choice) { return choice.task_files === undefined ? given.on : choice.task_files; }
+
+  function filesOn(rows, choice) {
+    choice = choice || toolChoice();
+    var row = toolRow(rows || toolRows(), "task_files");
+    return row && !row.available ? given.on : filesWanted(choice);
+  }
+
+  function toolsProblem(attached, rows, choice) {
+    if (attached === undefined) attached = given.files.length || given.folder;
+    return attached && !filesOn(rows, choice)
+      ? "\u201cUse my files or a folder\u201d is off in Tools. Turn it on, or remove what is attached." : "";
   }
 
   // ---- options of a new task ----
@@ -1200,6 +1428,7 @@
         + ". Operon must be running then.");
     $("desktop-label").textContent = desktopLabel();
     renderModelOption(document.querySelector('input[name="env"]:checked').value);
+    renderTools();
     // Rebuilt only when the words change: this runs with every refresh, and a press in progress must not be lost.
     var parts = $("options").hidden ? changedOptions() : null;
     var sig = JSON.stringify(parts);
@@ -1219,6 +1448,214 @@
     $("options").hidden = !open;
     $("options-btn").setAttribute("aria-expanded", open ? "true" : "false");
     renderOptions();
+  }
+
+  // ---- the tools list (KAN-639) ----
+  var TOOLS_FOOT = "For your next task. Safety checks and spending limits always stay on.";
+  var TOOL_WARNINGS = { run_shell: "Can change or delete things on this computer.",
+    secrets: "It still asks on sites you have not allowed." };
+  var TOOL_ICONS = {
+    structure_read: "M4 6h10M4 12h10M4 18h10M18 6h2M18 12h2M18 18h2", zoom: "M11 4a7 7 0 100 14 7 7 0 000-14M16 16l5 5M11 8v6M8 11h6",
+    settle_detect: "M12 3a9 9 0 100 18 9 9 0 000-18M12 7v5l3 2", change_note: "M13 3L5 13h6l-1 8 8-11h-6z",
+    smart_capture: "M4 5h16v14H4zM10 9l5 3-5 3z", structure: "M5 4l13 6-6 2-2 6z",
+    fresh_look: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 9a3 3 0 100 6 3 3 0 000-6",
+    focus_guard: "M4 5h16v14H4zM4 9h16M8 14l2 2 4-4", batch_hint: "M5 5l6 7-6 7M13 5l6 7-6 7",
+    ask_user: "M4 5h16v11H9l-5 4zM10 9a2 2 0 113 2c-1 .5-1 1-1 1", running_plan: "M5 6l1 1 2-2M5 12l1 1 2-2M5 18l1 1 2-2M12 6h7M12 12h7M12 18h7",
+    subtask_planner: "M12 4a3 3 0 100 6 3 3 0 000-6M6 15a3 3 0 100 6 3 3 0 000-6M18 15a3 3 0 100 6 3 3 0 000-6M10.500 9.500L7.500 15M13.500 9.500l3 5.500",
+    stuck_model: "M12 3a9 9 0 100 18 9 9 0 000-18M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1-1.500 2M12 17v.01",
+    loop_flag: "M4 12a8 8 0 0114-5l2 2M20 4v5h-5M20 12a8 8 0 01-14 5l-2-2M4 20v-5h5",
+    lessons: "M9 18h6M10 21h4M12 3a6 6 0 00-4 10c1 1 1 2 1 2h6s0-1 1-2a6 6 0 00-4-10",
+    done_check: "M12 3a9 9 0 100 18 9 9 0 000-18M8 12l3 3 5-6", done_proof: "M9 3h6v3H9zM15 5h4v16H5V5h4M9 14l2 2 4-4",
+    intent_check: "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z", read_file: "M14 3H6v18h12V7zM14 3v4h4M9 12h6M9 16h6",
+    list_dir: "M3 6h6l2 2h10v11H3z", write_file: "M4 20l1-4L16 5l3 3L8 19zM13 8l3 3",
+    http_get: "M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18", run_shell: "M4 5h16v14H4zM8 10l2 2-2 2M13 14h3",
+    task_files: "M20 11l-8 8a5 5 0 01-7-7l8-8a3 3 0 015 5l-8 8a1 1 0 01-2-2l7-7", browser_profile: "M12 4a4 4 0 100 8 4 4 0 000-8M4 21c0-4 4-6 8-6s8 2 8 6",
+    secrets: "M8 10a5 5 0 100 10 5 5 0 000-10M12 11l8-8M17 6l3 3"
+  };
+
+  // One change, by the person: it becomes their kept choice. A change back to the server's setting is forgotten.
+  function setTools(wanted) {
+    var rows = toolRows();
+    var next = Object.assign({}, toolChoice());
+    wanted.forEach(function (pair) {
+      var id = pair[0], on = pair[1], row = toolRow(rows, id);
+      if (row && row.on === on) delete next[id]; else next[id] = on;
+    });
+    keepTools(next);
+  }
+
+  function keepTools(choice) {
+    tools.again = null;
+    settings.tools = choice;
+    saveSettings(settings);
+    renderOptions();
+    renderGiven();
+  }
+
+  function setTool(id, on) {
+    var wanted = [[id, on]];
+    if (id === "structure" && on) wanted.push(["structure_read", true]); // clicking by name reads the names too
+    if (id === "structure_read" && !on) wanted.push(["structure", false]);
+    tools.note = "";
+    setTools(wanted);
+  }
+
+  function toolIcon(id) {
+    var svg = $("tools-btn").querySelector("svg").cloneNode(true); // the same size and line as the button's
+    svg.firstElementChild.setAttribute("d", TOOL_ICONS[id] || "M12 5v14M5 12h14");
+    return svg;
+  }
+
+  // Built once: a refresh only moves the switches, so the keyboard and the scroll stay where they are.
+  function buildTools(rows) {
+    var box = $("tools-rows");
+    var sig = rows.map(function (row) { return row.id; }).join(",");
+    if (box.built === sig) return;
+    box.built = sig;
+    box.textContent = "";
+    var group = "";
+    rows.forEach(function (row) {
+      if (row.group !== group) { group = row.group; box.appendChild(el("h3", "", group)); }
+      var label = el("label", "tool-row");
+      label.setAttribute("data-id", row.id);
+      label.appendChild(toolIcon(row.id));
+      var name = el("span", "tool-name", row.name);
+      if (row.costs_extra) name.appendChild(el("span", "tool-tag", "costs extra"));
+      label.appendChild(name);
+      var input = el("input");
+      input.type = "checkbox";
+      input.id = "tool-" + row.id;
+      input.setAttribute("role", "switch");
+      input.setAttribute("aria-label", row.name);
+      input.setAttribute("aria-describedby", "tool-about-" + row.id);
+      input.addEventListener("change", function () { setTool(row.id, input.checked); });
+      label.appendChild(input);
+      var about = el("small");
+      about.id = "tool-about-" + row.id;
+      label.appendChild(about);
+      box.appendChild(label);
+    });
+  }
+
+  // The warning, or what else it needs, under a row that is on.
+  function toolExtra(row, rows, choice) {
+    function off(id) { var other = toolRow(rows, id); return !other || !toolOn(other, choice); }
+    var words = TOOL_WARNINGS[row.id] || "";
+    var needs = row.id === "run_shell" ? off("intent_check") : row.id === "task_files"
+      ? off("read_file") || off("list_dir") : row.id === "zoom";
+    if (row.note && needs) words = words ? words + " " + row.note : row.note;
+    return words;
+  }
+
+  function renderTools() {
+    var rows = toolRows();
+    $("tools-wrap").hidden = !rows;
+    if (!rows) return;
+    tools.shown = rows;
+    buildTools(rows);
+    var choice = toolChoice(), count = 0;
+    rows.forEach(function (row) {
+      var input = $("tool-" + row.id), about = $("tool-about-" + row.id), on = toolOn(row, choice);
+      if (on) count += 1;
+      input.checked = on;
+      input.disabled = row.locked || !row.available;
+      input.parentNode.className = "tool-row" + (input.disabled ? " no" : "");
+      var words = input.disabled ? row.why_not || "" : row.says;
+      var extra = !input.disabled && on ? toolExtra(row, rows, choice) : "";
+      if (about.shown === words + "|" + extra) return;
+      about.shown = words + "|" + extra;
+      about.textContent = words;
+      if (extra) { about.appendChild(el("span", "", " ")); about.appendChild(el("em", "", extra)); }
+    });
+    setText($("tools-count"), String(count));
+    $("tools-btn").setAttribute("aria-label", "Tools, " + count + " on");
+    $("tools-normal").disabled = !Object.keys(choice).length;
+    setText($("tools-foot"), tools.note || TOOLS_FOOT);
+  }
+
+  // Below the button, or beside it where there is no room below.
+  function placeTools() {
+    var list = $("tools-list");
+    if (list.hidden) return;
+    var at = $("tools-btn").getBoundingClientRect();
+    var height = Math.min(640, window.innerHeight - 32);
+    var top = at.bottom + 8, left = at.left;
+    if (top + height > window.innerHeight - 16) { top = window.innerHeight - 16 - height; left = at.right + 8; }
+    list.style.height = height + "px";
+    list.style.top = top + "px";
+    list.style.left = Math.max(16, Math.min(left, window.innerWidth - list.offsetWidth - 16)) + "px";
+  }
+
+  function showTools(open) {
+    $("tools-list").hidden = !open;
+    $("tools-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) tools.note = "";
+    renderTools();
+    placeTools();
+  }
+
+  function initTools() {
+    $("tools-btn").addEventListener("click", function () { showTools($("tools-list").hidden); });
+    $("tools-all-on").addEventListener("click", function () {
+      tools.note = "Run commands and Use saved passwords stay as they were. Turn those on yourself.";
+      setTools((toolRows() || []).filter(function (row) { return !TOOL_WARNINGS[row.id]; })
+        .map(function (row) { return [row.id, true]; }));
+    });
+    $("tools-all-off").addEventListener("click", function () {
+      tools.note = "";
+      setTools((toolRows() || []).map(function (row) { return [row.id, false]; }));
+    });
+    $("tools-normal").addEventListener("click", function () {
+      tools.note = "";
+      keepTools({});
+      $("tools-all-on").focus(); // the pressed button is now off
+    });
+    // Tabbing out closes it, and so does a press elsewhere.
+    $("tools-wrap").addEventListener("focusout", function (ev) {
+      if (ev.relatedTarget && !$("tools-wrap").contains(ev.relatedTarget)) showTools(false);
+    });
+    document.addEventListener("pointerdown", function (ev) {
+      if (!$("tools-list").hidden && !$("tools-wrap").contains(ev.target)) showTools(false);
+    });
+    window.addEventListener("resize", placeTools);
+    $("main").addEventListener("scroll", placeTools);
+    $("run-tools").addEventListener("click", function () {
+      var open = $("run-tools-used").hidden;
+      $("run-tools-used").hidden = !open;
+      $("run-tools").setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+
+  // The task page's one line, only for a task whose abilities were chosen.
+  function renderRunTools(run) {
+    var button = $("run-tools"), box = $("run-tools-used");
+    var on = run && run.abilities;
+    if (!on && !button.shown) return; // no task so far had a line
+    var sig = JSON.stringify(on ? [run.run_id, on, run.abilities_changed, run.model && run.model.name] : null);
+    if (button.shown === sig) return;
+    button.shown = sig;
+    button.hidden = !on;
+    box.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    box.textContent = "";
+    if (!on) return;
+    var changed = run.abilities_changed || [];
+    var words = toolsWords(on.length, changed.length);
+    setText(button, (run.model && run.model.name ? run.model.name + " \u00b7 " : "") + words);
+    function part(title, names) {
+      if (!names.length) return;
+      var p = box.appendChild(el("p"));
+      p.appendChild(el("strong", "", title));
+      p.appendChild(el("span", "", names.join(", ")));
+    }
+    function names(want) {
+      return changed.filter(function (c) { return c.on === want; }).map(function (c) { return c.name; });
+    }
+    var turnedOn = names(true);
+    part("You turned on", turnedOn);
+    part("You turned off", names(false));
+    var rest = on.filter(function (name) { return turnedOn.indexOf(name) < 0; });
+    part(changed.length ? "Also on" : "On", rest.length || box.firstChild ? rest : ["Nothing"]);
   }
 
   // ---- home ----
@@ -1241,6 +1678,7 @@
     $("run").hidden = true;
     $("add-menu").hidden = true;
     $("add-btn").setAttribute("aria-expanded", "false");
+    showTools(false);
     pickedModel = "";
     renderOptions();
     $("task-input").focus();
@@ -1267,9 +1705,6 @@
       err.hidden = false;
       return;
     }
-    var send = $("send");
-    send.disabled = true;
-    send.textContent = send.title = "Starting";
     var env = document.querySelector('input[name="env"]:checked').value;
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     if (settings.mode) body.permission_mode = settings.mode;
@@ -1279,6 +1714,26 @@
     var picked = pickedModel;
     var sent = given.files.slice();
     var folder = given.folder;
+    var choice = Object.assign({}, toolChoice());
+    var other = modelProblem(env);
+    withTools(body, choice, "Starting", "nothing started. Press Start again.", function (rows) {
+      var problem = other || toolsProblem(sent.length || folder, rows, choice);
+      if (problem) {
+        err.textContent = problem;
+        err.hidden = false;
+        return;
+      }
+      var picks = sentTools(rows, choice);
+      if (picks) body.abilities = picks;
+      postTask(body, intent, picked, sent, folder);
+    });
+  }
+
+  function postTask(body, intent, picked, sent, folder) {
+    var err = $("home-error");
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = send.title = "Starting";
     function done() {
       send.disabled = false;
       renderOptions(); // the button's words, and what the closed Options button says
@@ -1502,7 +1957,7 @@
     var p = pillFor(run);
     setPill(p.text, p.kind);
     var name = (!ended && run.model && run.model.name) || "";
-    $("run-model").hidden = !name;
+    $("run-model").hidden = !name || !!run.abilities; // the tools line names the model
     setText($("run-model"), name);
     $("frame").classList.toggle("needs-you", !ended && !run.in_takeover && run.state === "needs_you");
     setText($("run-live"), !ended && !run.in_takeover && run.state === "working"
@@ -3342,6 +3797,7 @@
       if (words.firstChild) box.appendChild(words);
     }
     if (report.model) listCard(box, "Model", [report.model.name], "");
+    if (report.abilities) listCard(box, "Tools", report.abilities.length ? [report.abilities.join(", ")] : [], "None.");
     var count = lastRun && lastRun.run_id === report.run_id ? [stepsText(lastRun.step_count)] : [];
     listCard(box, "Steps and cost", count.concat([costText(report.cost_usd)]), "");
     if (report.step_table) box.appendChild(stepTimes(report.step_table));
@@ -3388,10 +3844,14 @@
     $("task-input").value = text;
     envRadio(env).checked = true;
     pickedModel = model; // after navigate: opening Home drops the pick
+    tools.again = {};
+    // By id: the list of this task's model may not be read yet, or not at all.
+    (run.abilities_changed || []).forEach(function (change) { tools.again[change.id] = change.on; });
+    renderOptions();
     $("review-plan").checked = !!run.review_plan;
     $("schedule-on").checked = false;
     $("home-error").hidden = true;
-    if (given.on) fillAgainFolder(true); // known already: Start cannot get ahead of the folder
+    if (filesWanted(toolChoice())) fillAgainFolder(true); // known already: Start cannot get ahead of the folder
     renderGiven();
     renderAgain();
   }
@@ -3404,16 +3864,19 @@
     if (again.model && pickedModel === again.model) pickedModel = "";
     if (again.given && given.folder === again.given) given.folder = null;
     clearAgain();
+    renderOptions(); // the tools list is the person's own again
     renderGiven();
   }
 
-  // The folder waits for the server to say it takes folders, and goes if it says it no longer does.
+  // The folder waits until the task takes folders (the server's setting, or its own switch), and goes if it no
+  // longer does.
   function fillAgainFolder(answered) {
     if (!again) return;
-    if (again.given && answered && !given.on) again.folder = "missed";
+    var on = filesWanted(toolChoice());
+    if (again.given && answered && !on) again.folder = "missed";
     else if (again.folder !== "waiting") return;
     var path = String(again.run.work_folder);
-    if (again.folder === "waiting" && answered && given.on && !given.files.length && path.indexOf("[secret]") < 0) {
+    if (again.folder === "waiting" && answered && on && !given.files.length && path.indexOf("[secret]") < 0) {
       given.folder = again.given = { path: path };
       again.folder = "";
       renderGiven();
@@ -3435,7 +3898,9 @@
     if (run.model) {
       var env = document.querySelector('input[name="env"]:checked').value;
       var model = taskModel(env);
-      if (!run.model.offered) {
+      if (run.model.add_key) {
+        lines.push("This task used " + run.model.name + ", which has no key saved.");
+      } else if (!run.model.offered) {
         // Where the model is set at install, Options has nothing to pick.
         lines.push("This task used " + run.model.name + ", which is no longer offered."
           + (server.modelChoice && !server.modelChoice[env] ? "" : " Pick a model in Options."));
@@ -3465,6 +3930,7 @@
 
   function clearAgain() {
     again = null;
+    tools.again = null;
     $("again-note").hidden = true;
     setText($("again-note"), "");
   }
@@ -4078,6 +4544,7 @@
       new window.ResizeObserver(function () { window.requestAnimationFrame(growTask); }).observe($("task-input"));
     }
     initTaskFiles();
+    initTools();
     initSchedule();
     initReplay();
     initLarge();
@@ -4198,6 +4665,7 @@
       if (ev.defaultPrevented || $("large").open) return;
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key !== "Escape" || !$("connect").hidden) return;
+      if (!$("tools-list").hidden) { showTools(false); $("tools-btn").focus(); return; }
       if (!$("home").hidden && !$("add-menu").hidden) { closeAddMenu(); return; }
       // The topmost thing goes first: the list over the page, Settings, and only then what is on the task.
       if ($("app").classList.contains("history")) { closeHistory(); return; }

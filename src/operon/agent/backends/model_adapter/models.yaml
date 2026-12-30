@@ -24,7 +24,9 @@
 #   label           the name an OSWorld run of this profile carries in chat and reports
 #   dashboard_label the eval dashboard's shorter name, only where it differs from label
 #   osworld         true: an OSWorld run may use this profile (needs a label)
-#   run_room        catalog entries only (gemini, with a label): a person may pick this model for a task (KAN-625)
+#   run_room        true: a person may pick this model for a task (KAN-625, KAN-626): a gemini catalog entry, or a
+#                   claude_native or openai_native profile with token prices; each needs a label
+#   run_room_label  profiles only: the name in the picker, where it differs from label
 #   environments    [browser, desktop] by default
 #
 # This file is the one catalog of model ids, prices and labels (KAN-377). The cost cap (operon.models.usage),
@@ -47,6 +49,7 @@ claude-sonnet-5-5:
   effort: low
   label: Claude Sonnet 5.5
   osworld: true
+  run_room: true
   pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.20, output_per_mtok: 10.0}
   permitted_fallbacks: [claude-sonnet-5]
 
@@ -56,6 +59,7 @@ claude-opus-5-5:
   effort: low
   label: Claude Opus 5.5
   osworld: true
+  run_room: true
   pricing: {input_per_mtok: 4.0, cached_input_per_mtok: 0.20, output_per_mtok: 20.0}
   permitted_fallbacks: [claude-opus-5, claude-opus-4-8]
 
@@ -67,6 +71,7 @@ claude-fable-5-2:
   effort: low
   label: Claude Fable 5.2
   osworld: true
+  run_room: true
   pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.20, output_per_mtok: 40.0}
   permitted_fallbacks: [claude-fable-5-1, claude-opus-5, claude-opus-4-8]
 
@@ -78,6 +83,7 @@ claude-haiku-5-5:
   effort: low
   label: Claude Haiku 5.5
   osworld: true
+  run_room: true
   permitted_fallbacks: []
   pricing:
     input_per_mtok: 0.10
@@ -133,6 +139,8 @@ openai-computer-use:
   label: GPT computer use  # gpt-6.1-sol, kept so old cells keep their meaning
   dashboard_label: GPT
   osworld: true
+  run_room: true
+  run_room_label: GPT-6.1 Sol
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing:
     input_per_mtok: 2.0
@@ -150,6 +158,7 @@ gpt-6.2-sol:
   model: gpt-6.2-sol
   label: GPT-6.2 Sol
   osworld: true
+  run_room: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing:
     input_per_mtok: 2.0
@@ -166,6 +175,7 @@ gpt-6.3-astra:
   model: gpt-6.3-astra
   label: GPT-6.3 Astra
   osworld: true
+  run_room: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing:
     input_per_mtok: 8.0
@@ -182,6 +192,7 @@ gpt-6-luna:
   model: gpt-6-luna
   label: GPT-6 Luna
   osworld: true
+  run_room: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing:
     input_per_mtok: 0.10
@@ -200,7 +211,7 @@ gpt-6-luna:
 # as output.
 # `permitted_fallbacks` is Anthropic's table of permitted fallback models (platform.claude.com, build-with-claude/
 # refusals-and-fallback/reference/fallback-models, read 2026-12-30); a lost call reserves a try on the dearest of them.
-# `run_room: true` offers the Gemini model in the choice for a task (Run room, API, schedules), KAN-625.
+# `run_room: true` offers a model in the choice for a task (Run room, API, schedules), KAN-625 and KAN-626.
 # `price_change: {from: <date>, pricing: {...}}` is a price that starts on that day (UTC); a price with an end date is
 # saved with its date. `alias_of: <id>` is an id the provider now serves as that other model: it takes that entry's
 # price on every date and has no pricing, label or osworld flags of its own (KAN-510).

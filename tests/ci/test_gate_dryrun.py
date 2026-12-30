@@ -206,12 +206,13 @@ def test_osworld_dry_run_signs_in_and_reads_but_never_starts_the_vm() -> None:
         assert jobs[job]["with"]["dry_run"] == "${{ inputs.dry_run }}"
     steps = _wf("osworld-vm-start.yml")["jobs"]["start-vm"]["steps"]
     assert steps[0]["name"] == "Check the keys (and the runner token outside a dry run)" and "if" not in steps[0]  # runs in a dry run too
-    assert steps[-1]["if"] == "inputs.dry_run == 'true'"
+    summary = next(s for s in steps if s.get("name") == "Dry run: keys and sign-in checked, nothing started")
+    assert summary["if"] == "inputs.dry_run == 'true'"
     # Whatever starts or stops the VM, changes its metadata or mints a runner is guarded, in both shared files.
     stop_steps = _wf("osworld-vm-stop.yml")["jobs"]["stop-vm"]["steps"]
     changing = [s for s in [*steps, *stop_steps] if any(
         word in s.get("run", "") for word in ("instances start", "instances stop", "remove-metadata", "jit-runner.sh"))]
-    assert len(changing) == 6
+    assert len(changing) == 7  # with the stop of a start that did not finish (KAN-471)
     for step in changing:
         assert "inputs.dry_run != 'true'" in step["if"], step["name"]
     assert "inputs.dry_run != 'true'" in jobs["bench"]["if"]
@@ -236,7 +237,9 @@ def test_sanity_dry_run_is_the_shared_starts_and_stops() -> None:
         assert jobs[job]["uses"] == f"./.github/workflows/{file}"
         assert jobs[job]["with"]["dry_run"] == "${{ inputs.dry_run }}"
     assert "inputs.dry_run != 'true'" in jobs["run"]["if"]
-    assert [j for j, spec in jobs.items() if "uses" not in spec] == ["check-inputs", "run"]  # no other job costs a click
+    assert [j for j, spec in jobs.items() if "uses" not in spec] == ["check-inputs", "run", "cancel-if-start-failed"]
+    assert [j for j, spec in jobs.items() if "environment" in spec] == ["run"]  # no other job costs a click
+    assert "inputs.dry_run != 'true'" in jobs["cancel-if-start-failed"]["if"]
 
 
 # ---- the report script itself, run against a fake `gh` ----

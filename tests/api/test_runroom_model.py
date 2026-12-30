@@ -251,6 +251,87 @@ const later = () => sent(() => { $("schedule-at").value = "2999-01-04T08:00"; ct
   vm.runInContext("planned.list = items", ctx);
   ctx.renderSchedules();
   out.schedules = $("scheduled-list").children.map((li) => li.children[1].textContent);
+  // KAN-626: companies, a company with no key, and a model that works from the screen only.
+  const by = (o, company, extra) => Object.assign({}, o, { company, available: true, screen_only: false }, extra);
+  const addGpt = "To use GPT, add its key, then restart Operon.";
+  const sonnet = by(opt("sonnet", "Sonnet", 2, 10), "Anthropic", { screen_only: true });
+  const haiku = by(Object.assign(opt("haiku", "Haiku", 0.1, 0.5), { long: { above: 100000, input_usd: 0.5,
+    output_usd: 2.5 } }), "Anthropic", { screen_only: true });
+  const luna = by(opt("luna", "Luna", 0.1, 0.5), "OpenAI", { available: false, screen_only: true, add_key: addGpt });
+  const g = by(lite, "Google"), add = "To use GPT, add its key, then restart Operon.";
+  const many = () => ({ default: "lite", add_key: add,
+    options: choice("lite", [g, sonnet, haiku, luna]).options });
+  const groups = (id) => $(id).children.map((n) => n.tag !== "optgroup" ? n.value
+    : [n.label, n.children.map((o) => [o.value, o.disabled])]);
+  const line = () => [$("model-note").hidden, $("model-note").textContent];
+  ctx.settings.model = "";
+  ctx.showHome();
+  await load({ browser: many(), desktop: null });
+  out.grouped = [groups("model-select"), line(), groups("set-model")];
+  out.long_price = $("model-select").children[1].children[1].textContent;
+  out.settings_add = [$("set-model-add").hidden, $("set-model-add").textContent];
+  fire("model-select", "sonnet");
+  out.screen_only = line();
+  ctx.given.files = [{ file: { name: "a.txt" } }];
+  ctx.renderOptions();
+  const refused = async (how) => [await how(), $("home-error").hidden, $("home-error").textContent];
+  out.with_files = [line(), await refused(start)];
+  ctx.given.files = [];
+  ctx.given.folder = { path: "/x" };
+  out.with_folder = await refused(start);
+  ctx.given.folder = null;
+  fire("model-select", "luna"); // greyed out: a person cannot pick it, and it is never sent
+  out.no_key_pick = [await start(), $("home-error").hidden];
+  ctx.settings.model = "luna";
+  ctx.showHome();
+  await tick(); await tick();
+  await load({ browser: many(), desktop: null });
+  out.saved_without_key = [$("model-select").value, $("set-model").value, $("set-model-gone").textContent, await start()];
+  ctx.settings.model = "";
+  // The default's own company has no key: nothing starts and nothing is scheduled.
+  const none = () => ({ default: "lite", add_key: add,
+    options: [Object.assign({}, g, { available: false, default: true, add_key: "To use Gemini, add its key." }), sonnet] });
+  await load({ browser: none(), desktop: null });
+  out.default_without_key = [await refused(start), await refused(later)];
+  out.default_note = line();
+  // The follow-up picker: a how-to only for the model shown there.
+  const followNote = () => $("follow-model-note").textContent;
+  await load({ browser: many(), desktop: null });
+  open({ id: "luna", name: "Luna", offered: false, add_key: addGpt });
+  const usable = followNote();
+  await load({ browser: none(), desktop: null });
+  open({ id: "luna", name: "Luna", offered: false, add_key: addGpt });
+  out.follow_no_key = [usable, followNote()];
+  // A saved model that cannot be used is explained at the task box, in the words Settings uses.
+  ctx.clearAgain();
+  const shown = async (model) => { ctx.settings.model = model; ctx.showHome(); await tick(); await tick();
+    await load({ browser: many(), desktop: null }); return [$("model-select").value, line()]; };
+  out.home_no_key = [await shown("luna"), $("set-model-gone").textContent];
+  fire("model-select", "sonnet");
+  out.home_picked_another = line();
+  out.home_removed = await shown("old-one");
+  out.home_usable = await shown("sonnet");
+  await shown("luna");
+  ctx.lastRun = ended({ id: "luna", name: "Luna", offered: false, add_key: addGpt });
+  $("task-input").value = "";
+  ctx.runAgain();
+  await tick(); await tick();
+  ctx.renderOptions();
+  out.again_same_model = [line(), $("again-note").textContent];
+  // The saved model is the default itself and has no key: nothing else is used instead, so nothing says so.
+  ctx.clearAgain();
+  ctx.settings.model = "luna";
+  ctx.showHome();
+  await load({ browser: { default: "luna", add_key: add, options: choice("luna", [g, luna]).options }, desktop: null });
+  out.saved_default_no_key = [$("model-select").value, line(), $("set-model-gone").textContent];
+  // The saved model is the desktop's own default, offered nowhere else: a browser task says it is passed over.
+  ctx.settings.model = "big";
+  ctx.showHome();
+  await load(BOTH);
+  const inBrowser = [$("model-select").value, line()];
+  env("desktop");
+  out.saved_for_desktop_only = [inBrowser, [$("model-select").value, line()]];
+  env("browser");
   console.log(JSON.stringify(out));
 })();
 """
@@ -367,3 +448,57 @@ def test_every_model_box_has_a_label_and_the_task_page_line_is_not_announced() -
         assert f'<label for="{box}"' in html and f'<select id="{box}"' in html
     line = re.search(r'<p id="run-model".*</p>', html).group(0)
     assert "aria-live" not in line
+
+
+def test_the_picker_groups_by_company_and_greys_out_one_without_a_key(out: dict) -> None:
+    box, line, settings = out["grouped"]
+    groups = [["Google", [["lite", False]]], ["Anthropic", [["sonnet", False], ["haiku", False]]],
+              ["OpenAI (no key saved, see Settings)", [["luna", True]]]]
+    assert box == groups and settings == ["", *groups]
+    assert line == [True, ""]  # nothing on the home page about a company the shown model is not from
+    assert out["settings_add"] == [False, "To use GPT, add its key, then restart Operon."]
+    assert out["long_price"] == ("Haiku, $0.10 in and $0.50 out per million tokens, "
+                                 "$0.50 and $2.50 above 100,000 tokens")
+
+
+def test_a_screen_only_model_says_so_and_does_not_start_with_files(out: dict) -> None:
+    assert out["screen_only"] == [False, "Sonnet works from the screen only."]
+    words = "Sonnet works from the screen only, so it cannot use attached files or a folder. Remove them or pick a Gemini model."
+    line, (sent, hidden, error) = out["with_files"]
+    assert line[1].startswith(words) and sent == [] and hidden is False and error == words
+    assert out["with_folder"] == [[], False, words]
+
+
+def test_a_model_without_a_key_is_never_sent(out: dict) -> None:
+    # A select's value can be set by script to a greyed-out option; the page then falls back to the default.
+    assert _models(out["no_key_pick"][0]) == ["lite"]
+    value, usual, gone, sent = out["saved_without_key"]
+    assert (value, usual, gone) == ("lite", "", "Luna has no key saved, so the default is used.")
+    assert _models(sent) == ["lite"]
+    for sent, hidden, error in out["default_without_key"]:
+        assert sent == [] and hidden is False and error == "Lite has no key saved, so this task cannot start."
+    assert out["default_note"] == [False, "To use Gemini, add its key."]
+    asked = "Luna has no key saved. Pick a model for this follow-up."
+    assert out["follow_no_key"] == [asked, asked + " To use Gemini, add its key."]
+
+
+def test_the_task_box_says_why_the_saved_model_is_not_the_one_shown(out: dict) -> None:
+    (value, line), settings = out["home_no_key"]
+    assert value == "lite" and line == [False, "Luna has no key saved, so the default is used."] and settings == line[1]
+    assert out["home_picked_another"] == [False, "Sonnet works from the screen only."]
+    assert out["home_removed"] == ["lite", [False, "old-one is no longer offered, so the default is used."]]
+    assert out["home_usable"] == ["sonnet", [False, "Sonnet works from the screen only."]]
+    line, again = out["again_same_model"]
+    assert line == [True, ""] and "This task used Luna, which has no key saved." in again
+
+
+def test_a_saved_default_without_a_key_is_not_said_to_be_replaced(out: dict) -> None:
+    value, line, settings = out["saved_default_no_key"]
+    assert value == "luna" and settings == "Luna has no key saved."
+    assert line == [False, "Luna has no key saved. To use GPT, add its key, then restart Operon."]
+
+
+def test_a_saved_model_the_other_kind_of_task_has_is_said_to_be_passed_over(out: dict) -> None:
+    browser, desktop = out["saved_for_desktop_only"]
+    assert browser == ["lite", [False, "Big is not offered for browser tasks, so the default is used."]]
+    assert desktop == ["big", [True, ""]]

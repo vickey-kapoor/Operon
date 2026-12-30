@@ -174,7 +174,8 @@ def test_the_loop_wraps_the_executor_when_only_structure_is_on(monkeypatch: pyte
     inner = Inner(None)
     monkeypatch.setenv("OPERON_TOOLS", "off")
     monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
-    assert loops._with_tools(inner, Config()) is inner
+    off = loops._with_tools(inner, Config())  # wrapped all the same, since a task may have its own tools (KAN-639)
+    assert isinstance(off, ToolExecutor) and off.runner.tools == () and off._structure()[0] is None
     monkeypatch.setenv("OPERON_STRUCTURE", "on")
     wrapped = loops._with_tools(inner, Config())
     assert isinstance(wrapped, ToolExecutor) and wrapped.structure_runner is not None

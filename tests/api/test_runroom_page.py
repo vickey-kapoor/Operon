@@ -94,7 +94,9 @@ def test_the_defaults_say_what_an_unnamed_task_gets_and_need_the_key(
     for name in ("OPERON_BROWSER_MODEL", "OPERON_DESKTOP_MODEL", "OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
         monkeypatch.delenv(name, raising=False)
     headers = {"X-API-Key": _KEY}
-    assert client.get("/app/api/defaults", headers=headers).json() == {
+    answer = client.get("/app/api/defaults", headers=headers).json()
+    assert [len(rows) for rows in answer.pop("abilities").values()] == [26, 26]  # KAN-639
+    assert answer == {
         "permission_mode": "risky", "desktop": "live",
         "models": {"browser": "gemini-3.5-flash-lite", "desktop": "gemini-3.5-flash-lite"},
         "model_choice": {"browser": task_model.options("browser"), "desktop": task_model.options("desktop")},

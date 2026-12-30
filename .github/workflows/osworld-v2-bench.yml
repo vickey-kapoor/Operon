@@ -2,10 +2,11 @@
 # (release osworld-v2.1), each task scored by its own evaluator. Started by hand only, and it always runs the default
 # branch. It spends model credits, so nothing starts it for you. docs/osworld-runner.md has the setup.
 #
-# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then the task job, then
+# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm and the task job, then
 # stop-vm. start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
-# Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
-# on), the second for the model calls: press it right away, or Reject to stop the VM.
+# One Approve click in the `paid-runs` environment (KAN-282, KAN-471): start-vm and the job on the VM wait for it at the
+# same time. The VM (about $0.20 an hour) bills from the click, and the job starts as soon as start-vm's runner is
+# online. If the start fails, the VM is stopped and the run cancels itself.
 #
 # Cost: each task's Operon is stopped at max_task_cost_usd, and a task starts only while max_cost_usd can still cover it
 # (the OSWorld 2.0 paper is quoted as $2.40 to $75 per task by model, not checked here). The VM (n2-standard-4 and its
@@ -84,6 +85,7 @@ jobs:
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
     outputs:
+      runner_label: ${{ steps.label.outputs.label }}
       minutes: ${{ steps.minutes.outputs.minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,16 +138,21 @@ jobs:
           # own line: inside $(( )) a failed command would be lost.
           base="$(python3 -m evals.osworld_v2 "${args[@]}")"
           minutes="$(( base + 90 ))"
-          # Google stops the VM 1020 minutes after it starts (max_run_duration in infra/gcp/main.tf), and the second
-          # Approve may take up to 60 of them. A run that cannot end in time is refused before the VM starts.
+          # Google stops the VM 1020 minutes after it starts (max_run_duration in infra/gcp/main.tf), and the VM's
+          # start may take up to 60 of them before this job begins. A run that cannot end in time is refused before the VM starts.
           if [ "$(( minutes + 60 ))" -gt 1020 ]; then
             echo "::error::This run needs $minutes minutes and Google stops the VM after 17 hours: at most $(( (1020 - 60 - 90 - 30) / 130 )) OSWorld 2.0 tasks fit in one run. Lower limit; the VM was not started."
             exit 1
           fi
           echo "bench job timeout: $minutes minutes"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      # A label only this run's one-job runner has (KAN-471: picked here, so the job on the VM can wait for it while
+      # start-vm still runs). The run id is public: the random part keeps the label unguessable.
+      - name: Pick this run's runner label
+        id: label
+        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
 
-  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  # Shared (osworld-vm-start.yml): waits for Vickey's Approve, then starts the VM, which bills from then on.
   start-vm:
     name: Start the Google Cloud VM
     needs: check
@@ -157,6 +164,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/osworld-vm-start.yml
     with:
+      runner_label: ${{ needs.check.outputs.runner_label }}
       model: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       # A quoted "true" reads as a bool to actionlint; the input is a string.
       needs_hf_token: ${{ 'true' }}
@@ -173,9 +181,9 @@ jobs:
   # folder that is deleted at the end. No key or token is in the job's env; each step gets only what it needs.
   osworld_v2:
     name: Run the OSWorld 2.0 tasks
-    needs: [check, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && github.run_attempt == 1 }}
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    needs: check
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    runs-on: ${{ needs.check.outputs.runner_label }}
     # evals.osworld_v2's 30 min + 130 min a task, plus 90 (check sizes it); the fallback is the 25-task worst case.
     timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '3370') }}
     permissions:
@@ -234,6 +242,27 @@ jobs:
           path: .var/bench/osworld_v2-*.json
           if-no-files-found: ignore
           retention-days: 14
+
+  # KAN-471: the job on the VM is approved by the same click as start-vm and queues for start-vm's runner. When the
+  # start fails, no runner comes, so the run cancels itself. Only when this file was started directly, the one way
+  # it is started today: a caller's run may have other paid jobs, which a cancel would end too.
+  cancel-if-start-failed:
+    name: Cancel the run when the VM did not start
+    needs: [check, start-vm]
+    if: >-
+      ${{ !cancelled() && needs.start-vm.result != 'success' && needs.start-vm.result != 'skipped' &&
+      inputs.dry_run != 'true' && contains(github.workflow_ref, '/osworld-v2-bench.yml@') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "The VM did not start (a failed start or a rejected Approve), so this run is cancelled: the waiting job would never get a runner." >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
   # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that

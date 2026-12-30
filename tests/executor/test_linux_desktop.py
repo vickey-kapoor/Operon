@@ -130,7 +130,7 @@ async def test_takeover_input_maps_page_ratios_to_screen_pixels(executor, gui, m
         gui.moveTo.assert_called_once_with(0, 0)
     else:
         gui.moveTo.assert_not_called()  # the scroll call itself takes the spot
-    # Three notches (CI runs this file on all three systems): Windows takes 120 a notch in one call, macOS all three
+    # Three notches (CI runs this file on Linux and Windows): Windows takes 120 a notch in one call, macOS all three
     # in one call, Linux one click a call.
     turns = {"win32": [-3 * WIN_WHEEL_DELTA], "darwin": [-3]}.get(sys.platform, [-1] * 3)
     assert gui.scroll.call_args_list == [call(n, x=0, y=0) for n in turns]

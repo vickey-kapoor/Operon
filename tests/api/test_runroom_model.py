@@ -290,8 +290,8 @@ def test_an_untouched_start_sends_the_default_the_page_shows_and_a_schedule_does
                      '"repeat":"once"}']
 
 
-def test_a_pick_is_for_one_task_and_is_said_on_the_closed_button(out: dict) -> None:
-    assert out["picked_button"] == "Options \u00b7 Model: Flash"
+def test_a_pick_is_for_one_task(out: dict) -> None:
+    assert out["picked_button"] == "Options"  # the pick shows in the list beside the arrow, not twice
     assert out["kept_on_refresh"] == [True, "flash"]  # not rebuilt
     assert out["switched"] == ["flash", ["big", "flash"]]  # offered there too: kept
     first, shown, second = out["started"]

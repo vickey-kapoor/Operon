@@ -77,6 +77,8 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
 
             # keyboard: from the task box to Options, open, tick, and start
             page.fill("#task-input", LONG)
+            page.keyboard.press("Tab")  # the "+" button sits before Options in the box
+            expect(page.locator("#add-btn")).to_be_focused()
             page.keyboard.press("Tab")
             expect(options).to_be_focused()
             page.keyboard.press("Enter")

@@ -67,6 +67,7 @@ function page(room, options) {
       addEventListener(name, fn) { (on[name] = on[name] || []).push(fn); },
       focus() { if (!node.disabled && !up(node, (n) => n.hidden || n.inert)) doc.activeElement = node; },
       blur() { if (doc.activeElement === node) doc.activeElement = doc.body; },
+      click() { if (!node.disabled) fire(node, "click"); },
       showModal() { node.open = true; },
       close() { node.open = false; fire(node, "close"); },
       getBoundingClientRect() { return node.rect || { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
@@ -157,6 +158,7 @@ function page(room, options) {
 
   const server = { run: null, posts: [], fetched: [], others: [], fail: null, alerts: [] };
   const timers = [];
+  const intervals = [];
   const held = [];
   let made = 0;
   function reply(path, method, body) {
@@ -171,7 +173,10 @@ function page(room, options) {
       summary_card: { done: [], values: [], checked: [], could_not: [], final_answer: "" } }];
     if (path.startsWith("/app/api/runs?")) return [200, { runs: server.others }];
     if (path === "/app/api/interrupted") return [200, { runs: server.interrupted || [] }];
-    if (path === "/app/api/defaults") return [200, { permission_mode: "risky", max_steps: 25, models: {} }];
+    if (path === "/app/api/defaults") {
+      return [200, Object.assign({ permission_mode: "risky", max_steps: 25, models: {} }, server.defaults)];
+    }
+    if (path === "/app/api/task-files") return [200, server.taskFiles || { on: false }];
     return [200, { runs: [], schedules: [] }];
   }
   function fetch(path, init) {
@@ -193,7 +198,7 @@ function page(room, options) {
   const window = {
     matchMedia: (q) => ({ matches: q.includes("min-width") ? !opts.narrow : false, addEventListener() {} }),
     addEventListener() {}, alert: (words) => server.alerts.push(words), confirm: () => false,
-    location: { pathname: "/app/runs/r1", search: "", hash: "" },
+    location: { pathname: opts.path || "/app/runs/r1", search: "", hash: "" },
   };
   if (opts.observer) {
     window.IntersectionObserver = class {
@@ -212,9 +217,16 @@ function page(room, options) {
     URLSearchParams,
     setTimeout(fn, ms) { timers.push({ fn, ms: ms || 0, done: false }); return timers.length; },
     clearTimeout(id) { if (timers[id - 1]) timers[id - 1].done = true; },
-    setInterval: () => 0, clearInterval() {},
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; }, clearInterval() {},
   };
   window.document = doc;
+  // A test may set the clock: ``opts.clock.now`` (milliseconds) is what the page reads as the time.
+  if (opts.clock) {
+    context.Date = class extends Date {
+      constructor(...args) { if (args.length) super(...args); else super(opts.clock.now); }
+      static now() { return opts.clock.now; }
+    };
+  }
   // A test that wants the live view's socket takes it from ``sockets`` and speaks for the server.
   const sockets = [];
   if (opts.socket) context.WebSocket = class { constructor() { sockets.push(this); } close() {} };
@@ -230,6 +242,8 @@ function page(room, options) {
   const api = {
     $, doc, server, watchers, fire, settle, all,
     sockets,
+    // What the page does every few seconds, once.
+    async tick() { intervals.forEach((fn) => fn()); await settle(); },
     // The delays of the timers still to run.
     timers: () => timers.filter((t) => !t.done).map((t) => t.ms),
     async release() { held.splice(0).forEach((go) => go()); await settle(); },

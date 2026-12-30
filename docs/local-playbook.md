@@ -81,7 +81,8 @@ another story, and say so.
 - A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
 - If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
   ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
-  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it.
+  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it. The CI runs the
+  sweep dispatches can all be green and the gate can say "ready", and GitHub still refuses (#798).
 - Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (`docs/lessons/`) are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment

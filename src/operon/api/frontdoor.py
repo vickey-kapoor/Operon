@@ -10,6 +10,7 @@ from the run itself, so callers only pass a run id.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -17,10 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
+from operon.agent import abilities, follow_up, task_files
 from operon.agent import control as run_control
-from operon.agent import follow_up, task_files
 from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import (
     AgentLoop,
@@ -108,6 +109,8 @@ class FrontDoorTask(StrictModel):
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     # KAN-625, KAN-626: the model for this task (Gemini, Claude or GPT), from ``/app/api/defaults``.
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
+    # KAN-639: abilities this task switches on or off; the rest are as the server has them.
+    abilities: dict[str, StrictBool] | None = Field(default=None, max_length=64)
 
 
 class FrontDoorError(Exception):
@@ -220,6 +223,7 @@ async def start_task(
         work_folder=task.work_folder,
         follow_up_of=task.follow_up_of,
         model=task.model,
+        abilities=task.abilities,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -231,12 +235,18 @@ async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: st
 
     ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``).
     It also refuses an ``OPERON_WORK_FOLDER`` that cannot be used, and a picked folder outside it (KAN-563)."""
+    choice = await check_abilities(task, environment)
     if not (task.files or task.work_folder):
         try:
             await asyncio.to_thread(task_files.under_limit, None)
         except task_files.TaskFilesError as exc:
             raise FrontDoorError(error_for_api(exc), exc.status) from exc
         return
+    with abilities.choice_scope(choice, task.permission_mode):
+        await _check_given_files(task, environment)
+
+
+async def _check_given_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
     if task.files and task.work_folder:
         raise FrontDoorError("Upload files or work in a folder, not both.", 400)
     if not get_settings().task_files:
@@ -303,6 +313,34 @@ async def check_model(task: RunTaskRequest | FrontDoorTask, environment: str) ->
     return earlier.model
 
 
+async def check_abilities(task: RunTaskRequest | FrontDoorTask, environment: str) -> dict[str, bool] | None:
+    """Every ability's value for the new run (KAN-639), refused before anything is started. None when neither the
+    task nor the run it follows chose any: the server's settings then apply as they are."""
+    from_phone = bool(getattr(task, "from_phone", False))
+    benchmark = bool(getattr(task, "benchmark", None)) or get_settings().is_benchmark_run
+    choice, inherited = task.abilities, False
+    if choice is None and task.follow_up_of and not from_phone and not benchmark:
+        try:
+            earlier = await asyncio.to_thread(follow_up.load_ended, task.follow_up_of, environment, runs_root())
+        except follow_up.FollowUpError as exc:
+            raise FrontDoorError(error_for_api(exc), exc.status) from exc
+        choice, inherited = abilities.known(earlier.abilities), True
+    if not choice:
+        return None
+    if from_phone:
+        raise FrontDoorError("A task from a phone uses the settings of this computer.", 400)
+    if benchmark:
+        raise FrontDoorError("A benchmark run uses the settings of this computer.", 400)
+    refused = await asyncio.to_thread(
+        abilities.refusal, choice, environment=environment, model=await check_model(task, environment),
+        mode=resolve_permission_mode(task.permission_mode).value,
+        on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+    )
+    if refused:
+        raise FrontDoorError(f"The earlier task's choice cannot be used. {refused}" if inherited else refused, 400)
+    return abilities.resolve(choice, get_settings())
+
+
 async def begin_run(
     request: RunTaskRequest,
     environment: str,
@@ -343,6 +381,9 @@ async def _begin_run(
     close_apps_when_done: bool,
     files_checked: bool,
 ) -> RunResponse:
+    choice = await check_abilities(request, environment)
+    if choice is not None:
+        request = request.model_copy(update={"abilities": choice})
     if not files_checked:
         await check_task_files(request, environment)
     await check_follow_up(request, environment)
@@ -356,8 +397,9 @@ async def _begin_run(
                 raise FrontDoorError(error_for_api(exc), 429) from exc
         else:
             if environment == "desktop":
-                if get_settings().subtask_planner:
-                    check_planner_config(get_settings())  # KAN-396: before a billed machine starts
+                with abilities.run_scope(request):
+                    if get_settings().subtask_planner:
+                        check_planner_config(get_settings())  # KAN-396: before a billed machine starts
                 await _loops.replace_dead_desktop()  # KAN-607: only a new task replaces a machine
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
@@ -701,7 +743,20 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "review_plan": getattr(record, "plan_review", None) is not None,
         "follow_up": bool(getattr(record, "follow_up_of", None)),
         "model": task_model.view(environment, getattr(record, "model", None)),
+        **await asyncio.to_thread(_abilities_field, loop, record),
     }
+
+
+def _abilities_field(loop, record) -> dict[str, list[str]]:
+    """``abilities`` (KAN-639): what a run whose task chose them had on, from its ``settings.json``."""
+    if not getattr(record, "abilities", None):
+        return {}
+    try:
+        path = Path(loop.run_store.root_dir) / record.run_id / "settings.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {"abilities": abilities.used(saved)}
 
 
 def _state_evidence(loop, record, environment: str) -> run_state.Evidence:
@@ -1372,6 +1427,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "cost_usd": cost,
         "step_table": step_table,
         **_loop_flag_field(record),
+        **await asyncio.to_thread(_abilities_field, loop, record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),
         "timeline": steps,
@@ -1419,6 +1475,8 @@ def format_report(report: dict[str, Any]) -> str:
     if report.get("failure_cause"):
         facts.append(f"cause {report['failure_cause']}")
     lines.append(" · ".join(facts))
+    if "abilities" in report:
+        lines.append(f"Abilities on: {', '.join(report['abilities']) or 'none'}")
     if report.get("failure_detail") and not quoted:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):

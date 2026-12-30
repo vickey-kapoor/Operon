@@ -45,6 +45,10 @@ saying json was removed.
 
 ## All settings
 
+A single task may switch some of these on or off for itself (`abilities`, KAN-639; see [api.md](api.md)); the
+settings here are what a task gets when it chooses nothing, and the trust gate, limits, keys and file roots are never
+a task's choice.
+
 `operon serve --log-level` sets console verbosity for Operon and Uvicorn (`operon app` uses `info`).
 The default is `info`. Supported levels are `debug`, `info`, `warning`,
 `error`, and `critical`.

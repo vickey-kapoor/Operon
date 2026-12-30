@@ -301,3 +301,81 @@ def test_one_walk_from_home_to_the_answer(tmp_path: Path, site, monkeypatch: pyt
             assert problems == []
         finally:
             browser.close()
+
+
+def test_a_question_is_answered_by_a_button_by_typing_or_skipped(
+    tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    monkeypatch.setenv("OPERON_ASK_USER", "on")
+    offers = [("Which account by mouse?", ["Work one", "Home one"]), ("Which by keyboard?", ["First", "Second"]),
+              ("Which by typing?", ["Red", "Blue"]), ("Which to skip?", ["Now", "Later"])]
+    asks = [call("ask_user", question=question, choices=choices) for question, choices in offers]
+    # It opens a page first: a task that only talks ends as "took no action", not with its answer.
+    script = [call("navigate", url=site.url("/t/buttons")), *asks, say(ANSWER)]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1366, "height": 700}).new_page()
+            problems: list[str] = []
+            page.on("pageerror", lambda exc: problems.append(str(exc)))
+            page.goto(f"{url}/app#key={KEY}")
+            page.fill("#task-input", "Ask me before you go on")
+            page.get_by_role("button", name="Start", exact=True).click()
+            page.wait_for_url("**/app/runs/*")
+            card, title = page.locator(".question-card"), page.locator("#ask-title")
+            said = page.locator(".said .said-text")
+
+            expect(title).to_have_text(offers[0][0], timeout=30_000)
+            card.get_by_role("button", name="Home one", exact=True).click()
+            expect(said.last).to_have_text("Home one")
+
+            expect(title).to_have_text(offers[1][0], timeout=30_000)
+            second = card.get_by_role("button", name="Second", exact=True)
+            second.focus()
+            second.press("Enter")
+            expect(said.last).to_have_text("Second")
+
+            expect(title).to_have_text(offers[2][0], timeout=30_000)
+            box = page.locator("#message-input")
+            box.fill("Green, please")
+            box.press("Enter")
+            expect(said.last).to_have_text("Green, please")
+
+            expect(title).to_have_text(offers[3][0], timeout=30_000)
+            card.get_by_role("button", name="Skip", exact=True).click()
+
+            expect(page.locator("#ended-answer")).to_have_text(ANSWER, timeout=30_000)
+            told = model.requests[-1]
+            assert all(words in told for words in ("Home one", "Second", "Green, please", "without answering"))
+            assert problems == []
+        finally:
+            browser.close()
+
+
+def test_many_choices_do_not_cover_the_question_on_a_short_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    choices = ["Small", "Medium, as in your last order here", "Large", "W" * 40]
+    run = {**_long_run(), "status": "waiting_for_user", "state": "needs_you", "state_label": "Needs you",
+           "recent_steps": [], "plan": None,
+           "waiting": {"kind": "question", "gate": None, "question": "q1", "choices": choices,
+                       "reason": "Which size should I order?\nThe shop has all of these in stock today."}}
+    with serve_run_room(tmp_path, monkeypatch, []) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1366, "height": 620}).new_page()
+            _open_stub(page, url, run)
+            expect(page.locator(".question-card button")).to_have_count(5, timeout=15_000)
+            assert page.evaluate("""() => [...document.querySelectorAll('.question-card :is(h2, p)')].every((e) => {
+                const at = e.getBoundingClientRect();
+                return e.contains(document.elementFromPoint(at.left + 5, at.top + 5)); })""")
+            skip = page.locator(".question-card").get_by_role("button", name="Skip", exact=True)
+            expect(skip).to_have_css("border-top-color", "rgba(0, 0, 0, 0)")  # words only, beside the choices
+            expect(skip).to_have_css("color", "rgb(93, 93, 93)")
+            assert skip.bounding_box()["height"] >= 44
+            skip.focus()
+            expect(skip).to_have_css("outline-style", "solid")
+        finally:
+            browser.close()

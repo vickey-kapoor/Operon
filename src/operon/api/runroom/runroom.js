@@ -2447,10 +2447,11 @@
 
   // ``accepted`` runs once the server has taken the answer. A button that was pressed from the keyboard is
   // gone afterwards, so the keyboard goes to the message box.
-  function answer(run, path, body, text, btns, accepted) {
+  // ``picked``: the words are a button's, not the person's typing, so a failure does not quote them as typed.
+  function answer(run, path, body, text, btns, accepted, picked) {
     var pressed = document.activeElement;
     var had = btns.indexOf(pressed) >= 0;
-    var typed = body && (body.text || body.note); // words from the box, if this answer carries any
+    var typed = !picked && body && (body.text || body.note); // words from the box, if this answer carries any
     if (!claim(run.run_id)) return;
     var mark = markKeyboard(); // after the claim, which may have moved the keyboard to the box
     api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/" + path, { method: "POST", body: body }).then(function () {
@@ -2573,7 +2574,8 @@
     return card;
   }
 
-  // KAN-575: the model's own question. Words from the message box answer it; skipping approves nothing.
+  // KAN-575: the model's own question. Words from the message box answer it, or one of the model's ready-made
+  // answers (KAN-633); skipping approves nothing.
   function buildQuestion(run) {
     var w = run.waiting;
     var lines = [];
@@ -2581,13 +2583,27 @@
     if (askWords(run) !== w.reason) lines.push(el("p", "approve-why", w.reason || "Paused."));
     lines.push(el("p", "ask-text", "Don't type a password or code here; press Take over and type it on screen."));
     var card = askCard("question-card", run, lines);
-    var actions = el("div", "approve-actions");
-    var skip = askButton("btn-decline", "Skip");
+    // With choices the row is tall, and pinned to the card's foot it would cover the question: it scrolls instead.
+    var actions = el("div", w.choices ? "approve-actions choices" : "approve-actions");
+    var all = [];
+    (w.choices || []).forEach(function (choice) {
+      var button = askButton("btn-choice", choice);
+      actions.appendChild(button);
+      all.push(button);
+      // Sent and shown as a typed answer is; the words in the message box stay there.
+      button.addEventListener("click", function () {
+        answer(run, "answer", { text: choice, question: w.question }, "You answered. Continuing\u2026", all,
+          function () { say(run.run_id, choice); }, true);
+      });
+    });
+    // Beside choices Skip is words only, so the choices are what stands out.
+    var skip = askButton(w.choices ? "btn-decline btn-quiet" : "btn-decline", "Skip");
     skip.title = "Continue without answering";
     actions.appendChild(skip);
+    all.push(skip);
     card.appendChild(actions);
     skip.addEventListener("click", function () {
-      answer(run, "approve", { question: w.question }, "You continued without answering.", [skip]);
+      answer(run, "approve", { question: w.question }, "You continued without answering.", all);
     });
     return card;
   }
@@ -2661,7 +2677,8 @@
     var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "interrupted");
     // A plan or question card holds typed text, so only a new pause (a later step) may redraw it.
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
-    var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
+    // KAN-633: so are the choices, which the server withholds once one of them is a saved secret.
+    var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question, w.choices].join("|")
       : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
     var stale = asks && answeredPause(run); // the card they just answered: never draw it again
     if (asks && !stale) {

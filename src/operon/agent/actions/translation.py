@@ -5,7 +5,7 @@ from typing import Any
 
 from operon.agent import structure as _structure
 from operon.agent import tools as _tools
-from operon.agent.ask_user import ASK_USER
+from operon.agent.ask_user import ASK_USER, clean_choices
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import (
     held_key_duplicate,
@@ -665,11 +665,13 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
         )
 
     if action_type == "wait_for_user":
+        asks = action_payload.get("tool") == ASK_USER
         return AgentAction(
             action_type=ActionType.WAIT_FOR_USER,
             text=action_payload["text"],
             # Only the model's own question names a tool (KAN-575); any other is dropped.
-            tool=ASK_USER if action_payload.get("tool") == ASK_USER else None,
+            tool=ASK_USER if asks else None,
+            choices=(clean_choices(action_payload.get("choices")) or None) if asks else None,
         )
 
     if action_type == "stop":

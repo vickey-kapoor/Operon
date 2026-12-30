@@ -15,6 +15,7 @@ from operon.api import frontdoor, scheduler, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
 from operon.core.runtime import current_runtime
+from operon.models import task_model
 from operon.models.common import RunStatus, RunTaskRequest
 from operon.store.schedules import ScheduleStore
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
@@ -241,6 +242,13 @@ async def test_an_unpriced_model_is_refused_at_add_and_at_fire(world, monkeypatc
     async with _client() as client:
         refused = await client.post("/app/api/schedules", json={"intent": "x", "at": "2999-01-04 08:00"})
     assert refused.status_code == 400 and value in refused.text
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "gpt-6.1-sol"])
+def test_a_claude_or_gpt_model_with_no_price_today_is_named_as_unpriced(monkeypatch, model) -> None:
+    assert scheduler.unpriced_model("browser", model) is None
+    monkeypatch.setattr(task_model, "prices", lambda environment, model: None)
+    assert scheduler.unpriced_model("browser", model) == model
 
 
 async def test_a_damaged_file_starts_nothing_and_says_so_once(world, started, caplog) -> None:

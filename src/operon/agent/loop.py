@@ -201,7 +201,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, GiveUpWait, PauseAction, PendingApproval
-from operon.models.task_model import check_saved_model
+from operon.models.task_model import check_saved_model, screen_only
 from operon.models.usage import run_spend_usd
 from operon.models.verification import (
     VerificationResult,
@@ -1235,6 +1235,13 @@ class AgentLoop:
         if request.files or request.work_folder:
             given = await asyncio.to_thread(task_files.read_request, request.files, request.work_folder)
         given = await asyncio.to_thread(task_files.under_limit, given)  # KAN-563
+        # KAN-626: Claude and GPT cannot use a folder, so their run does not get the OPERON_WORK_FOLDER one. The
+        # file guard still holds it to that folder.
+        if (
+            not (request.files or request.work_folder)
+            and request.model and screen_only(self.environment.value, request.model)
+        ):
+            given = None
         record = self.run_store.create_run(
             intent=request.intent,
             start_url=request.start_url,
@@ -1264,6 +1271,8 @@ class AgentLoop:
             return
         try:
             backend = self.perception_service
+            if isinstance(backend, AgentBackend):
+                backend = backend.backend_for(record.run_id)  # KAN-626: the prompts of this run's own model
             # The same plan scopes a step has (``step_run`` and the planner model's stage).
             review = getattr(record, "plan_review", None) is not None
             with running_plan_scope(review), planner_owns_plan_scope(_planner_active(record)):
@@ -2982,7 +2991,10 @@ class AgentLoop:
     async def _perceive_stage(self, ctx: StepContext) -> RunResponse | None:
         """Hints, then perceive the captured frame and store the observation."""
         record = ctx.record
-        _trace("  2 PERCEIVE", f"sending screenshot to Gemini  backend={type(self.perception_service).__name__}")
+        backend = self.perception_service
+        if isinstance(backend, AgentBackend):
+            backend = backend.backend_for(ctx.run_id)
+        _trace("  2 PERCEIVE", f"sending screenshot to the model  backend={type(backend).__name__}")
         _t0 = time.perf_counter()
         self._choose_step_model(ctx.run_id)
         try:

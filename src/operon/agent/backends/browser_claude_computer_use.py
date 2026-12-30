@@ -164,8 +164,13 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         client: AnthropicComputerUseHttpClient,
         prompt_path: Path,
         browser_runtime=None,
+        full_history: bool = False,
     ) -> None:
         self.client = client
+        # KAN-626: a model a person chose gets its earlier turns unchanged and no extra pictures, whatever
+        # OPERON_KEEP_SCREENSHOTS, OPERON_SHORT_CONTEXT and OPERON_SMART_CAPTURE say: Anthropic may refuse an
+        # edited history.
+        self.full_history = full_history
         self.prompt_path = prompt_path
         self.browser_runtime = browser_runtime
         self._prompt_template = prompt_path.read_text(encoding="utf-8")
@@ -471,6 +476,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
         """The stored conversation as it is sent: older screenshots dropped (OPERON_KEEP_SCREENSHOTS), then
         older turns condensed (OPERON_SHORT_CONTEXT). With both off, ``messages`` itself."""
+        if self.full_history:
+            return messages
         settings = get_settings()
         sent = claude_messages_for_model(messages, settings.keep_screenshots)
         if not settings.short_context:
@@ -481,6 +488,9 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             zoom_not_run=(_ZOOM_NOT_RUN, "Error: there is no zoom tool, so this call was not run."),
             cache=self.summary_cache_for(run_id),
         )
+
+    def step_images_for(self, run_id: str, screenshot_path: str) -> list[ExtraImage]:
+        return [] if self.full_history else super().step_images_for(run_id, screenshot_path)
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:
         if self._cached_decision is None:

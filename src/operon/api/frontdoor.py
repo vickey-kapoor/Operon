@@ -106,7 +106,7 @@ class FrontDoorTask(StrictModel):
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     # KAN-554: an ended run this task follows up on ("now also do this").
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
-    # KAN-625: the Gemini model for this task, from ``/app/api/defaults``.
+    # KAN-625, KAN-626: the model for this task (Gemini, Claude or GPT), from ``/app/api/defaults``.
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
 
 
@@ -241,6 +241,11 @@ async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: st
         raise FrontDoorError("Upload files or work in a folder, not both.", 400)
     if not get_settings().task_files:
         raise FrontDoorError("Giving a task files or a folder is off (set OPERON_TASK_FILES=on).", 400)
+    # KAN-626: the run's own model, which for a follow-up is the earlier run's.
+    await check_follow_up(task, environment)
+    model = await check_model(task, environment)
+    if model and task_model.screen_only(environment, model):
+        raise FrontDoorError(task_model.screen_only_words(model), 400)
     config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
     needed = {READ_FILE, LIST_DIR} if task.work_folder else {READ_FILE}
     if not needed <= set(_loops.model_tools(config)):

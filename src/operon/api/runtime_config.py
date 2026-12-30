@@ -65,8 +65,8 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
             errors.append(f"OPERON_{mode}_BACKEND='json': {_JSON_REMOVED}")
         elif cfg.backend not in valid:
             errors.append(f"OPERON_{mode}_BACKEND={cfg.backend!r} is not one of {sorted(valid)}")
-    # Gemini only: a leftover Claude or GPT name from an old .env would fail on every call,
-    # so refuse it at startup instead.
+    # The configured model is the default, which is always Gemini's: a Claude or GPT name here would fail on every
+    # call, so refuse it at startup instead. A person picks those for one task (KAN-626).
     for mode, cfg in (("DESKTOP", desktop), ("BROWSER", browser)):
         if cfg.backend == "model":
             errors.extend(f"{mode.lower()} backend=model: {problem}" for problem in _model_profile_problems(mode.lower()))
@@ -74,8 +74,8 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
         model = cfg.primary_model
         if model and not model.strip().lower().startswith("gemini-"):
             errors.append(
-                f"OPERON_{mode}_MODEL={model!r} is not a Gemini model; Operon runs Gemini only "
-                f"(remove it from .env to use {_DEFAULT_MODEL})"
+                f"OPERON_{mode}_MODEL={model!r} is not a Gemini model, and the default must be one "
+                f"(remove it from .env to use {_DEFAULT_MODEL}; pick a Claude or GPT model for a task instead)"
             )
     errors.extend(_stuck_model_problems(settings.stuck_model))
     return errors

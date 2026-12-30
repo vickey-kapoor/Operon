@@ -441,6 +441,76 @@ async def test_a_judge_model_with_no_price_is_counted_as_unpriced(monkeypatch) -
     assert verdict.goal_visible is True and verdict.cost_usd is None and verdict.unpriced_model == "gemini-next"
 
 
+def _judge_over(monkeypatch, *replies) -> live_bench.Judge:
+    """The real Gemini judge over scripted replies (a status, an exception or a response body)."""
+    import operon.clients.gemini as gemini
+
+    left = list(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        reply = left.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(reply) if isinstance(reply, int) else httpx.Response(200, json=reply)
+
+    real = gemini.GeminiHttpClient
+    monkeypatch.setattr(gemini, "GeminiHttpClient", lambda **kwargs: real(
+        transport=httpx.MockTransport(handler), retry_backoff_seconds=0, **{**kwargs, "api_key": "fake-test-key"}))
+    return live_bench.gemini_judge(live_bench.DEFAULT_JUDGE_MODEL)
+
+
+JUDGE_REPLY = {
+    "candidates": [{"content": {"parts": [{"text": '{"goal_visible": true, "reason": "ok"}'}]}}],
+    "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 100, "totalTokenCount": 1100},
+}
+
+
+async def test_the_judges_lost_calls_are_on_its_verdict(monkeypatch, tmp_path) -> None:
+    """KAN-646: after a retry that got a reply, and when no try did."""
+    shot = tmp_path / "screen.png"
+    shot.write_bytes(b"png")
+    timeout = httpx.ReadTimeout("slow")
+    judge = _judge_over(monkeypatch, timeout, JUDGE_REPLY, timeout, timeout, timeout, timeout, JUDGE_REPLY)
+
+    retried = await judge(TASKS[0], str(shot))
+    assert retried.goal_visible is True and retried.cost_usd and retried.lost_calls == 1
+    assert retried.lost_call_max_usd
+
+    failed = await judge(TASKS[0], str(shot))
+    assert failed.goal_visible is None and failed.cost_usd is None and failed.unpriced_model is None
+    assert failed.lost_calls == 4 and failed.lost_call_max_usd
+
+    clean = await judge(TASKS[0], str(shot))
+    assert clean.cost_usd == retried.cost_usd and not clean.lost_calls
+
+    unread = await judge(TASKS[0], str(tmp_path / "missing.png"))  # nothing is sent: the last record is not reused
+    assert unread.cost_usd is None and unread.lost_calls is None
+
+
+async def test_the_judges_lost_calls_are_on_the_task_row_and_count_against_the_cap(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    run_dir = tmp_path / "run-1"
+    _write_usage(run_dir / "step_1", kind="computer_use", model="m", lost_calls=1, lost_call_max_usd=0.25)
+    (run_dir / "step_1" / "before.png").write_bytes(b"png")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-1", "status": "running"})
+        return httpx.Response(200, json={"status": "succeeded", "step_count": 1})
+
+    async def judge(task, screenshot):
+        return Verdict(None, "judge call failed", lost_calls=2, lost_call_max_usd=0.5)
+
+    monkeypatch.setattr(live_bench, "_final_screenshot", lambda run_id: str(run_dir / "step_1" / "before.png"))
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=60, approve_pauses=0)
+
+    assert (result.lost_calls, result.lost_call_max_usd) == (3, 0.75)
+    assert result.judge_cost_unknown is True
+    assert live_bench.budget_stop([result], 2, 0.5)["lost_calls"] == 3
+
+
 def test_long_tasks_get_more_pauses_approved() -> None:
     from evals.app_tasks import LONG_TASKS
     from evals.live_bench import DEFAULT_PAUSES, LONG_PAUSES, TASKS, pause_budget

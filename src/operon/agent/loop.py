@@ -202,7 +202,7 @@ from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, GiveUpWait, PauseAction, PendingApproval
 from operon.models.task_model import check_saved_model, screen_only
-from operon.models.usage import run_spend_usd
+from operon.models.usage import ModelUsage, run_spend_usd
 from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
@@ -3544,14 +3544,19 @@ class AgentLoop:
         prompt = lessons.build_prompt(state.intent, cause, state.failure_detail, history)
         step_index = max(1, state.step_count)
         step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
+        before = latest_usage_of(client)
         try:
             result = await lessons.write_lesson(client, prompt)
         except asyncio.CancelledError:
             # A cancel during the call: it may still be billed, so it is saved as a call with no answer (a cost gap).
+            usage = latest_usage_of(client)  # the client keeps what a cancelled call may have cost (KAN-646)
+            stopped_lesson = lessons.LessonResult(
+                error="the step was cancelled during the call",
+                prompt=prompt,
+                usage=usage if usage is not before else None,
+            )
             try:
-                self._save_lesson_call(
-                    step_dir, lessons.LessonResult(error="the step was cancelled during the call", prompt=prompt)
-                )
+                self._save_lesson_call(step_dir, stopped_lesson)
             except OSError as exc:
                 self._recovered(run_id, "lessons_save", exc)
             raise
@@ -3823,12 +3828,15 @@ class AgentLoop:
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
                     task = task_files.task_as_read(ctx.state)
+                    before = latest_usage_of(client)
                     try:
                         result = await check_done(client, task, closing, screenshot)
                     except asyncio.CancelledError:
                         # A Stop during the call: it may still be billed, so it is saved as a call with no answer.
+                        usage = latest_usage_of(client)  # the client keeps what a cancelled call may have cost (KAN-646)
                         stopped = DoneCheckResult(
                             "error",
+                            usage=usage if usage is not before else None,
                             error="the run was stopped during the call",
                             prompt=done_check_prompt(task, closing),
                         )
@@ -4996,6 +5004,7 @@ class AgentLoop:
             )
         action_text = "\n".join(lines)
         result: IntentCheckResult
+        spent: list[ModelUsage] = []  # what a cancelled call may have cost
         try:
             later = _instructions_for_checker(state)
             if later is None:
@@ -5003,7 +5012,7 @@ class AgentLoop:
                 result = IntentCheckResult("error", error="a later instruction from the person was withheld")
             else:
                 result = await self._run_intent_check(
-                    task_files.task_as_read(state), action_text, screenshot, later
+                    task_files.task_as_read(state), action_text, screenshot, later, spent
                 )
         except asyncio.CancelledError:
             # A Stop during the call (the only await above): it may still be billed, so it is saved as a call
@@ -5012,6 +5021,7 @@ class AgentLoop:
                 stopped = IntentCheckResult(
                     "error",
                     error="the run was stopped during the call",
+                    usage=spent[0] if spent else None,
                     prompt=build_intent_prompt(task_files.task_as_read(state), action_text, later),
                 )
                 try:
@@ -5064,8 +5074,14 @@ class AgentLoop:
         return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
 
     async def _run_intent_check(
-        self, intent: str, action_text: str, screenshot: str | None, later_instructions: list[str] | None = None
+        self,
+        intent: str,
+        action_text: str,
+        screenshot: str | None,
+        later_instructions: list[str] | None = None,
+        spent: list[ModelUsage] | None = None,
     ) -> IntentCheckResult:
+        """``spent`` gets the usage record of a call that was cancelled, for the caller to save (KAN-646)."""
         client = self.intent_check_client
         if client is None:
             from operon.clients.gemini import GeminiHttpClient
@@ -5079,7 +5095,14 @@ class AgentLoop:
                 )
             except Exception as exc:  # e.g. Vertex on without a project
                 return IntentCheckResult("error", error=f"could not build the checker: {exc}")
-        return await check_intent(client, intent, action_text, screenshot, later_instructions)
+        before = latest_usage_of(client)
+        try:
+            return await check_intent(client, intent, action_text, screenshot, later_instructions)
+        except asyncio.CancelledError:
+            usage = latest_usage_of(client)
+            if spent is not None and usage is not None and usage is not before:
+                spent.append(usage)
+            raise
 
     @staticmethod
     def _masked_checker_text(text: str) -> str | None:

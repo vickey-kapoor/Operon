@@ -1,0 +1,209 @@
+"""KAN-646: a failed, retried or stopped call of the text-only Gemini client leaves a gap in the run's cost and counts
+towards the dollar limit, also through the done check, the intent check and the lesson call. Scripted replies only."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+import operon.clients.gemini as gemini
+from evals.harness import run_scenario
+from operon.clients.gemini import GeminiClientError, GeminiHttpClient
+from operon.clients.lost_calls import estimated_input
+from operon.core.runtime import current_runtime
+from operon.models.common import StepRequest
+from tests.agent import test_done_check, test_intent_check, test_kan572_lessons
+
+MODEL = "gemini-3.6-flash"
+USAGE = {"promptTokenCount": 1000, "candidatesTokenCount": 100, "totalTokenCount": 1100}
+
+
+def _reply(*, usage: dict | None = USAGE, text: str | None = '{"ok": true}') -> dict:
+    body: dict = {"candidates": [{"content": {"parts": [{"text": text}] if text else []}}]}
+    if usage is not None:
+        body["usageMetadata"] = usage
+    return body
+
+
+class Script:
+    """Replays replies (a dict, a Response, an exception, or "hang") through a mock transport."""
+
+    def __init__(self, *replies: object) -> None:
+        self.replies = list(replies)
+        self.started = asyncio.Event()
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        reply = self.replies.pop(0)
+        if reply == "hang":
+            self.started.set()
+            await asyncio.Event().wait()  # not a sleep: the scenario harness cuts those short
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
+
+
+def _client(script: Script, **kwargs) -> GeminiHttpClient:
+    kwargs.setdefault("max_retries", 0)
+    kwargs.setdefault("model", MODEL)
+    return GeminiHttpClient(
+        api_key="fake-test-key", retry_backoff_seconds=0, transport=httpx.MockTransport(script.handle), **kwargs
+    )
+
+
+def _most(client: GeminiHttpClient, input_tokens: int, lost: int) -> float:
+    input_price, output_price = client._prices(input_tokens)
+    return round(lost * (65_536 * output_price + input_tokens * input_price) / 1_000_000, 8)
+
+
+async def test_a_timeout_then_a_reply_counts_both() -> None:
+    client = _client(Script(httpx.ReadTimeout("slow"), _reply()), max_retries=1)
+
+    await client.generate_policy("hi")
+
+    usage = client.latest_usage()
+    assert usage is not None and usage.request_kind == "text"
+    assert (usage.request_count, usage.lost_calls, usage.input_tokens) == (2, 1, 1000)
+    assert usage.estimated_cost_usd is not None
+    assert usage.lost_call_max_usd == pytest.approx(_most(client, 1000, 1))
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.ReadTimeout("slow"),
+        httpx.RemoteProtocolError("dropped"),
+        httpx.Response(408),
+        httpx.Response(504),
+        httpx.Response(200, text="not json"),
+    ],
+    ids=["timeout", "dropped", "http408", "http504", "not-json"],
+)
+async def test_a_failed_call_that_may_be_billed_is_counted_as_lost(reply) -> None:
+    client = _client(Script(reply, reply), max_retries=1)
+    attempts = 1 if isinstance(reply, httpx.Response) and reply.status_code == 200 else 2
+
+    with pytest.raises(GeminiClientError):
+        await client.generate_policy("hi")
+
+    usage = client.latest_usage()
+    assert usage is not None
+    assert (usage.lost_calls, usage.request_count, usage.estimated_cost_usd) == (attempts, attempts, None)
+    sent = client._with_thinking(client._build_text_payload("hi"))
+    assert usage.lost_call_max_usd == pytest.approx(_most(client, estimated_input(sent), attempts))
+
+
+@pytest.mark.parametrize("reply", [httpx.Response(500), httpx.Response(429), httpx.ConnectError("refused")],
+                         ids=["http500", "http429", "never-sent"])
+async def test_a_refused_or_unsent_call_counts_nothing(reply) -> None:
+    client = _client(Script(reply))
+
+    with pytest.raises(GeminiClientError):
+        await client.generate_policy("hi")
+
+    assert client.latest_usage() is None
+
+
+@pytest.mark.parametrize("usage", [None, {}], ids=["no-usage", "no-counts"])
+async def test_a_reply_without_token_counts_is_lost(usage) -> None:
+    client = _client(Script(_reply(usage=usage)))
+
+    await client.generate_policy("hi")
+
+    record = client.latest_usage()
+    assert record is not None and (record.lost_calls, record.request_count) == (1, 1)
+    assert record.lost_call_max_usd
+
+
+async def test_a_cancel_mid_call_is_counted() -> None:
+    script = Script("hang")
+    client = _client(script)
+    task = asyncio.create_task(client.generate_policy("hi"))
+    await script.started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    usage = client.latest_usage()
+    assert usage is not None and usage.lost_calls == 1
+
+
+async def test_a_second_request_does_not_count_the_first_again() -> None:
+    client = _client(Script(httpx.ReadTimeout("slow"), httpx.Response(500), _reply()))
+    with pytest.raises(GeminiClientError):
+        await client.generate_policy("hi")
+
+    with pytest.raises(GeminiClientError):
+        await client.generate_policy("hi")
+    assert client.latest_usage() is None
+
+    await client.generate_policy("hi")
+    usage = client.latest_usage()
+    assert usage is not None and (usage.lost_calls, usage.request_count) == (0, 1)
+
+
+def _hanging_clients(monkeypatch, script: Script) -> None:
+    """Every ``GeminiHttpClient`` the loop builds for itself sends to ``script``."""
+    real = gemini.GeminiHttpClient
+
+    def build(**kwargs):
+        return real(api_key="fake-test-key", transport=httpx.MockTransport(script.handle), **kwargs)
+
+    monkeypatch.setattr(gemini, "GeminiHttpClient", build)
+
+
+async def _stop_while_waiting(work, script: Script) -> None:
+    task = asyncio.create_task(work)
+    await asyncio.wait_for(script.started.wait(), timeout=20)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def _saved(root: Path, name: str) -> dict:
+    (path,) = list(root.glob(f"**/step_*/{name}"))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_a_stop_during_the_done_check_keeps_the_calls_record(monkeypatch, tmp_path: Path) -> None:
+    script = Script("hang")
+    _hanging_clients(monkeypatch, script)
+    monkeypatch.setenv("OPERON_DONE_CHECK", "on")
+
+    async def run() -> None:
+        await _stop_while_waiting(run_scenario(test_done_check._scenario(), root=tmp_path), script)
+
+    asyncio.run(run())
+
+    usage = _saved(tmp_path, "done_check_usage.json")
+    assert usage["lost_calls"] == 1 and usage["lost_call_max_usd"] > 0
+
+
+async def test_a_stop_during_the_intent_check_keeps_the_calls_record(monkeypatch, tmp_path: Path) -> None:
+    current_runtime().runs.clear()
+    script = Script("hang")
+    _hanging_clients(monkeypatch, script)
+    loop, _, _ = test_intent_check._setup(monkeypatch, tmp_path, [test_intent_check.PURCHASE], None)
+
+    await _stop_while_waiting(loop.step_run(StepRequest(run_id="run-1")), script)
+
+    usage = _saved(Path(loop.run_store.root_dir), "intent_check_usage.json")
+    assert usage["lost_calls"] == 1 and usage["lost_call_max_usd"] > 0
+    current_runtime().runs.clear()
+
+
+async def test_a_stop_during_the_lesson_call_keeps_the_calls_record(monkeypatch, tmp_path: Path) -> None:
+    current_runtime().runs.clear()
+    monkeypatch.setenv("OPERON_LESSONS", "on")
+    script = Script("hang")
+    run = test_kan572_lessons.Run(monkeypatch, tmp_path, writer=_client(script))
+
+    await _stop_while_waiting(run.step(), script)
+
+    usage = _saved(tmp_path, "lesson_usage.json")
+    assert usage["lost_calls"] == 1 and usage["lost_call_max_usd"] > 0
+    current_runtime().runs.clear()

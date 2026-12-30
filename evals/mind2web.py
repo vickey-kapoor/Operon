@@ -678,7 +678,8 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # nothing of the prompt, the answer or the key. A failure to record is printed, never raised, so it cannot change a
 # grade. A request that got no answer (timeout, dropped connection) may still be billed, and the client sends it again
 # without saying so: each one is recorded with no counts, which leaves the cost unknown. It is seen at httpx's send,
-# which is only watched: the client's requests, retries and waits stay its own. An error answer (429, 5xx) is not billed.
+# which is only watched: the client's requests, retries and waits stay its own. A 408 or 504 answer may be billed too,
+# and is recorded the same way (KAN-646). Any other error answer (429, other 5xx) is not billed.
 # A "sent" line is written before each request goes out and its outcome carries the same id: a request left without one
 # (its process was killed, or its reply could not be read) leaves the cost unknown too.
 GRADER_LAUNCHER = """\
@@ -723,10 +724,17 @@ def record(model, reply, sent=None):
             print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
         except Exception:
             pass
+TIMEOUT_STATUSES = (408, 504)
 def watch_requests():
     try:
         import httpx
         official_send = httpx.Client.send
+        def unanswered(request, sent):
+            try:
+                model = json.loads(request.content).get('model')
+            except Exception:
+                model = None
+            record(model, None, sent)
         def watched_send(self, request, *args, **kwargs):
             if not str(request.url.path).endswith('/chat/completions'):
                 return official_send(self, request, *args, **kwargs)
@@ -736,13 +744,11 @@ def watch_requests():
             try:
                 response = official_send(self, request, *args, **kwargs)
             except Exception:
-                try:
-                    model = json.loads(request.content).get('model')
-                except Exception:
-                    model = None
-                record(model, None, sent)
+                unanswered(request, sent)
                 raise
-            if response.status_code >= 400:  # an error answer is not billed
+            if response.status_code in TIMEOUT_STATUSES:  # it may have been served and billed
+                unanswered(request, sent)
+            elif response.status_code >= 400:  # any other error answer is not billed
                 append({'id': sent, 'free': True})
             else:
                 waiting[0] = sent

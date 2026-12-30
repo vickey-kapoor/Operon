@@ -173,6 +173,9 @@ class Verdict:
     reason: str
     cost_usd: float | None = None
     unpriced_model: str | None = None  # the judge used tokens its price table doesn't know
+    # KAN-646: the judge's requests that may be billed and returned no usage, and the most they can have cost.
+    lost_calls: int | None = None
+    lost_call_max_usd: float | None = None
 
 
 @dataclass
@@ -301,16 +304,23 @@ def gemini_judge(model: str) -> Judge:
 
     async def judge(task: LiveTask, screenshot: str) -> Verdict:
         prompt = JUDGE_PROMPT.format(intent=task.intent, check=task.check)
+        before = client.latest_usage()
         try:
             verdict = parse_verdict(await client.generate_perception(prompt, screenshot))
         except Exception as exc:  # the judge failing must not stop the benchmark
-            return Verdict(None, f"judge call failed: {exc}")
+            verdict = Verdict(None, f"judge call failed: {exc}")
         usage = client.latest_usage()
-        if usage is None:
+        if usage is None or usage is before:  # nothing was sent, or nothing that can be billed
             return verdict
         used = usage.input_tokens or usage.output_tokens
         unpriced = (usage.model or model) if usage.estimated_cost_usd is None and used else None
-        return replace(verdict, cost_usd=usage.estimated_cost_usd, unpriced_model=unpriced)
+        return replace(
+            verdict,
+            cost_usd=usage.estimated_cost_usd,
+            unpriced_model=unpriced,
+            lost_calls=getattr(usage, "lost_calls", None),
+            lost_call_max_usd=getattr(usage, "lost_call_max_usd", None),
+        )
 
     return judge
 
@@ -792,6 +802,10 @@ async def run_task(
     judge_unpriced = [verdict.unpriced_model] if verdict.unpriced_model else []
     state = _run_state(run_id) if run_id else {}
     lost = {k: usage[k] for k in LOST_FIELDS if k in usage}
+    if verdict.lost_calls:  # the judge's, beside the agent's: the cap and the report count both
+        most = [m for m in (lost.get("lost_call_max_usd"), verdict.lost_call_max_usd) if m is not None]
+        lost["lost_calls"] = lost.get("lost_calls", 0) + verdict.lost_calls
+        lost["lost_call_max_usd"] = round(sum(most), 6) if most else None
     # A run that ended between the last poll and the stop had no call to lose.
     if cut_off_mid_call and state.get("status") not in ENDED_BY_ITSELF:
         add_cut_off_reserve(lost)

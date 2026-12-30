@@ -133,6 +133,7 @@ from operon.agent.subtask_planner import (
 from operon.agent.task_note import build_task_note
 from operon.agent.tools import FILE_TOOLS, RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
+from operon.core.answer_text import safe_cut
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
@@ -4306,8 +4307,8 @@ class AgentLoop:
         if said.rstrip(".").casefold() == "no reason given":
             said = ""  # Operon's filler, not a reason of the model's
         return GiveUpWait(
-            reason=mask_then_cut(_masked_or_withheld(recovery.message.strip()), DETAIL_LIMIT),
-            said=shown_lines(mask_then_cut(_masked_or_withheld(said), DETAIL_LIMIT)),
+            reason=safe_cut(_masked_or_withheld(recovery.message.strip()), DETAIL_LIMIT),
+            said=shown_lines(safe_cut(_masked_or_withheld(said), DETAIL_LIMIT)),
             cause=cause,
             stop_reason=recovery.stop_reason,
             until=_wait_clock() + GIVE_UP_WAIT_S,

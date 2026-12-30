@@ -1183,5 +1183,5 @@ def test_marks_come_off_only_with_the_masking_helper() -> None:
 
 def test_the_marks_guard_detects_violations(tmp_path: Path) -> None:
     (tmp_path / "view.py").write_text("line = shown_answer(text)\n", encoding="utf-8")
-    (tmp_path / "other.py").write_text("from operon.api.answer_text import shown_answer as s\n", encoding="utf-8")
+    (tmp_path / "other.py").write_text("from operon.core.answer_text import shown_answer as s\n", encoding="utf-8")
     assert _bare_shown_answer(tmp_path) == ["other.py", "view.py"]

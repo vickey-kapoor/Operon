@@ -22,7 +22,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from operon.agent.loop import QuestionChangedError, StartUrlBlockedError, check_question
 from operon.api import frontdoor, run_state
-from operon.api.answer_text import plain_answer
 from operon.api.auth import _host_name, configured_allowed_hosts
 from operon.api.dependencies import (
     checked_run_id,
@@ -32,6 +31,7 @@ from operon.api.dependencies import (
 from operon.api.remote import pairing
 from operon.api.remote.server import no_limit_reason
 from operon.api.runtime import loops
+from operon.core.answer_text import plain_answer
 from operon.core.secret_text import error_for_api
 from operon.core.settings import get_settings
 from operon.models.common import MAX_INTENT_CHARS, RunTaskRequest, StrictModel

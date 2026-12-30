@@ -19,8 +19,8 @@ from operon.agent.done_proof import GAVE_UP_PREFIX
 from operon.agent.failure_cause import DETAIL_LIMIT, cause_from_state
 from operon.agent.pause_words import KEPT_JOINERS, show_hidden
 from operon.agent.running_plan import saved_words
-from operon.api.answer_text import plain_answer
 from operon.api.plan_view import plan_field
+from operon.core.answer_text import plain_answer
 from operon.core.paths import safe_run_dir
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import (

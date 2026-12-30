@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from operon.api.answer_text import shown_answer
+from operon.core.answer_text import shown_answer
 
 ROOM = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom"
 EXAMPLES = json.loads((Path(__file__).parent / "answer_text_examples.json").read_text(encoding="utf-8"))

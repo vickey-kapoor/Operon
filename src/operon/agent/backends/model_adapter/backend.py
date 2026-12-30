@@ -47,6 +47,7 @@ from operon.agent.short_context import (
     render_summary,
 )
 from operon.agent.task_suffix import task_suffix
+from operon.core.answer_text import safe_cut
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
@@ -417,7 +418,7 @@ class ModelAdapterBackend(AgentBackend):
                 "rationale": f"{INVALID_PREFIX}{parsed.invalid}",
                 "confidence": 0.3,
                 "active_subgoal": "reply in the required format",
-                "words_only": mask_then_cut(thought, 2000) if parsed.no_action else None,
+                "words_only": safe_cut(thought, 2000) if parsed.no_action else None,
             }
         )
         return decision.model_copy(update={"running_plan": plan})
@@ -431,7 +432,7 @@ def _stop(
     plan = parse_plan_block(rationale) if running_plan_on() else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
-        rationale=mask_then_cut(visible_words(rationale), limit),
+        rationale=safe_cut(visible_words(rationale), limit),
         running_plan=plan,
         confidence=0.7,
         active_subgoal="complete task",

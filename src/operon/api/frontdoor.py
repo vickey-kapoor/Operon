@@ -42,7 +42,6 @@ from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
-from operon.api.answer_text import plain_answer, safe_to_unmark
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.plan_view import plan_field
@@ -51,6 +50,7 @@ from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.core.answer_text import plain_answer, safe_to_unmark
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
@@ -434,7 +434,7 @@ def _own_plan_answer(entry: StepLog) -> str | None:
         needles = default_masker().needles()
     except SecretError:
         return None  # an unreadable stored secret: withhold the text (KAN-376)
-    return clip_plan_text(clean_text(safe_to_unmark(answer), needles), MAX_ANSWER_CHARS)
+    return safe_to_unmark(clip_plan_text(clean_text(safe_to_unmark(answer), needles), MAX_ANSWER_CHARS))
 
 
 class _MaskedAction:

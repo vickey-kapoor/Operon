@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from operon.core.answer_text import safe_cut
 from operon.core.secret_text import cut_without_fragment, masked_for_model
 from operon.core.settings import Settings
 from operon.models.catalog import catalog
@@ -178,7 +179,7 @@ def _clean(value: str, limit: int) -> str:
     masked = masked_for_model(value)
     if masked != value and masked_for_model(line) == line:
         line = one_line(masked)
-    return cut_without_fragment(line, limit)
+    return safe_cut(line, limit, cut_without_fragment)
 
 
 def parse_reply(raw: str) -> tuple[Verdict, RunningPlan, str] | None:

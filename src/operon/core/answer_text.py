@@ -1,19 +1,20 @@
 """KAN-622: a model's answer as plain text for the phone page and the terminal. Only for showing it.
 
 A port of ``shownAnswer`` and ``unmarked`` in ``runroom/runroom.js``; keep the two alike. The shared examples
-in ``tests/api/answer_text_examples.json`` test both.
+in ``tests/core/answer_text_examples.json`` test both.
 
 Taking the marks off can put a secret back together (``correct *horse* battery``), so a view calls
-``plain_answer`` and not ``shown_answer``, and words sent with their marks for a page to take off go through
-``safe_to_unmark`` first (KAN-634).
+``plain_answer`` and not ``shown_answer``, words sent with their marks for a page to take off go through
+``safe_to_unmark``, and the model's words are cut with ``safe_cut`` (KAN-634).
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 
-from operon.core.secret_text import mask_for_api
+from operon.core.secret_text import loop_text, mask_for_api, mask_then_cut
 
 # JavaScript's ``\s``, which is not Python's: it has U+FEFF and lacks U+001C-U+001F and U+0085.
 _SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -26,23 +27,58 @@ _FENCE = re.compile(r" {0,3}(`{3,})")
 # "# of items" counts something: not a heading. JavaScript's \b is ASCII.
 _HEADING = re.compile(rf"^ {{0,3}}#{{1,6}}[ \t]+(?=[^{_SPACE}])(?![Oo]f(?![A-Za-z0-9_]))")
 _MARKS = "*_`"
+# Every mark and heading sign that shown_answer can take off, for marks nested past _PASSES.
+_EVERY_MARK = re.compile(r"[*_`]|^(?: {0,3}#{1,6}[ \t]+)+", re.MULTILINE)
+_PASSES = 4
+_HEAD_SPARE = 1000
 _BEFORE = "([{\"'\u201c\u2018"
 _AFTER = ".,;:!?)]}\"'\u201d\u2019\u2026%"
 _NOT_AFTER_OPEN = re.compile(f"[{_SPACE}.,;:!?/)\\]}}\u201d\u2019]")
 _NOT_BEFORE_CLOSE = re.compile(f"[{_SPACE}([{{\u201c\u2018]")
 
 
+def _settled(masked: str, mask: Callable[[str], str | None]) -> tuple[str, bool]:
+    """``masked`` with the marks taken off and masked again until nothing changes, and whether a mask was needed
+    on the way: a reader may take marks off once more than a single pass did (`` `*word*` ``)."""
+    needed = False
+    for _ in range(_PASSES):
+        plain = shown_answer(masked)
+        again = mask(plain) or ""
+        needed = needed or again != plain
+        if again == masked:
+            return masked, needed
+        masked = again
+    # Marks nested deeper than any answer needs: take them all off at once, which keeps the time linear.
+    bare = _EVERY_MARK.sub("", masked)
+    again = mask(bare) or ""
+    return again, needed or again != bare
+
+
 def plain_answer(text: str | None) -> str:
     """The model's words as a view shows them: secrets masked, marks off, and masked again."""
-    return mask_for_api(shown_answer(mask_for_api(text))) or ""
+    masked = mask_for_api(text) or ""
+    settled, needed = _settled(masked, mask_for_api)
+    return settled if needed else shown_answer(masked)
 
 
-def safe_to_unmark(text: str) -> str:
-    """``text`` for a view that sends it with its marks and masks it as before: unchanged, unless taking the marks
-    off would put a secret together, and then masked, without them."""
-    plain = shown_answer(mask_for_api(text))
-    masked = mask_for_api(plain) or ""
-    return masked if masked != plain else text
+def safe_to_unmark(text: str, mask: Callable[[str], str | None] = mask_for_api) -> str:
+    """``text`` for words kept with their marks that a view may take off: unchanged, unless taking them off would
+    put a secret together, and then masked, without them."""
+    if not any(mark in text for mark in _MARKS + "#"):
+        return text
+    settled, needed = _settled(mask(text) or "", mask)
+    return settled if needed else text
+
+
+def safe_cut(text: str, limit: int, cut: Callable[[str, int], str] = mask_then_cut) -> str:
+    """``cut(text, limit)`` for the model's words: made safe BEFORE the cut, which would leave part of a secret the
+    marks still split, and checked again after it, because a cut can pair marks that were not a pair."""
+    head = text[: 4 * limit + _HEAD_SPARE]  # what the cut can keep, so a huge reply costs no more than a long one
+    safe = safe_to_unmark(head, loop_text)
+    if safe != head:
+        # The end of a shortened head may hold the start of a secret.
+        text = safe if len(head) == len(text) else safe[: max(len(safe) - _HEAD_SPARE, 0)]
+    return safe_to_unmark(cut(text, limit), loop_text)
 
 
 def shown_answer(text: str | None) -> str:

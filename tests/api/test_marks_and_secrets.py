@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import json
+import random
 
 import pytest
 
 from operon import cli
+from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
+from operon.agent.backends.model_adapter.backend import _stop
+from operon.agent.failure_cause import note_failure
+from operon.agent.running_plan import cut_keeping_plan
+from operon.agent.subtask_planner import _clean as _planner_clean
 from operon.api import frontdoor
-from operon.api.answer_text import plain_answer, safe_to_unmark, shown_answer
 from operon.api.plan_view import plan_field
 from operon.core import vault
-from operon.models.common import RunStatus
+from operon.core.answer_text import plain_answer, safe_cut, safe_to_unmark, shown_answer
+from operon.core.secret_text import cut_without_fragment, mask_for_api, mask_then_cut
+from operon.models.common import RunFailureCause, RunStatus
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState, RunningPlan
 from tests.api.test_frontdoor import _client, _start
@@ -110,3 +117,121 @@ async def test_no_view_of_a_run_shows_the_secret(monkeypatch, tmp_path, words, g
 
     await cli.drive(Client(), {"intent": "x"}, ask=lambda _: "end", out=lines.append, interactive=False, poll_s=0.01)
     assert lines and SECRET not in "\n".join(lines)
+
+
+NESTED = [
+    "it rejects correct *horse* battery and correct `*horse*` battery",
+    "correct `*horse*` battery", "correct ``**horse**`` battery", "correct *`_horse battery_`*",
+]
+_MARK_PAIRS = ["", "", "*", "**", "_", "`", "``", "***"]
+
+
+def _wrapped(rng: random.Random, word: str) -> str:
+    for _ in range(rng.choice([0, 1, 1, 2, 3])):
+        mark = rng.choice(_MARK_PAIRS)
+        word = f"{mark}{word}{mark}"
+    return word
+
+
+def _generated(seed: int = 634, count: int = 1500):
+    rng = random.Random(seed)
+    for _ in range(count):
+        copies = [" ".join(_wrapped(rng, word) for word in SECRET.split()) for _ in range(rng.choice([1, 2, 3]))]
+        start = rng.choice(["", "# ", "- ", "```\n"])
+        yield start + rng.choice([" and ", "\n", ", ", " * "]).join(copies) + rng.choice(["", " now", " *x*", "\n```"])
+
+
+def test_every_result_is_clean_and_stays_clean_however_often_the_marks_come_off() -> None:
+    for text in [*NESTED, *_generated()]:
+        # safe_to_unmark leaves a text alone when the marks change nothing, so its caller masks it as before.
+        for result in (plain_answer(text), mask_for_api(safe_to_unmark(text)), safe_to_unmark(mask_for_api(text))):
+            once = shown_answer(result)
+            assert mask_for_api(once) == once, (text, result)  # the property the page relies on
+            for _ in range(4):
+                assert SECRET not in once, (text, result)
+                once = shown_answer(once)
+
+
+@pytest.mark.parametrize("marked", ["correct *horse* battery", "correct `*horse*` battery", "**correct** horse battery"])
+@pytest.mark.parametrize("cut", [mask_then_cut, cut_without_fragment])
+def test_no_cut_leaves_part_of_a_marked_secret(marked, cut) -> None:
+    limit = 120
+    for offset in range(limit - len(marked) - 2, limit + 3):
+        text = f"{'a' * max(offset - 1, 0)} {marked} is wrong {'and more ' * 30}"
+        shown = safe_cut(text, limit, cut)
+        for _ in range(3):
+            shown = shown_answer(shown)
+            assert "correct horse" not in shown, (offset, shown)
+
+
+def test_a_cut_of_words_with_no_secret_is_todays() -> None:
+    text = "the **shop** is `shut` " * 40
+
+    assert safe_cut(text, 100) == mask_then_cut(text, 100) and safe_cut("**x**", 100) == "**x**"
+
+
+@pytest.mark.parametrize("marked", ["correct *horse* battery", "correct `*horse*` battery"])
+async def test_a_reason_cut_across_the_secret_shows_no_part_of_it(monkeypatch, tmp_path, marked) -> None:
+    """The run saves 500 characters of a give-up's reason: the secret at every place across that cut."""
+    monkeypatch.setenv("OPERON_WAIT_BEFORE_GIVING_UP", "on")
+    set_up_remote(monkeypatch, tmp_path)
+    async with _client() as client, phone(pair_device()) as c:
+        for before in range(500 - len(marked) - 1, 501):
+            monkeypatch.setattr("tests.api.test_give_up_wait_api.WHY", f"{'a' * (before - 17)} {marked} is wrong and more")
+            loop, _ = _make(monkeypatch, tmp_path / str(before))
+            run_id = (await _start(client))["run_id"]
+            await _step(loop, run_id, 2)
+            waiting = (await client.get(f"/app/api/runs/{run_id}")).json()
+            on_phone = (await c.get(f"/remote/api/runs/{run_id}")).json()
+            assert waiting["waiting"]["kind"] == "gave_up"
+            await client.post(f"/app/api/runs/{run_id}/end", json={})
+            report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+            for reply in (waiting, on_phone, report):
+                assert "correct horse" not in json.dumps([_taken_off(reply), reply.get("state_note")]), (before, reply)
+            assert "correct horse" not in shown_answer(frontdoor.format_report(report)), before
+
+
+def _across(limit: int) -> str:
+    """Words whose marked secret lies across a cut at ``limit``."""
+    return f"{'a' * (limit - 20)} correct *horse* battery is wrong {'and more ' * 9}"
+
+
+SAVED_CUTS = {
+    "a stop's rationale": (lambda text: _stop(text, None).rationale, 2000),
+    "a words-only reply": (lambda text: BrowserComputerUseBackend._words_of(
+        {"raw_candidate": {"text_parts": [text]}}), 2000),
+    "the planner's words": (lambda text: _planner_clean(text, 500), 500),
+    "a text-format reply": (lambda text: cut_keeping_plan(text, 500), 500),
+    "the run's saved error": (lambda text: _saved_failure(text), 500),
+}
+
+
+def _saved_failure(text: str) -> str:
+    state = AgentState(run_id="r", intent="i", status=RunStatus.FAILED)
+    note_failure(state, cause=RunFailureCause.MODEL_GAVE_UP, detail=text)
+    return state.failure_detail
+
+
+@pytest.mark.parametrize("site", SAVED_CUTS)
+def test_every_saved_cut_of_the_models_words_is_made_safe_first(site) -> None:
+    saved, limit = SAVED_CUTS[site]
+
+    assert "correct horse" not in shown_answer(saved(_across(limit)))
+
+
+@pytest.mark.parametrize("depth", [6, 40])
+def test_marks_nested_past_every_pass_are_all_taken_off(depth) -> None:
+    opened, closed = " ".join("*_"[i % 2] for i in range(depth)).replace(" ", ""), ""
+    closed = opened[::-1]
+    said = f"it is correct {opened}horse{closed} battery"
+
+    result = mask_for_api(safe_to_unmark(said))
+    for _ in range(depth + 2):
+        assert SECRET not in result
+        result = shown_answer(result)
+
+
+def test_a_huge_reply_with_a_secret_past_the_cut_is_cut_as_today() -> None:
+    text = "word " * 2000 + "correct *horse* battery " + "word " * 2000
+
+    assert safe_cut(text, 500) == mask_then_cut(text, 500)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +28,13 @@ def test_claude_md_files_stay_small_and_import_nothing() -> None:
     for name, path in files.items():
         assert not _too_big(name, len(path.read_bytes())), f"{name} is too long: move detail to docs/ or docs/lessons/"
         assert not _IMPORT.search(path.read_text(encoding="utf-8")), f"{name} imports a file, which loads it every time"
+
+
+def test_claude_md_files_keep_lf_line_endings_on_windows() -> None:
+    # The sizes above are bytes on disk, and a CRLF checkout adds one byte a line (#795).
+    command = ["git", "check-attr", "eol", "--", *_claude_files()]
+    lines = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert lines and all(line.endswith(": eol: lf") for line in lines), lines
 
 
 def test_the_size_check_can_fail() -> None:

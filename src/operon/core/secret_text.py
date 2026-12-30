@@ -963,6 +963,11 @@ def safe_end(text: str, limit: int) -> int:
     return limit
 
 
+def says_more_than_secrets(masked: str) -> bool:
+    """Whether a masked text still holds a letter or digit besides the marks that stand for secrets."""
+    return re.search(r"\w", " ".join(masked.split(REDACTED))) is not None
+
+
 def mask_then_cut(text: str, limit: int) -> str:
     """``text`` cut to ``limit``: unchanged when it fits, else masked before the cut, so a secret across the
     cut leaves no fragment the masker would no longer match (``WITHHELD`` when the secrets cannot be read)."""

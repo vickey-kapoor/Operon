@@ -259,7 +259,8 @@ async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | N
         detail = error_text(error) if error is not None else "The step crashed."
         try:
             # Labelling must never stop the run from being marked failed.
-            note_failure(state, cause=cause_of_error(error) if error is not None else RunFailureCause.RUN_CRASHED, detail=detail)
+            note_failure(state, cause=cause_of_error(error) if error is not None else RunFailureCause.RUN_CRASHED,
+                         detail=detail, error=error)
             append_run_end(
                 loop._run_log_path(run_id),
                 state,

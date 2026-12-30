@@ -9,7 +9,6 @@ import json
 import logging
 import re
 import time
-import unicodedata
 import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
@@ -58,7 +57,7 @@ from operon.agent.intent_check import (
     check_intent,
 )
 from operon.agent.loop_flag import loop_note, record_loop_flag
-from operon.agent.pause_words import pause_words
+from operon.agent.pause_words import pause_words, show_hidden
 from operon.agent.perception import (
     PerceptionLowQualityError,
     PerceptionService,
@@ -611,19 +610,7 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
     line = " ".join(parts)
-    return line if full else _show_hidden(_one_line(line))
-
-
-def _show_hidden(text: str, *, keep: str = "") -> str:
-    """``text`` with control, invisible format and line or paragraph separator characters (Unicode Cc, Cf, Zl and
-    Zp) written as escapes, so ESC, backspace or a bidi override cannot erase or reorder what a person reads
-    (KAN-486). The characters in ``keep`` stay as they are."""
-    return "".join(
-        c.encode("unicode_escape").decode("ascii")
-        if c not in keep and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
-        else c
-        for c in text
-    )
+    return line if full else show_hidden(_one_line(line))
 
 
 def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
@@ -661,7 +648,7 @@ def _one_line(text: str) -> str:
 
 def _plain_line(text: str) -> str:
     """``text`` masked, then on one line with nothing hidden in it."""
-    return _show_hidden(_one_line(_masked_or_withheld(text)))
+    return show_hidden(_one_line(_masked_or_withheld(text)))
 
 
 _INTENT_ARG_CAP = 8000
@@ -849,14 +836,14 @@ def _intent_check_line(
 
 def _question_shown(action: AgentAction) -> str:
     """The model's question as the person reads it: masked, with nothing hidden but its line breaks (KAN-575)."""
-    return _show_hidden(_masked_or_withheld(action.text or ""), keep="\n\t")
+    return show_hidden(_masked_or_withheld(action.text or ""), keep="\n\t")
 
 
 def _question_choices(action: AgentAction) -> list[str]:
     """The model's ready-made answers as they may be offered (KAN-633): all of them as written, or none when masking
     or showing hidden characters would change one, so a button never holds a secret or other words than the model's."""
     choices = action.choices or []
-    shown = [_show_hidden(_masked_or_withheld(choice)) for choice in choices]
+    shown = [show_hidden(_masked_or_withheld(choice)) for choice in choices]
     return list(choices) if shown == choices else []
 
 
@@ -3873,7 +3860,7 @@ class AgentLoop:
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
         # A page can echo what was typed, so masked before the cut; on one line, so it cannot draw a list (KAN-486).
-        shown = _show_hidden(_one_line(_masked_or_withheld(message)))
+        shown = show_hidden(_one_line(_masked_or_withheld(message)))
         shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
@@ -5096,7 +5083,7 @@ class AgentLoop:
             if reason and (step_ctx is None or decision is step_ctx.decision):
                 reason = _masked_or_withheld(reason)
             # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
-            state.pause_reason = _show_hidden(reason or hitl_message, keep="\n\t")
+            state.pause_reason = show_hidden(reason or hitl_message, keep="\n\t")
         state.pause_action = held_words  # KAN-584: every pause sets it, so none outlives its pause
         # KAN-575: every pause sets it, so only the pause that asks keeps a question.
         state.model_question = state.pause_reason if decision.action.tool == ASK_USER else None
@@ -5310,6 +5297,7 @@ class AgentLoop:
             record,
             cause=RunFailureCause.PERCEPTION_FAILED if cause is RunFailureCause.RUN_CRASHED else cause,
             detail=error_text(error),
+            error=error,
         )
         updated = await self.run_store.set_status(record.run_id, RunStatus.FAILED)
         try:

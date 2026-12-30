@@ -14,6 +14,7 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports.openai_compat import (
     ModelTransportError,
 )
+from operon.clients.errors import openai_error_code
 from operon.clients.retry import RetrySchedule, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.secret_text import mask_then_cut
@@ -173,7 +174,11 @@ class OpenAIResponsesClient:
                     await save()
                     await pause(delay)
                     continue
-                raise ModelTransportError(f"OpenAI request failed: {exc}") from exc
+                raise ModelTransportError(
+                    f"OpenAI request failed: {exc}",
+                    timed_out=kind == "timeout",
+                    not_connected=kind == "connection" and isinstance(exc, httpx.TransportError),
+                ) from exc
             except Exception as exc:
                 call.failed(exc)
                 raise
@@ -191,12 +196,18 @@ class OpenAIResponsesClient:
                     await save()
                     await pause(delay)
                     continue
-                raise ModelTransportError(f"OpenAI HTTP {response.status_code}: {mask_then_cut(response.text, 300)}")
+                raise ModelTransportError(
+                    f"OpenAI HTTP {response.status_code}: {mask_then_cut(response.text, 300)}",
+                    status=response.status_code,
+                    error_code=openai_error_code(response.text),
+                )
             try:
                 body = response.json()
             except ValueError as exc:
                 note("unreadable reply", "lost", "unusable", response.status_code)
-                raise ModelTransportError(f"OpenAI reply is not JSON: {mask_then_cut(response.text, 300)}") from exc
+                raise ModelTransportError(
+                    f"OpenAI reply is not JSON: {mask_then_cut(response.text, 300)}", status=response.status_code
+                ) from exc
             reported = body.get("usage") if isinstance(body, dict) else None
             usage = self._usage(reported) if isinstance(reported, dict) and reported else None
             details = body.get("incomplete_details") if isinstance(body, dict) else None
@@ -214,13 +225,18 @@ class OpenAIResponsesClient:
                     await save()
                     await pause(delay)
                     continue
-                raise ModelTransportError(f"OpenAI's answer reached the limit of {MAX_OUTPUT_TOKENS} output tokens")
+                raise ModelTransportError(
+                    f"OpenAI's answer reached the limit of {MAX_OUTPUT_TOKENS} output tokens",
+                    status=response.status_code,
+                )
             if not isinstance(body, dict) or not isinstance(body.get("output"), list) or not body.get("id"):
                 if usage is not None:
                     billed.append(usage)
                 note("no output", "unusable" if _complete(usage) else "lost" if usage is None else "no usage",
                      "unusable", response.status_code)
-                raise ModelTransportError(f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}")
+                raise ModelTransportError(
+                    f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}", status=response.status_code
+                )
             if not _complete(usage):
                 # The answer is used; what it cost is unknown, so it counts as lost.
                 note("no usage", "no usage", "ok", response.status_code)

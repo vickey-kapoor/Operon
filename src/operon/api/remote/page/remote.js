@@ -101,6 +101,10 @@ async function refresh() {
 function render(run) {
   $("run-intent").textContent = run.intent;
   $("run-state").textContent = run.state_label + " (step " + run.step_count + " of " + run.max_steps + ")";
+  const note = run.state_note;
+  $("state-note").hidden = !note;
+  $("state-note-title").textContent = note ? note.title : "";
+  $("state-note-text").textContent = note ? note.text : "";
   const waiting = run.waiting;
   $("waiting").hidden = !waiting;
   if (waiting) {

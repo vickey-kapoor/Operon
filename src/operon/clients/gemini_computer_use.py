@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from operon.clients.errors import ModelClientError, google_error_code
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
@@ -44,13 +45,8 @@ def current_model_override() -> str | None:
     return _model_override.get()
 
 
-class GeminiComputerUseError(RuntimeError):
+class GeminiComputerUseError(ModelClientError):
     """Raised when the Computer Use client cannot complete a request."""
-
-    def __init__(self, message: str, *, status: int | None = None, timed_out: bool = False) -> None:
-        super().__init__(message)
-        self.status = status  # the HTTP status, when the API answered with an error
-        self.timed_out = timed_out  # no answer in time: the request may still be billed
 
 
 class GeminiPromptBlockedError(GeminiComputerUseError):
@@ -273,6 +269,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     last_error = GeminiComputerUseError(
                         f"Gemini Computer Use HTTP error {response.status_code}: {detail}",
                         status=response.status_code,
+                        error_code=google_error_code(detail),
                     )
                     delay = (
                         schedule.next_delay(
@@ -297,7 +294,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     except ValueError as exc:
                         call.record("unusable", status=200)
                         raise GeminiComputerUseError(
-                            f"Gemini Computer Use returned a response that is not JSON: {exc}"
+                            f"Gemini Computer Use returned a response that is not JSON: {exc}",
+                            status=200,
                         ) from exc
                     call.record(self._reply_outcome(body), status=200)
                     return body
@@ -314,7 +312,9 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
             except httpx.TransportError as exc:
                 # Connect failures and dropped keep-alive connections (an HTTP/2
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
-                last_error = GeminiComputerUseError(f"Gemini Computer Use connection failed: {exc!r}")
+                last_error = GeminiComputerUseError(
+                    f"Gemini Computer Use connection failed: {exc!r}", not_connected=True
+                )
                 delay = schedule.next_delay()
                 call.record("connection", wait_s=delay)
                 if delay is None:
@@ -348,14 +348,16 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                         f"Gemini Computer Use response did not include any candidates.{detail}",
                         block_reason=str(block_reason),
                     )
-            raise GeminiComputerUseError(f"Gemini Computer Use response did not include any candidates.{detail}")
+            raise GeminiComputerUseError(
+                f"Gemini Computer Use response did not include any candidates.{detail}", status=200
+            )
         first_candidate = candidates[0]
         content = first_candidate.get("content")
         if not isinstance(content, dict):
-            raise GeminiComputerUseError("Gemini Computer Use candidate content was missing.")
+            raise GeminiComputerUseError("Gemini Computer Use candidate content was missing.", status=200)
         parts = content.get("parts")
         if not isinstance(parts, list) or not parts:
-            raise GeminiComputerUseError("Gemini Computer Use candidate parts were missing.")
+            raise GeminiComputerUseError("Gemini Computer Use candidate parts were missing.", status=200)
 
         texts = [
             part.get("text", "").strip()

@@ -1386,3 +1386,52 @@ async def test_the_live_step_line_shows_a_stops_answer_without_marks() -> None:
         f'    3. stop "{("word " * 20)[:80]}"',
         "    4. stop  (failed)",
     ]
+
+
+BAD = "x\x1b[2J\u202e\r\ny"
+JOINED = "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"
+
+
+async def test_the_live_lines_of_a_run_hold_nothing_hidden() -> None:
+    """KAN-635: the step line, the stop text, a pause and a plan step are model or page text."""
+    waiting = {"kind": "plan", "gate": None, "reason": BAD}
+    steps = [{"step": 1, "ok": True, "action": f"click '{BAD}' {JOINED}", "action_type": "click"},
+             {"step": 2, "ok": True, "action": "stop", "action_type": "stop", "text": BAD}]
+
+    class Client(_FakeClient):
+        async def start(self, payload):
+            return {"run_id": "r1", "environment": "browser", "permission_mode": "ask", "recent_steps": steps,
+                    "done": False, "in_takeover": False, "waiting": waiting, "plan": {"steps": [{"text": BAD}]}}
+
+    replies, lines, prompts = iter(["e", "", ""]), [], []
+
+    def ask(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(replies)
+
+    await cli.drive(Client(), {"intent": "x"}, ask=ask, out=lines.append, poll_s=0.01)
+
+    printed = "".join(lines + prompts)
+    assert not {"\x1b", "\u202e", "\r"} & set(printed) and "\\x1b[2J\\u202e" in printed
+    step_lines = [line for line in lines if line.startswith(("    1.", "    2."))]
+    assert len(step_lines) == 2 and not any("\n" in line for line in step_lines) and JOINED in step_lines[0]
+
+
+def test_the_list_of_interrupted_runs_holds_nothing_hidden(monkeypatch, capsys) -> None:
+    class Client:
+        async def interrupted(self):
+            return [{"run_id": "r1", "environment": "browser", "step_count": 1, "intent": f"{BAD} {JOINED}"}]
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "_checkpoint_client", lambda *a, **k: Client())
+
+    assert cli.main(["runs", "--interrupted", "--request"]) == 0
+    out = capsys.readouterr().out
+    assert not {"\x1b", "\u202e", "\r"} & set(out) and f"x\\x1b[2J\\u202e y {JOINED}" in out
+
+
+def test_an_error_is_printed_with_nothing_hidden(capsys) -> None:
+    cli._print_error("operon run", RuntimeError(BAD))
+    assert capsys.readouterr().err == "operon run: x\\x1b[2J\\u202e\ny\n"

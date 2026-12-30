@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from operon.models.common import RunFailureCause, RunStatus, RunTaskRequest, StopReason
+from operon.models.common import (
+    ModelErrorKind,
+    RunFailureCause,
+    RunStatus,
+    RunTaskRequest,
+    StopReason,
+)
 from operon.models.state import AgentState, PauseAction
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
@@ -16,6 +22,7 @@ ENDED_VALUES: dict[str, object] = {
     "stop_reason": StopReason.MAX_STEP_LIMIT_REACHED,
     "failure_cause": RunFailureCause.OTHER,
     "failure_detail": "it broke",
+    "model_error_kind": ModelErrorKind.NOT_REACHED,
     "ended_at": datetime(2026, 1, 1, tzinfo=UTC),
     "words_only_streak": 2,
     "pause_reason": "Approve to go on",
@@ -48,6 +55,7 @@ EXPECTED_ENDING_FIELDS = {
     "stop_reason",
     "failure_cause",
     "failure_detail",
+    "model_error_kind",
     "ended_at",
     "words_only_streak",
     "pause_reason",

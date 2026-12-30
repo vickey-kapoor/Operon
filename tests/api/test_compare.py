@@ -7,16 +7,19 @@ import json
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import httpx
 import pytest
 
+from operon.agent import abilities
 from operon.agent.policy.thin import OwnDoneVerifier
 from operon.api import compare, frontdoor, ws_stream
 from operon.api.runtime import loops
 from operon.api.server import app
 from operon.core import vault
+from operon.core.runtime import current_runtime
 from operon.models import task_model
 from operon.models.common import RunFailureCause, RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -330,6 +333,51 @@ async def test_a_batch_differs_by_what_its_own_actions_typed_and_where(runs) -> 
     assert (await _compared(a, far))["differ_from"] == 0
     other = await runs.make([batch(10, "zoo"), _done()], permission_mode="auto")
     assert (await _compared(a, other))["differ_from"] == 0
+
+
+async def test_a_batch_inside_a_batch_differs_by_what_it_typed_and_where(runs) -> None:
+    def nested(x: int, text: str) -> AgentAction:
+        inner = AgentAction(action_type=ActionType.BATCH, actions=[_click(x, 20), AgentAction(action_type=ActionType.TYPE, text=text)])
+        return AgentAction(action_type=ActionType.BATCH, actions=[inner])
+
+    a = await runs.make([nested(10, "museum"), _done()], permission_mode="auto")
+    same = await runs.make([nested(15, "museum"), _done()], permission_mode="auto")
+    far = await runs.make([nested(200, "museum"), _done()], permission_mode="auto")
+    other = await runs.make([nested(10, "zoo"), _done()], permission_mode="auto")
+
+    assert (await _compared(a, same))["differ_from"] is None
+    assert (await _compared(a, far))["differ_from"] == 0
+    assert (await _compared(a, other))["differ_from"] == 0
+
+
+@pytest.mark.parametrize(("ran_on", "today_on_host", "on"), [
+    ("live", False, True),  # ran on this PC; the server now points at a container
+    ("linux-container", True, False),  # ran on a container; the server now points at this PC
+    (None, False, True),  # names no provider: this PC, never today's setting
+])
+async def test_an_old_desktop_run_is_read_by_the_machine_it_ran_on(runs, monkeypatch, ran_on, today_on_host, on) -> None:
+    a, b = await runs.make([_done()]), await runs.make([_done()])
+    for run_id, change_note in ((a, False), (b, True)):
+        path = runs.root / run_id / "settings.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved.update({"OPERON_CHANGE_NOTE": change_note, "OPERON_ENVIRONMENT": ran_on})
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    record = await runs.loop.run_store.get_run(b)
+    record.abilities = {"change_note": True}
+    await runs.loop.run_store.save_state(record)
+    view = runs.loop
+    monkeypatch.setattr(loops, "desktop_loop_holds_run", lambda run_id: True)
+    monkeypatch.setattr(loops, "loop_for_run", lambda run_id: None)
+    monkeypatch.setattr(loops, "desktop_read_view", lambda: view)
+    monkeypatch.setattr(current_runtime(), "desktop_provider", SimpleNamespace(runs_on_host=today_on_host))
+    label = abilities.named({"change_note": True})[0]["name"]
+
+    changes = (await _compared(a, b))["second"]["changes"]
+    report = await frontdoor.build_report(b)
+
+    assert report["environment"] == "desktop"
+    assert (label in report["abilities"]) is on
+    assert bool(changes) is on
 
 
 async def test_a_tool_a_safety_rule_dropped_never_reads_as_on(runs) -> None:

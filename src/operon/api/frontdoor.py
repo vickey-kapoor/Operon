@@ -767,7 +767,7 @@ def _abilities_field(loop, record, environment: str) -> dict[str, list]:
     return {
         "abilities": abilities.used(
             saved, environment=environment, model=record.model,
-            on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+            on_host=_loops.run_was_on_host(environment, saved),
         ),
         "abilities_changed": abilities.named(record.abilities_changed or {}),
     }

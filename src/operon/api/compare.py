@@ -19,7 +19,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from operon.agent import abilities
 from operon.agent.pause_words import shown_lines
-from operon.api import frontdoor, run_state
+from operon.api import frontdoor, run_state, step_feed
 from operon.api.observer import build_run_bundle
 from operon.api.runtime import loops as _loops
 from operon.core.answer_text import plain_answer
@@ -75,7 +75,7 @@ async def _column(run_id: str) -> dict[str, Any]:
     saved = await asyncio.to_thread(_saved_settings, loop.run_store.root_dir, run_id)
     tools = await asyncio.to_thread(
         abilities.recorded, saved, record.abilities, environment=environment, model=record.model,
-        on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+        on_host=_loops.run_was_on_host(environment, saved),
     )
     mode = record.permission_mode
     mode_field = Settings.env_names()["permission_mode"]
@@ -92,7 +92,7 @@ async def _column(run_id: str) -> dict[str, Any]:
             "seconds": _seconds(seconds_of.get(number)), "screenshot_url": row["screenshot_url"],
         })
         ran = acted.get(number)
-        leaves = (ran.actions or [ran]) if ran is not None else []  # a batch's own actions
+        leaves = step_feed.action_leaves(ran) if ran is not None else []  # a batch's own, nested ones too
         marks.append((
             row["action_type"], _SPOT_WORDS.sub("", row["label"] or ""),
             # What was typed, a batch's own included. As typed, not masked: compared here and never sent.

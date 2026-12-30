@@ -323,12 +323,12 @@ def _label(
     return f"{text}; nothing was done" if skipped else text
 
 
-def _leaves(action: Any) -> list[Any]:
+def action_leaves(action: Any) -> list[Any]:
     if action.action_type is not ActionType.BATCH:
         return [action]
     found: list[Any] = []
     for child in getattr(action, "actions", None) or []:
-        found.extend(_leaves(child))
+        found.extend(action_leaves(child))
     return found
 
 
@@ -351,7 +351,7 @@ def _batch_label(action: Any, controls: dict[str, tuple[str, str]], executed: An
     outputs: dict[int, Any] = {}
     if executed is not None:
         # Outputs are saved in the order the tool calls ran, as ``_tool_cards`` reads them.
-        tools = [leaf for leaf in _leaves(action) if leaf.action_type is ActionType.TOOL]
+        tools = [leaf for leaf in action_leaves(action) if leaf.action_type is ActionType.TOOL]
         outputs = {id(leaf): out for leaf, out in zip(tools, getattr(executed, "tool_outputs", None) or [])}
         children, unrun, untyped, unfinished = ran_leaves(executed)
         if getattr(executed, "success", None) is False and unfinished is None and not unrun:
@@ -442,7 +442,7 @@ def _ran_text(ctx: FeedContext, tool: str, args: dict[str, Any]) -> str:
 def _tool_cards(ctx: FeedContext, entry: Any) -> list[dict[str, Any]]:
     executed = entry.executed_action
     outputs = getattr(executed, "tool_outputs", None) or []
-    leaves = [leaf for leaf in _leaves(executed.action) if leaf.action_type is ActionType.TOOL]
+    leaves = [leaf for leaf in action_leaves(executed.action) if leaf.action_type is ActionType.TOOL]
     approval = "needed" if entry.step_index in ctx.approved_steps else "not_needed"
     cards = []
     for index, out in enumerate(outputs):

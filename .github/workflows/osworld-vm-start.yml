@@ -2,9 +2,11 @@
 # (KAN-511): osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml, osworld-full-bench.yml and the sanity test
 # (sanity.yml, KAN-605) call it. It is only ever called, never started by itself.
 #
-# It checks the model keys and tokens, picks a label for this run, signs in to Google Cloud, starts the VM and puts a
-# one-job (JIT) runner on it (KAN-195). The job waits for Vickey's Approve in the `paid-runs` environment (KAN-282),
-# because the VM bills from here on (about $0.20 an hour). osworld-vm-stop.yml stops it.
+# It checks the model keys and tokens, signs in to Google Cloud, starts the VM and puts a one-job (JIT) runner on it
+# (KAN-195), under the label the caller's free check job picked. The job waits for Vickey's Approve in the `paid-runs`
+# environment (KAN-282), because the VM bills from here on (about $0.20 an hour). The caller's job on the VM waits in
+# `paid-runs` at the same time, so one click approves both (KAN-471). osworld-vm-stop.yml stops the VM; a start that
+# fails or is cancelled stops it here too.
 #
 # Google's sign-in trusts only this file and osworld-vm-stop.yml on main (infra/gcp/variables.tf):
 # a job's identity is the file the job is written in, so the callers need no entry there.
@@ -15,6 +17,9 @@ on:
     inputs:
       # Only used to ask for the right provider's key.
       model: {type: string, default: ""}
+      # The label of this run's one-job runner, picked by the caller's check job so the caller's job on the VM can wait
+      # for it from the start (KAN-471).
+      runner_label: {type: string, required: true}
       # OSWorld's planner model (KAN-516), when it has one: it needs ANTHROPIC_API_KEY whatever the screen model is.
       planner: {type: string, default: ""}
       # "true": the run also needs HF_TOKEN (OSWorld 2.0 downloads its gated tasks with it).
@@ -30,10 +35,6 @@ on:
       RUNNER_ADMIN_TOKEN: {required: false}
       # Only whether it is set is read here.
       HF_TOKEN: {required: false}
-    outputs:
-      runner_label:
-        description: "The label of this run's one-job runner (empty in a dry run)"
-        value: ${{ jobs.start-vm.outputs.runner_label }}
 
 permissions:
   contents: read
@@ -44,8 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     # A VM's first start installs Docker and the runner before it takes the runner (RUNNER_ONLINE_TIMEOUT below).
     timeout-minutes: 25
-    # Waits for Vickey's Approve (KAN-282) before the VM, which costs per hour, is started. Once it is up, the benchmark
-    # job waits for a second Approve while the VM bills: approve it right away, or Reject to stop the VM.
+    # Waits for Vickey's Approve (KAN-282) before the VM, which costs per hour, is started. The benchmark job waits in
+    # the same environment at the same time, so that one click covers it too (KAN-471).
     environment: paid-runs
     permissions:
       contents: read
@@ -54,8 +55,6 @@ jobs:
       VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
       GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
-    outputs:
-      runner_label: ${{ steps.label.outputs.label }}
     steps:
       # An empty key or runner token fails here, before the VM starts and bills. The keys are in this step's env only, and a
       # provider's key is there only when the run uses that provider's model, as its screen model or (Anthropic) as its
@@ -89,23 +88,27 @@ jobs:
           if [ -n "$missing" ]; then
             echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
           fi
+      # The benchmark job already waits for this label, so a wrong one must fail before the VM starts and bills.
+      - name: Check the runner label
+        if: inputs.dry_run != 'true'
+        env:
+          RUNNER_LABEL: ${{ inputs.runner_label }}
+        run: |
+          if ! [[ "$RUNNER_LABEL" =~ ^operon-osworld-[0-9]+-[0-9]+-[0-9a-f]{12}$ ]]; then
+            echo "::error::runner_label must be operon-osworld-<run id>-<attempt>-<12 hex characters>: the VM was not started"; exit 1
+          fi
       # A dry run needs no code.
       - if: inputs.dry_run != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      # A label only this run's one-job runner has. run_id and run_attempt belong to the caller when this is a
-      # batch cell, so several cells share them and the id is public: the random part keeps cells apart and unguessable.
-      - name: Pick this run's runner label
-        if: inputs.dry_run != 'true'
-        id: label
-        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
       # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
       # start, stop and hand a runner script to this one VM, and Google gives it only to jobs of the files listed in
       # infra/gcp/variables.tf on main: this one and osworld-vm-stop.yml. Also in a dry run, so
       # the next step proves for $0 that Google trusts this file.
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        id: google
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
@@ -138,7 +141,7 @@ jobs:
       - name: Start a one-job runner on the VM
         if: inputs.dry_run != 'true'
         env:
-          RUNNER_LABEL: ${{ steps.label.outputs.label }}
+          RUNNER_LABEL: ${{ inputs.runner_label }}
           GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VM_CLOUD: gcp
@@ -153,3 +156,8 @@ jobs:
         if: inputs.dry_run == 'true'
         run: |
           echo "Dry run: the model keys are present in the paid-runs environment and Google accepted the sign-in; the VM was not started and no model was called. The runner token is not checked in a dry run." >> "$GITHUB_STEP_SUMMARY"
+      # KAN-471: the benchmark job is already approved and queued, so a start that fails or is cancelled must not leave
+      # the VM billing. Nothing to do before the sign-in: nothing was started.
+      - name: Stop the VM when the start did not finish
+        if: (failure() || cancelled()) && inputs.dry_run != 'true' && steps.google.outcome == 'success'
+        run: gcloud compute instances stop "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"

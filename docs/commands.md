@@ -21,6 +21,8 @@ The full list, as typed on Windows:
 .venv\Scripts\operon serve
 .venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan] [--model ID]
 .venv\Scripts\operon run --request "task"
+# --model ID: a Gemini, Claude or GPT model for this task (the ids are in /app/api/defaults). Claude and GPT need their
+# own key (`operon keys set ANTHROPIC_API_KEY` or OPENAI_API_KEY, or .env) and work from the screen only (no files).
 .venv\Scripts\operon open [--run RUN_ID]   # KAN-389: open the Run room page (start and watch a run) in the browser; the key goes in the URL fragment, never printed
 .venv\Scripts\operon app [--port N] [--start-with-windows on|off]   # KAN-405: the Run room in its own pywebview window (pip install operon-agent[app]); starts and stops the API on loopback
 # KAN-103 part 2 (OPERON_SECRETS=on): the model types {{secret:NAME}} and never sees the value; the value is asked for hidden
@@ -74,7 +76,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
 # The one exception (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): the sanity test, 15 tasks of our own on real
 # models (documents, web, spreadsheets, files, judgment; easy, medium, hard; browser and desktop), on the Google Cloud VM
-# (sanity.yml, by hand after her OK, two Approve clicks). It is that day's one paid run, needs Vickey's OK and Approve
+# (sanity.yml, by hand after her OK, one Approve click). It is that day's one paid run, needs Vickey's OK and Approve
 # each time, and is never a public score or on the leaderboard.
 # The second exception (KAN-603): the live Run room tasks, a UI test of the app with three real models on made-up local
 # pages (run-room-live.yml, by hand after her OK and Approve, capped at $0.50;

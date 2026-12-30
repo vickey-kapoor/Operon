@@ -674,7 +674,8 @@ def test_services_declare_the_tools_and_the_loop_wraps_the_executor(monkeypatch)
     inner = FakeExecutor()
     assert isinstance(loops._with_tools(inner, Config()), ToolExecutor)
     monkeypatch.setenv("OPERON_TOOLS", "off")
-    assert loops._with_tools(inner, Config()) is inner
+    off = loops._with_tools(inner, Config())  # wrapped all the same, since a task may have its own tools (KAN-639)
+    assert isinstance(off, ToolExecutor) and off.runner.tools == ()
 
 
 async def test_the_thin_policy_passes_a_tool_call_through(tmp_path: Path) -> None:

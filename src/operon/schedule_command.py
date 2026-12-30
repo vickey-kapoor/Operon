@@ -24,7 +24,11 @@ def _line(entry: dict[str, Any]) -> str:
         last += f" (run {entry['last_run_id']})"
     if entry["last_error"]:
         last += f": {entry['last_error']}"
-    return f"{entry['id']}  {when:<16}  {every:<6}  {entry['intent'][:60]}  last: {last}"
+    tools = ""
+    if "tools_on" in entry:  # KAN-639: the task has its own tools
+        on, changed = entry["tools_on"], entry["tools_changed"]
+        tools = f"  {on} {'tool' if on == 1 else 'tools'} on" + (f", {changed} changed" if changed else "")
+    return f"{entry['id']}  {when:<16}  {every:<6}  {entry['intent'][:60]}{tools}  last: {last}"
 
 
 async def _call(args: argparse.Namespace) -> int:

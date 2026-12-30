@@ -1,6 +1,6 @@
 """The report of the nine Run room tasks (KAN-603): what each system's test run saves, and the one page made of it.
 
-Stdlib only: the CI job that merges the three systems' results runs this file with the system's ``python3``.
+Stdlib only: the CI job that merges the two systems' results runs this file with the system's ``python3``.
 Nothing is saved unless ``OPERON_RUN_ROOM_REPORT`` names a folder. Usage for the merge::
 
     python3 tests/run_room_report.py <folder with the downloaded results> <out.html>
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 ENV_VAR = "OPERON_RUN_ROOM_REPORT"
-SYSTEMS = ("Linux", "Windows", "Mac")
+SYSTEMS = ("Linux", "Windows")
 WIDE, PHONE = 1280, 360
 # id -> (level, the task as it is typed in the Run room)
 TASKS: dict[str, tuple[str, str]] = {
@@ -141,7 +141,7 @@ def merge(source: Path, out: Path, *, columns: Sequence[str] = SYSTEMS, intro: s
           cell: Callable[[str, str, int], str] | None = None) -> None:
     """Write one self-contained page with every task under every column. What is missing says "no result".
 
-    The free report's columns are the three systems and its cells are read from ``source``. The live run
+    The free report's columns are the two systems and its cells are read from ``source``. The live run
     (``evals.run_room_live``) gives its own columns and ``cell(column, task, width)``, at the wide size only."""
     rows = [(task, WIDE) for task in TASKS]
     if cell is None:

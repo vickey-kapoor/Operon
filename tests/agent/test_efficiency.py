@@ -443,3 +443,71 @@ def test_run_efficiency_counts_a_row_whose_text_holds_an_odd_line_mark(tmp_path)
     action = AgentAction(action_type=ActionType.TYPE, text=mark)
     append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
     assert run_efficiency(tmp_path)["total_steps"] == 1
+
+
+async def test_kan_643_step_timing_is_saved_before_the_run_reads_as_ended(tmp_path, monkeypatch) -> None:
+    from evals import harness
+    from operon.agent.loop import AgentLoop
+    from operon.models.common import RunStatus, RunTaskRequest, StepRequest
+
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
+    scenario = cu_click_then_done()
+    world = harness._World(scenario, tmp_path)
+    loop, _executor, _client = harness._build_loop(scenario, world, tmp_path)
+    run = await loop.start_run(RunTaskRequest(intent=scenario.intent, max_steps=5))
+    seen: list[tuple[int, int]] = []  # (timing files, steps) once the run reads as ended
+    original = AgentLoop._cleanup_completed_run
+
+    async def spy(self, run_id) -> None:
+        record = await self.run_store.get_run(run_id)
+        seen.append((len(list((tmp_path / "runs" / run_id).glob("step_*/step_timing.json"))), record.step_count))
+        await original(self, run_id)
+
+    monkeypatch.setattr(AgentLoop, "_cleanup_completed_run", spy)
+    status = RunStatus.RUNNING
+    while status is RunStatus.RUNNING:
+        status = (await loop.step_run(StepRequest(run_id=run.run_id))).status
+    assert status is RunStatus.SUCCEEDED
+    assert len(seen) == 1 and seen[0][0] == seen[0][1]
+
+
+async def test_kan_643_an_ended_runs_score_waits_for_queued_writes(tmp_path, monkeypatch) -> None:
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from operon.models.common import RunStatus
+    from operon.store import background_writer
+
+    monkeypatch.setattr(background_writer.bg_writer, "_sync", False)
+    (tmp_path / "r").mkdir()
+    (tmp_path / "r" / "run.jsonl").write_text(json.dumps(_step(CLICK_A)) + "\n", encoding="utf-8")
+    release = threading.Event()
+    background_writer._thread_pool.submit(release.wait, 10)  # holds the writer thread
+    background_writer.bg_writer.enqueue(tmp_path / "r" / "step_1" / "step_timing.json", '{"total_ms": 2500}')
+    run = SimpleNamespace(run_id="r", efficiency=None, status=RunStatus.SUCCEEDED)
+    answer = asyncio.create_task(efficiency_for_response(run, SimpleNamespace(root_dir=tmp_path)))
+    try:
+        await asyncio.wait({answer}, timeout=0.3)
+    finally:
+        release.set()
+    result = await answer
+    assert result is not None and result["wall_seconds"] == 2.5
+
+
+async def test_kan_643_a_stuck_write_does_not_hold_up_the_score(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from operon.agent import efficiency
+    from operon.models.common import RunStatus
+
+    async def stuck() -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(efficiency.bg_writer, "flush", stuck)
+    monkeypatch.setattr(efficiency, "FLUSH_TIMEOUT_S", 0.01)
+    (tmp_path / "r").mkdir()
+    run = SimpleNamespace(run_id="r", efficiency=None, status=RunStatus.FAILED)
+    result = await asyncio.wait_for(efficiency_for_response(run, SimpleNamespace(root_dir=tmp_path)), 10)
+    assert result is not None and result["total_steps"] == 0

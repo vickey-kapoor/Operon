@@ -11,16 +11,18 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
+from operon.agent import abilities as task_abilities
 from operon.agent.backends.model_adapter.registry import (
     ModelRegistryError,
     resolve_profile,
 )
+from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import frontdoor
 from operon.api.runtime import loops as _loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api
-from operon.core.settings import get_settings
+from operon.core.settings import HELPER_MODELS, get_settings
 from operon.environments import get_provider
 from operon.models import task_model
 from operon.models.catalog import catalog
@@ -54,30 +56,41 @@ def unpriced_model(environment: str, model: str | None = None) -> str | None:
         elif profile.pricing.input_per_mtok is None or profile.pricing.output_per_mtok is None:
             return profile.model
     else:
-        models.append(("gemini", model or config.primary_model))
-    if settings.subtask_planner:
-        models.append(("anthropic", settings.subtask_planner_model))
-    if settings.done_check:
-        models.append(("gemini", settings.done_check_model))
-    if settings.intent_check:
-        models.append(("gemini", settings.intent_check_model))
-    if settings.lessons:
-        models.append(("gemini", settings.lesson_model))
+        chosen = model or config.primary_model
+        if task_model.provider_of(environment, chosen) == "gemini":
+            models.append(("gemini", chosen))
+        elif task_model.prices(environment, chosen) is None:  # KAN-626: a Claude or GPT model
+            return chosen
+    models.extend(
+        (company, getattr(settings, setting)) for flag, (company, setting) in HELPER_MODELS.items()
+        if getattr(settings, flag))
     for provider, name in models:
         if catalog().price(provider, name.strip().lower(), price_date()) is None:
             return name
     return None
 
 
-def refusal(environment: str, max_cost_usd: float | None, model: str | None = None) -> str | None:
-    """Why a task must not be scheduled or started unattended, or None. ``model`` is the task's chosen one."""
+def refusal(
+    environment: str, max_cost_usd: float | None, model: str | None = None,
+    abilities: dict[str, bool] | None = None, permission_mode: str | None = None,
+) -> str | None:
+    """Why a task must not be scheduled or started unattended, or None. ``model`` is the task's chosen one,
+    ``abilities`` its own choice (KAN-639)."""
     if model is not None and (refused := task_model.refusal(environment, model)):
+        return refused
+    if abilities and get_settings().is_benchmark_run:
+        return "A benchmark run uses the settings of this computer."
+    if abilities and (refused := task_abilities.refusal(
+        abilities, environment=environment, model=model, mode=resolve_permission_mode(permission_mode).value,
+        on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+    )):
         return refused
     limit = get_settings().max_task_usd if max_cost_usd is None else max_cost_usd
     if not limit:
         return "A scheduled task needs a dollar limit: give one, or set OPERON_MAX_TASK_USD above 0."
     try:
-        unpriced = unpriced_model(environment, model)
+        with task_abilities.choice_scope(abilities, permission_mode):  # the extra models the task turns on
+            unpriced = unpriced_model(environment, model)
     except ModelRegistryError as exc:
         return error_for_api(exc)
     if unpriced is not None:
@@ -166,7 +179,10 @@ class Scheduler:
         error: str | None = None
         run_id: str | None = None
         try:
-            error = refusal(entry.environment, entry.max_cost_usd, entry.model)
+            error = refusal(
+                entry.environment, entry.max_cost_usd, entry.model, task_abilities.own_choice(entry),
+                entry.permission_mode,
+            )
             if error is None and (
                 await asyncio.to_thread(holds_stored_value, entry.intent)
                 or await asyncio.to_thread(holds_stored_value, entry.start_url)
@@ -176,6 +192,7 @@ class Scheduler:
                 request = RunTaskRequest(
                     intent=entry.intent, start_url=entry.start_url, max_steps=entry.max_steps,
                     permission_mode=entry.permission_mode, mode="batch", model=entry.model,
+                    abilities=task_abilities.own_choice(entry),
                     max_cost_usd=get_settings().max_task_usd if entry.max_cost_usd is None else entry.max_cost_usd,
                 )
                 # A run may have begun during the awaits above. No await from this check to ``begin_run``,

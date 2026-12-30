@@ -183,7 +183,7 @@ OSWorld's desktop on the shared Google Cloud VM and checks each with plain code.
 before a paid benchmark; a failed medium or hard one is information about the model, not a sign that something is broken.
 It is never a public score: the dashboard records only its cost, and it is never on the leaderboard or compared with
 OSWorld numbers. A run with all three models is estimated, never measured, at $1 to $2 of model credits (cap $2 at most)
-plus about $0.50 to $1 of machine time. It needs two Approve clicks. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
+plus about $0.50 to $1 of machine time. It needs one Approve click. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
 The other is "Run the Run room with live models (paid)" (`run-room-live.yml`, KAN-603), started by hand after Vickey's OK
 with one Approve click: nine tasks done in the app's page with Gemini, Claude and GPT on made-up local pages. It is a UI
@@ -391,7 +391,8 @@ cost cap, a public benchmark or grounding run whose score fell past the drop thr
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. Scores are imported only from runs on `main` of this repository: a run on another
 branch or from a fork has no report imported (only its cost record is saved). The dashboard's Cost tab shows what Operon is charged each
-month, typed into the bill storage (KAN-514); it does not count test runs. See
+month, typed into the bill storage (KAN-514), with the billed Google Cloud, Azure and Gemini amounts in place of the
+typed ones once recorded (KAN-545); it does not count test runs. See
 [dashboard/README.md](../dashboard/README.md).
 
 ## Azure desktop runner

@@ -112,7 +112,7 @@ def _home(page, expect) -> None:
     expect(task).to_be_focused()
     assert "/app/runs/" not in page.url
 
-    # the walk: task, "+", Options, the model if it can be picked, the arrow
+    # the walk: task, "+", Options, Tools (KAN-639), the model if it can be picked, the arrow
     page.keyboard.press("Tab")
     expect(plus).to_be_focused()
     page.keyboard.press("Enter")
@@ -129,6 +129,8 @@ def _home(page, expect) -> None:
     expect(plus).to_be_focused()
     page.keyboard.press("Tab")
     expect(options).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(page.locator("#tools-btn")).to_be_focused()
     page.keyboard.press("Tab")
     if page.locator("#model-select").is_visible():
         expect(page.locator("#model-select")).to_be_focused()

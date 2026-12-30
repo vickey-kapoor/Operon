@@ -1,5 +1,5 @@
-// GET /api/bill: what Operon is charged each month (KAN-514). The typed bill comes from Global Config; the Google and
-// Azure costs the clouds billed come from the database (KAN-545) and replace the typed ones.
+// GET /api/bill: what Operon is charged each month (KAN-514). The typed bill comes from Global Config; the Google, Azure
+// and Gemini costs the clouds billed come from the database (KAN-545) and replace the typed ones.
 import { db, handle } from "../server/db.js";
 import { readBill, withCloud } from "../server/bill.js";
 

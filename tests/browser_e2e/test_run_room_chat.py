@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, say
-from .run_room_server import KEY, open_options, serve_run_room
+from .run_room_server import KEY, open_options, press_yes, serve_run_room
 from .site import grid_point
 
 # One grey pixel: the page needs a picture to lay out, not a screen.
@@ -249,6 +249,31 @@ def test_the_history_and_the_larger_picture_work_from_the_keyboard(
             browser.close()
 
 
+def test_closing_the_larger_picture_leaves_the_focus_where_the_person_put_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    with serve_run_room(tmp_path, monkeypatch, []) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1366, "height": 700}).new_page()
+            _open_long_run(page, url)
+            page.locator("#expand").press("Enter")
+            expect(page.locator("#large #stage")).to_be_visible()
+            # The close event comes later than close(), so the focus moves in between every time.
+            page.evaluate("""() => new Promise((done) => {
+                const large = document.getElementById("large");
+                large.addEventListener("close", () => done(), { once: true });
+                large.close();
+                document.getElementById("message-input").focus();
+            })""")
+            expect(page.locator("#frame #stage")).to_be_attached()
+            expect(page.locator("#message-input")).to_be_focused()
+        finally:
+            browser.close()
+
+
 def test_one_walk_from_home_to_the_answer(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
     from playwright.sync_api import expect, sync_playwright
 
@@ -277,8 +302,7 @@ def test_one_walk_from_home_to_the_answer(tmp_path: Path, site, monkeypatch: pyt
             question_card = page.locator(".question-card")
             deadline = time.monotonic() + 30
             while not question_card.count() and time.monotonic() < deadline:
-                if yes.count() and yes.is_enabled():
-                    yes.click()
+                press_yes(page)
                 page.wait_for_timeout(200)
             expect(page.locator("#ask-title")).to_have_text(question)
 
@@ -292,8 +316,7 @@ def test_one_walk_from_home_to_the_answer(tmp_path: Path, site, monkeypatch: pyt
             answer = page.locator("#ended-answer")
             deadline = time.monotonic() + 40
             while not answer.is_visible() and time.monotonic() < deadline:
-                if yes.count() and yes.is_enabled():
-                    yes.click()
+                press_yes(page)
                 page.wait_for_timeout(200)
             expect(answer).to_have_text(ANSWER)
             expect(page.locator("#status-pill")).to_have_text("Finished")

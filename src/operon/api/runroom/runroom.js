@@ -2330,6 +2330,9 @@
     largeOpener = null;
     $("frame").appendChild($("stage"));
     showPicture();
+    // The close event comes after the browser gave the focus back, and the person may have moved on since.
+    var now = document.activeElement;
+    if (now !== opener && !nowhere(now)) return;
     opener.focus();
     keepFocus(opener); // hidden by now: on to the message box
   }

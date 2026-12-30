@@ -187,6 +187,7 @@ def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
     assert out["endings"][0] == {
         # The row is titled "Gave up", so its reason does not say it again (KAN-634).
         "row": ["it needs a login"], "details": ["it needs a login"],
+        "mark": ["\u00b7"], "said": ["Stopped"],  # never the green tick of a step that worked
     }
     # The report holds the reason in full once, as the error, so it is not repeated as the last words.
     assert out["gave_up"]["error"] == [GAVE_UP] and out["gave_up"]["said"] == []
@@ -194,5 +195,5 @@ def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
 
 
 def test_a_silent_ending_has_no_answer_line(out: dict) -> None:
-    assert out["endings"][1] == {"row": [], "details": []}
+    assert out["endings"][1] == {"row": [], "details": [], "mark": ["\u2713"], "said": ["Done"]}
     assert out["silent"] == ["Operon finished this task", True]

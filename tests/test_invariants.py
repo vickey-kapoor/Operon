@@ -948,7 +948,6 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
 # KAN-433: run state and run-log rows hold typed text, so only operon/store/masked.py turns them into JSON. The files
 # listed here may call ``model_dump_json`` for what they write themselves: usage totals and memory records.
 _DUMP_JSON_ALLOWED = {
-    "operon/agent/_agent_utils.py": "usage",
     "operon/agent/backends/browser_claude_computer_use.py": "total",
     "operon/agent/backends/browser_computer_use.py": "usage",
     "operon/agent/backends/model_adapter/backend.py": "usage",

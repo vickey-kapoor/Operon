@@ -103,7 +103,7 @@ def test_force_fresh_perception_description_names_the_hand_back_setter() -> None
 def test_loop_settle_comment_does_not_name_retired_verification_states() -> None:
     text = _read("tests/agent/test_loop.py")
     assert "STABLE_WAIT / PENDING" not in text
-    assert "settle, change-note and expect-check tests" in text
+    assert "settle and change-note tests" in text
 
 
 def test_unused_doc_images_are_gone() -> None:

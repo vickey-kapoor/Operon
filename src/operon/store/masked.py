@@ -204,8 +204,6 @@ class _Mask:
             return data  # a Literal field: the file would not load without its word
         if name == "tool_args":
             return self.tool_args(data)
-        if name == "action_outcomes":  # signature -> screenshot paths, which the revisit check opens
-            return {self.text(key): paths for key, paths in data.items()}
         return self.walk(obj, data)
 
 
@@ -304,7 +302,7 @@ def _scrubbed_free(value: Any, needles: Needles) -> Any:
 def _scrubbed_item(key: str, item: Any, needles: Needles) -> Any:
     if key in _FREE:
         return _scrubbed_free(item, needles)
-    if key == "action_outcomes" and isinstance(item, dict):  # signature -> screenshot paths
+    if key == "action_outcomes" and isinstance(item, dict):  # signature -> screenshot paths, in older saved runs
         return {mask_typed(signature, needles): paths for signature, paths in item.items()}
     if key in _STRUCTURAL or key.endswith(("_path", "_paths")):
         return item

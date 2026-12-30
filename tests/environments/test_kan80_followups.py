@@ -8,7 +8,6 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 from operon.api.runtime import loops
@@ -18,7 +17,6 @@ from operon.environments import cli as env_cli
 from operon.environments import dockur_windows as dw
 from operon.environments import linux_container as lc
 from operon.environments import windows_sandbox as ws
-from operon.environments.windows365 import GraphCloudPc, Windows365Provider
 
 SECRET_NAME = "GEMINI_API_KEY"
 
@@ -26,13 +24,12 @@ SECRET_NAME = "GEMINI_API_KEY"
 @pytest.fixture(autouse=True)
 def _no_built_runtime(monkeypatch):
     monkeypatch.setattr(current_runtime(), "desktop_provider", None)
-    for name in ("OPERON_W365_POWER", "OPERON_ENVIRONMENT"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
 
 
 # ── attributes ──────────────────────────────────────────────────
 
-ALL = [("live", False), ("azure-vm", False), ("windows365", False), ("windows-sandbox", True),
+ALL = [("live", False), ("azure-vm", False), ("windows-sandbox", True),
        ("linux-container", True), ("dockur-windows", True), ("osworld", True), ("waa", True)]
 
 
@@ -41,11 +38,8 @@ def test_throwaway_per_provider(name, throwaway):
     assert get_provider(name).throwaway is throwaway
 
 
-def test_billed_is_true_for_azure_and_follows_the_power_setting_for_windows365(monkeypatch):
+def test_billed_is_true_for_azure_only():
     assert get_provider("azure-vm").billed is True
-    assert get_provider("windows365").billed is False
-    monkeypatch.setenv("OPERON_W365_POWER", "true")
-    assert get_provider("windows365").billed is True
     for name in ("live", "windows-sandbox", "linux-container", "dockur-windows", "osworld", "waa"):
         assert get_provider(name).billed is False
 
@@ -104,13 +98,6 @@ def test_the_envs_command_passes_yes_on(monkeypatch):
     assert cli.main(["envs", "--try", "azure-vm", "--yes"]) == 0
     assert cli.main(["envs", "--try", "azure-vm"]) == 0
     assert seen == [("azure-vm", True), ("azure-vm", False)]
-
-
-def test_try_windows365_asks_only_when_power_is_on(monkeypatch, capsys):
-    monkeypatch.setenv("OPERON_W365_POWER", "true")
-    monkeypatch.setattr(Windows365Provider, "check", lambda self: ProviderCheck(ok=True))
-    assert env_cli.try_environment("windows365") == 2
-    assert "COST" in capsys.readouterr().out
 
 
 def test_the_try_wording_does_not_call_a_billed_start_free():
@@ -176,38 +163,6 @@ def test_a_failed_stop_of_a_free_provider_stays_a_warning(monkeypatch, capsys, c
         asyncio.run(loops.close_built_runtime())
     assert capsys.readouterr().err == ""
     assert [r.levelname for r in caplog.records if "az is gone" in r.getMessage()] == ["WARNING"]
-
-
-# ── windows365: Ctrl+C after power on still powers off ──────────
-
-
-def test_windows365_interrupt_after_power_on_powers_off(monkeypatch):
-    for name, value in (("W365_GRAPH_TOKEN", "g"), ("W365_GUEST_TOKEN", "t"), ("OPERON_W365_CLOUD_PC_ID", "pc1"),
-                        ("OPERON_W365_GUEST_URL", "http://127.0.0.1:18765"), ("OPERON_W365_POWER", "true")):
-        monkeypatch.setenv(name, value)
-    seen = []
-
-    def handler(request):
-        seen.append(request.url.path)
-        return httpx.Response(200, json={})
-
-    def interrupted(*args, **kwargs):
-        raise KeyboardInterrupt
-
-    p = Windows365Provider(graph=GraphCloudPc("g", transport=httpx.MockTransport(handler)), wait=interrupted,
-                           start_timeout_s=1)
-    with pytest.raises(KeyboardInterrupt):
-        p.start()
-    assert seen[-1].endswith("powerOff")
-
-
-def test_windows365_start_timeout_is_clamped(monkeypatch):
-    from operon.core.settings import get_settings
-
-    monkeypatch.setenv("OPERON_W365_START_TIMEOUT", "99999999")
-    assert get_settings().w365_start_timeout == 3600
-    monkeypatch.setenv("OPERON_W365_START_TIMEOUT", "-5")
-    assert get_settings().w365_start_timeout == 5
 
 
 # ── the agent loop hides windows only on a throwaway machine ────

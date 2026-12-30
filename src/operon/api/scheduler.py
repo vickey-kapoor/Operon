@@ -57,8 +57,6 @@ def unpriced_model(environment: str, model: str | None = None) -> str | None:
         models.append(("gemini", model or config.primary_model))
     if settings.subtask_planner:
         models.append(("anthropic", settings.subtask_planner_model))
-    elif settings.planner:
-        models.append(("gemini", settings.planner_model))
     if settings.done_check:
         models.append(("gemini", settings.done_check_model))
     if settings.intent_check:

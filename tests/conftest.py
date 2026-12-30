@@ -14,7 +14,6 @@ from tests import ci_selection
 os.environ.setdefault("OPERON_TEST_SAFE_MODE", "true")
 # KAN-396: a developer's shell must not turn on an extra paid model call in tests (not setdefault).
 os.environ["OPERON_SUBTASK_PLANNER"] = "off"
-os.environ["OPERON_PLANNER"] = "off"
 os.environ["OPERON_DONE_CHECK"] = "off"
 os.environ["OPERON_INTENT_CHECK"] = "off"
 os.environ["OPERON_LESSONS"] = "off"

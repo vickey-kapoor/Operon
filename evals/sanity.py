@@ -624,7 +624,7 @@ def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str
     """The environment of one task, vision only as every benchmark (``SHARED_SETTINGS``): for ``operon run`` on the
     desktop VM at ``url``, or (``kind`` "browser") for the ``operon serve`` behind the app, which needs no ``url``.
     ``planner`` (a PLANNERS id) puts a planner model over the screen model."""
-    extra = {"OPERON_PLANNER": "off", **planning_settings(False, planner)}  # one place for what both kinds get
+    extra = planning_settings(False, planner)  # one place for what both kinds get
     if kind == "browser":
         return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model="", done_check=False,
                              gemini_base_url=gemini_base_url,

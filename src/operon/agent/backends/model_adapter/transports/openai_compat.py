@@ -9,10 +9,9 @@ from typing import Any
 import httpx
 
 from operon.agent.backends.model_adapter.registry import ModelProfile
-from operon.clients.errors import ModelClientError, openai_error_code
+from operon.clients.errors import ModelClientError, openai_error_code, shown_text
 from operon.clients.retry import RetrySchedule, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
-from operon.core.secret_text import mask_then_cut
 from operon.models.usage import ModelUsage
 
 logger = logging.getLogger(__name__)
@@ -87,7 +86,7 @@ class OpenAICompatClient:
                     await pause(delay)
                     continue
                 raise ModelTransportError(
-                    f"{self.profile.name}: request failed: {exc}",
+                    f"{self.profile.name}: request failed: {shown_text(str(exc))}",
                     timed_out=kind == "timeout",
                     not_connected=kind == "connection" and isinstance(exc, httpx.TransportError),
                 ) from exc
@@ -108,7 +107,7 @@ class OpenAICompatClient:
                     await pause(delay)
                     continue
                 raise ModelTransportError(
-                    f"{self.profile.name}: HTTP {response.status_code}: {mask_then_cut(response.text, 300)}",
+                    f"{self.profile.name}: HTTP {response.status_code}: {shown_text(response.text)}",
                     status=response.status_code,
                     error_code=openai_error_code(response.text),
                 )
@@ -119,7 +118,7 @@ class OpenAICompatClient:
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             call.record("unusable", status=response.status_code)
             raise ModelTransportError(
-                f"{self.profile.name}: reply has no message: {mask_then_cut(response.text, 300)}",
+                f"{self.profile.name}: reply has no message: {shown_text(response.text)}",
                 status=response.status_code,
             ) from exc
         if not isinstance(message, dict):

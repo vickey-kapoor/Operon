@@ -305,6 +305,7 @@ def consume_override_hint(run_id: str) -> str | None:
         return None
     earlier, context.earlier_hint = context.earlier_hint, None
     hint, context.override_hint = context.override_hint, None
+    # Nobody reads the joined text today: the step reads pending_items. This call only clears both.
     return "\n".join(text for text in (earlier and earlier[1], hint) if text) or None
 
 

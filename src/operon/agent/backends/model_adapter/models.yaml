@@ -48,6 +48,7 @@ claude-sonnet-5-5:
   label: Claude Sonnet 5.5
   osworld: true
   pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.20, output_per_mtok: 10.0}
+  permitted_fallbacks: [claude-sonnet-5]
 
 claude-opus-5-5:
   adapter: claude_native
@@ -56,6 +57,7 @@ claude-opus-5-5:
   label: Claude Opus 5.5
   osworld: true
   pricing: {input_per_mtok: 4.0, cached_input_per_mtok: 0.20, output_per_mtok: 20.0}
+  permitted_fallbacks: [claude-opus-5, claude-opus-4-8]
 
 # Anthropic's newest model (KAN-361). Pricing from Anthropic's pricing page, checked 2026-12-16
 # ($8 in, $40 out); the cost cap reads these same prices (operon.models.catalog).
@@ -66,6 +68,7 @@ claude-fable-5-2:
   label: Claude Fable 5.2
   osworld: true
   pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.20, output_per_mtok: 40.0}
+  permitted_fallbacks: [claude-fable-5-1, claude-opus-5, claude-opus-4-8]
 
 # KAN-546: the cheapest Claude. A request over 100,000 input tokens costs five times as much (long_context). Prices from
 # platform.claude.com/docs/en/about-claude/pricing, as KAN-546 cites them (2026-12-27).
@@ -75,6 +78,7 @@ claude-haiku-5-5:
   effort: low
   label: Claude Haiku 5.5
   osworld: true
+  permitted_fallbacks: []
   pricing:
     input_per_mtok: 0.10
     cached_input_per_mtok: 0.01
@@ -119,7 +123,10 @@ opencua-32b:
 # Model id from OpenAI's computer-use guide examples (checked 2026-11-08). Pricing is
 # the Standard tier from OpenAI's pricing page (checked 2026-11-08); without it the
 # profile is refused, since every step would count as $0 and the run cost cap could not
-# stop it. Cached input (prompt-cache hits) bills at its own lower rate.
+# stop it. Cached input (prompt-cache hits) bills at its own lower rate. A request over 272K input tokens (cached ones
+# counted) bills all of it at the long_context rates, for this model (gpt-6.1-sol), gpt-6.2-sol and gpt-6.3-astra:
+# developers.openai.com/api/docs/pricing, standard tier, read 2026-12-30, and for gpt-6.1-sol also
+# developers.openai.com/api/docs/models/gpt-6.1-sol, same day. Cache writes there are 1.25x that tier's input rate.
 openai-computer-use:
   adapter: openai_native
   model: gpt-6.1-sol
@@ -127,7 +134,12 @@ openai-computer-use:
   dashboard_label: GPT
   osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
-  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, cache_write_per_mtok: 2.5, output_per_mtok: 10.0}
+  pricing:
+    input_per_mtok: 2.0
+    cached_input_per_mtok: 0.10
+    cache_write_per_mtok: 2.5
+    output_per_mtok: 10.0
+    long_context: {above_input_tokens: 272000, input_per_mtok: 4.0, cached_input_per_mtok: 0.20, cache_write_per_mtok: 5.0, output_per_mtok: 15.0}
 
 # KAN-361: OpenAI's newer computer-use models. `openai-computer-use` above stays on gpt-6.1-sol on purpose, so old
 # reports and cells keep their meaning; pick a newer one by its own profile name. Both support the computer_use tool
@@ -139,12 +151,15 @@ gpt-6.2-sol:
   label: GPT-6.2 Sol
   osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
-  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, cache_write_per_mtok: 2.5, output_per_mtok: 10.0}
+  pricing:
+    input_per_mtok: 2.0
+    cached_input_per_mtok: 0.10
+    cache_write_per_mtok: 2.5
+    output_per_mtok: 10.0
+    long_context: {above_input_tokens: 272000, input_per_mtok: 4.0, cached_input_per_mtok: 0.20, cache_write_per_mtok: 5.0, output_per_mtok: 15.0}
 
-# Standard tier, checked 2026-12-16. A request over 272K input tokens costs more than this (long-context rate), which
-# this flat price does not count; whether a computer-use run stays below that is not checked (the recordings under
-# evals/recordings hold no input token counts; the largest request seen in four OSWorld runs of this model was 45,828
-# input tokens). OpenAI bills cache writes at 1.25x input (cache_write_per_mtok, per OpenAI's model pages, checked
+# Standard tier, checked 2026-12-16. A request over 272K input tokens bills all of it at the long_context rates
+# (developers.openai.com/api/docs/pricing, read 2026-12-30). OpenAI bills cache writes at 1.25x input (cache_write_per_mtok, per OpenAI's model pages, checked
 # 2026-12-26). A 12-hour cache lifetime bills 2.5x input and is not priced: Operon never asks for it.
 gpt-6.3-astra:
   adapter: openai_native
@@ -152,7 +167,12 @@ gpt-6.3-astra:
   label: GPT-6.3 Astra
   osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
-  pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.40, cache_write_per_mtok: 10.0, output_per_mtok: 40.0}
+  pricing:
+    input_per_mtok: 8.0
+    cached_input_per_mtok: 0.40
+    cache_write_per_mtok: 10.0
+    output_per_mtok: 40.0
+    long_context: {above_input_tokens: 272000, input_per_mtok: 16.0, cached_input_per_mtok: 0.80, cache_write_per_mtok: 20.0, output_per_mtok: 60.0}
 
 # KAN-546: OpenAI's cheapest computer-use model, and the Mind2Web grader (KAN-543). Price from
 # developers.openai.com/api/docs/models/gpt-6-luna.md, stored copy of 2026-12-24. Over 272K input tokens the input,
@@ -178,6 +198,8 @@ gpt-6-luna:
 # (set through OPERON_DESKTOP_MODEL) and needs a label; exactly one entry is `osworld_default`. Anthropic cache
 # writes (5-minute TTL) bill at 1.25x input (a billing rule in operon.models.usage); Gemini bills thinking tokens
 # as output.
+# `permitted_fallbacks` is Anthropic's table of permitted fallback models (platform.claude.com, build-with-claude/
+# refusals-and-fallback/reference/fallback-models, read 2026-12-30); a lost call reserves a try on the dearest of them.
 # `run_room: true` offers the Gemini model in the choice for a task (Run room, API, schedules), KAN-625.
 # `price_change: {from: <date>, pricing: {...}}` is a price that starts on that day (UTC); a price with an end date is
 # saved with its date. `alias_of: <id>` is an id the provider now serves as that other model: it takes that entry's
@@ -186,7 +208,12 @@ catalog:
   claude-fable-5-1:
     provider: anthropic
     pricing: {input_per_mtok: 10.0, output_per_mtok: 50.0, cached_input_per_mtok: 0.25}
+    permitted_fallbacks: [claude-opus-5, claude-opus-4-8]
   claude-opus-5:
+    provider: anthropic
+    pricing: {input_per_mtok: 5.0, output_per_mtok: 25.0, cached_input_per_mtok: 0.50}
+    permitted_fallbacks: [claude-opus-4-8]
+  claude-opus-4-8:  # platform.claude.com/docs/en/about-claude/pricing, read 2026-12-30
     provider: anthropic
     pricing: {input_per_mtok: 5.0, output_per_mtok: 25.0, cached_input_per_mtok: 0.50}
   claude-sonnet-5:

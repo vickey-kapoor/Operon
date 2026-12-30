@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 import httpx
 
-from operon.clients.errors import ModelClientError, anthropic_error_code
+from operon.clients.errors import ModelClientError, anthropic_error_code, shown_text
+from operon.clients.lost_calls import (
+    TIMEOUT_STATUSES,
+    estimated_input,
+    never_sent,
+    worst_case_usd,
+)
 from operon.clients.retry import RetrySchedule, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import get_settings
-from operon.models.usage import ModelUsage, estimate_usage_cost
+from operon.models.catalog import catalog
+from operon.models.usage import (
+    _ANTHROPIC_CACHE_WRITE_MULTIPLIER,
+    ModelUsage,
+    estimate_usage_cost,
+    price_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +57,8 @@ def thinking_off_fields(model: str) -> dict[str, Any]:
 class AnthropicHttpClient:
     """Async HTTP client for Anthropic Messages API."""
 
+    fallbacks = False  # whether a request asks Anthropic to pass a declined one on to a second model
+
     def __init__(
         self,
         *,
@@ -62,6 +79,7 @@ class AnthropicHttpClient:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._last_usage: ModelUsage | None = None
+        self._attempts: list[dict[str, Any]] = []
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -124,7 +142,12 @@ class AnthropicHttpClient:
         return await self._post_message(payload=payload, request_kind="image")
 
     def latest_usage(self) -> ModelUsage | None:
+        """Everything the last request is known to have spent, also when it failed."""
         return self._last_usage
+
+    def latest_attempts(self) -> list[dict[str, Any]]:
+        """The attempts of the last request that gave no answer, and an answer that came with no usage."""
+        return [dict(a) for a in self._attempts]
 
     async def _post_message(self, payload: dict[str, Any], *, request_kind: str) -> str:
         return _extract_text(await self._post_json(payload, request_kind=request_kind))
@@ -135,83 +158,159 @@ class AnthropicHttpClient:
         *,
         request_kind: str,
         extra_headers: dict[str, str] | None = None,
+        before_retry: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
+        """``before_retry`` is awaited after every attempt that will be asked again, with ``latest_usage`` and
+        ``latest_attempts`` holding what is known so far, so a killed process keeps it."""
+        # A failed request must not leave the previous call's usage to be counted again.
+        self._last_usage = None
+        self._attempts = []
         api_key = self.api_key or get_settings().anthropic_api_key
         if not api_key:
             raise AnthropicClientError("ANTHROPIC_API_KEY is not configured.")
 
-        # A failed request must not leave the previous call's usage to be counted again.
-        self._last_usage = None
         payload_bytes = json.dumps(payload).encode("utf-8")
+        # Read here so the ``finally`` below cannot raise over a real error. Anthropic refuses a request without it.
+        max_output_tokens = payload.get("max_tokens", 0)
         client = await self._get_client()
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
         last_error: AnthropicClientError | None = None
+        billed: ModelUsage | None = None  # the record of the reply, once one is served
 
         attempt = 0
-        while True:
-            attempt += 1
-            call = ModelCallAttempt("anthropic", self.model, attempt)
-            try:
-                response = await client.post(
-                    self.api_base_url,
-                    content=payload_bytes,
-                    headers={
-                        "Content-Type": "application/json",
-                        "x-api-key": api_key,
-                        "anthropic-version": "2023-06-01",
-                        **(extra_headers or {}),
-                    },
-                )
-                if response.status_code != 200:
-                    detail = response.text
-                    retryable = response.status_code in {408, 429} or 500 <= response.status_code < 600
-                    last_error = AnthropicClientError(
-                        f"Anthropic HTTP error {response.status_code}: {detail}",
-                        status=response.status_code,
-                        error_code=anthropic_error_code(detail),
-                    )
-                    delay = (
-                        schedule.next_delay(
-                            status=response.status_code, retry_after=response.headers.get("retry-after")
-                        )
-                        if retryable
-                        else None
-                    )
-                    call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
-                    if delay is None:
-                        raise last_error
-                    logger.warning("Retrying Anthropic request after http %s in %.1fs.", response.status_code, delay)
-                else:
-                    try:
-                        response_payload = response.json()
-                    except ValueError:
-                        call.record("unusable", status=200)
-                        raise
-                    call.record(_reply_outcome(response_payload, request_kind), status=200)
-                    self._last_usage = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
-                    return response_payload
-            except httpx.TimeoutException as exc:
-                last_error = AnthropicClientError(
-                    f"Anthropic request timed out after {self.timeout_seconds} seconds.",
-                    timed_out=True,
-                )
-                delay = schedule.next_delay()
-                call.record("timeout", wait_s=delay)
-                if delay is None:
-                    raise last_error from exc
-                logger.warning("Retrying Anthropic request after timeout in %.1fs.", delay)
-            except httpx.TransportError as exc:
-                last_error = AnthropicClientError(f"Anthropic connection failed: {exc}", not_connected=True)
-                delay = schedule.next_delay()
-                call.record("connection", wait_s=delay)
-                if delay is None:
-                    raise last_error from exc
-                logger.warning("Retrying Anthropic request after connection error in %.1fs.", delay)
-            except BaseException as exc:  # a cancel, or an error nothing above names
-                call.failed(exc)
-                raise
+        try:
+            while True:
+                attempt += 1
+                call = ModelCallAttempt("anthropic", self.model, attempt)
+                noted = False
 
-            await pause(delay)
+                def note(reason: str, outcome: str, log: Outcome, status: int | None, delay: float | None = None) -> None:
+                    # Fixed words only: never the request, the key or anything the provider wrote.
+                    nonlocal noted
+                    noted = True
+                    self._attempts.append({"at": call.at, "attempt": attempt, "waited_s": call.seconds(),
+                                           "reason": reason, "outcome": outcome})
+                    call.record(log, status=status, wait_s=delay)
+
+                try:
+                    response = await client.post(
+                        self.api_base_url,
+                        content=payload_bytes,
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-api-key": api_key,
+                            "anthropic-version": "2023-06-01",
+                            **(extra_headers or {}),
+                        },
+                    )
+                    if response.status_code != 200:
+                        detail = response.text
+                        retryable = response.status_code in {408, 429} or 500 <= response.status_code < 600
+                        last_error = AnthropicClientError(
+                            f"Anthropic HTTP error {response.status_code}: {shown_text(detail)}",
+                            status=response.status_code,
+                            error_code=anthropic_error_code(detail),
+                        )
+                        delay = (
+                            schedule.next_delay(
+                                status=response.status_code, retry_after=response.headers.get("retry-after")
+                            )
+                            if retryable
+                            else None
+                        )
+                        note(f"HTTP {response.status_code}",
+                             "lost" if response.status_code in TIMEOUT_STATUSES else "refused",
+                             status_outcome(response.status_code), response.status_code, delay)
+                        if delay is None:
+                            raise last_error
+                        logger.warning("Retrying Anthropic request after http %s in %.1fs.", response.status_code, delay)
+                    else:
+                        try:
+                            response_payload = response.json()
+                        except ValueError as exc:
+                            note("unreadable reply", "lost", "unusable", 200)
+                            raise AnthropicClientError(
+                                f"Anthropic reply is not JSON: {shown_text(response.text)}", status=200
+                            ) from exc
+                        if not isinstance(response_payload, dict):
+                            note("no output", "lost", "unusable", 200)
+                            raise AnthropicClientError("Anthropic response missing content list.", status=200)
+                        call.record(_reply_outcome(response_payload, request_kind), status=200)
+                        billed = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
+                        if billed is None or billed.input_tokens is None or billed.output_tokens is None:
+                            # The answer is used; what it cost is unknown, so it counts as lost.
+                            note("no usage", "no usage", "ok", 200)
+                            billed = billed or ModelUsage(provider="anthropic", model=self.model, request_kind=request_kind)
+                        return response_payload
+                except httpx.TimeoutException as exc:
+                    last_error = AnthropicClientError(
+                        f"Anthropic request timed out after {self.timeout_seconds} seconds.",
+                        timed_out=True,
+                    )
+                    delay = schedule.next_delay()
+                    note(type(exc).__name__, "refused" if never_sent(exc) else "lost", "timeout", None, delay)
+                    if delay is None:
+                        raise last_error from exc
+                    logger.warning("Retrying Anthropic request after timeout in %.1fs.", delay)
+                except httpx.TransportError as exc:
+                    last_error = AnthropicClientError(
+                        f"Anthropic connection failed: {shown_text(str(exc))}", not_connected=True
+                    )
+                    delay = schedule.next_delay()
+                    note(type(exc).__name__, "refused" if never_sent(exc) else "lost", "connection",
+                         None, delay)
+                    if delay is None:
+                        raise last_error from exc
+                    logger.warning("Retrying Anthropic request after connection error in %.1fs.", delay)
+                except BaseException as exc:  # a cancel, or an error nothing above names
+                    if not noted:  # the request may have been sent
+                        note(type(exc).__name__, "lost",
+                             "cancelled" if isinstance(exc, asyncio.CancelledError) else "connection", None)
+                    raise
+
+                if before_retry is not None:
+                    self._last_usage = self._spent(billed, payload, request_kind, max_output_tokens)
+                    try:
+                        await before_retry()
+                    except Exception:  # keeping the record must never break the model call
+                        logger.warning("what the Anthropic call has spent so far could not be saved", exc_info=True)
+                await pause(delay)
+        finally:
+            self._last_usage = self._spent(billed, payload, request_kind, max_output_tokens)
+
+    def _spent(
+        self, billed: ModelUsage | None, payload: dict[str, Any], request_kind: str, max_output_tokens: int
+    ) -> ModelUsage | None:
+        """One record of the reported usage and the lost calls; None when nothing was served."""
+        # A "lost" attempt has no record in ``billed``; a "no usage" one has, so its request is counted already.
+        unrecorded = sum(a["outcome"] == "lost" for a in self._attempts)
+        lost = unrecorded + sum(a["outcome"] == "no usage" for a in self._attempts)
+        if billed is None and not lost:
+            return None
+        if billed is None:
+            total = ModelUsage(provider="anthropic", model=self.model, request_kind=request_kind,
+                               request_count=unrecorded)
+        else:
+            total = billed.model_copy(update={"request_count": billed.request_count + unrecorded})
+        most = None
+        if lost:
+            # A reply to this same request says its input exactly; without one it is the estimate of what it sends.
+            if billed is None or billed.input_tokens is None:
+                input_tokens = estimated_input(payload)
+            else:
+                input_tokens = (billed.input_tokens + (billed.cache_read_input_tokens or 0)
+                                + (billed.cache_creation_input_tokens or 0))
+            # With the pass-on, the model asked may decline (billed) and a second one run the request again.
+            tries = [_priced_model(self.model), *(_fallback_models(self.model) if self.fallbacks else ())]
+            most = 0.0
+            for model in tries:
+                prices = catalog().price("anthropic", model, price_date(), input_tokens)
+                assert prices is not None  # both helpers name priced models only
+                most += worst_case_usd(lost, input_tokens=input_tokens, max_output_tokens=max_output_tokens,
+                                       input_per_mtok=prices[0],
+                                       cache_write_per_mtok=prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER,
+                                       output_per_mtok=prices[1])
+        return total.model_copy(update={"lost_calls": lost, "lost_call_max_usd": most})
 
 
 def _reply_outcome(response_payload: Any, request_kind: str) -> Outcome:
@@ -249,38 +348,75 @@ def _extract_text(response_payload: dict[str, Any]) -> str:
     return combined
 
 
+def _priced_model(model: str) -> str:
+    """The catalog id whose price ``model`` bills at. An id with no price, after dropping a snapshot date, counts at
+    the dearest priced Claude model, so a spending limit never counts it as free."""
+    name = model.strip().lower()
+    cat = catalog()
+    for candidate in (name, re.sub(r"-\d{8}$", "", name)):
+        if cat.price("anthropic", candidate, price_date()) is not None:
+            return candidate
+    logger.warning("no price for Claude model %r: it is counted at the dearest priced Claude model", model)
+    return _dearest(cat.anthropic_prices)
+
+
+def _dearest(models: Iterable[str]) -> str:
+    return max(models, key=lambda m: sum(catalog().anthropic_prices[m][:2]))
+
+
+def _fallback_models(model: str) -> tuple[str, ...]:
+    """The second model a pass-on request for ``model`` may also run and bill: the dearest it permits, or none."""
+    name = re.sub(r"-\d{8}$", "", model.strip().lower())
+    permitted = catalog().anthropic_fallbacks.get(name)
+    if permitted is not None and not permitted:
+        return ()
+    if permitted is None:
+        return (_dearest(catalog().anthropic_prices),)
+    return (_dearest([_priced_model(m) for m in permitted]),)  # priced as its answer would be
+
+
 def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) -> ModelUsage | None:
+    """What one reply to a request for ``model`` cost. After a server-side fallback the top-level usage covers only
+    the model that answered, so every entry of ``usage.iterations`` is priced, each at its own model's price."""
     usage = payload.get("usage")
     if not isinstance(usage, dict):
         return None
-    input_tokens = _as_int(usage.get("input_tokens"))
-    output_tokens = _as_int(usage.get("output_tokens"))
-    cache_creation_input_tokens = _as_int(usage.get("cache_creation_input_tokens"))
-    cache_read_input_tokens = _as_int(usage.get("cache_read_input_tokens"))
+    answered = payload.get("model")
+    answered = answered if isinstance(answered, str) and answered else model
+    iterations = usage.get("iterations")
+    entries = [
+        entry for entry in (iterations if isinstance(iterations, list) else [])
+        if isinstance(entry, dict)
+        and (_as_int(entry.get("input_tokens")) is not None or _as_int(entry.get("output_tokens")) is not None)
+    ]
+    counts: dict[str, int | None] = dict.fromkeys(
+        ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+    costs: dict[str, float | None] = dict.fromkeys(("input_cost_usd", "output_cost_usd", "estimated_cost_usd"))
+    for entry in entries or [usage]:
+        own = {name: _as_int(entry.get(name)) for name in counts}
+        for name, value in own.items():
+            if value is not None:
+                counts[name] = (counts[name] or 0) + value
+        # An earlier "message" entry is the model asked declining; the last one made the reply.
+        asked = model if entries and entry.get("type") == "message" and entry is not entries[-1] else answered
+        by = entry.get("model") if entries else answered
+        priced = estimate_usage_cost(
+            provider="anthropic",
+            model=_priced_model(by if isinstance(by, str) and by else asked),
+            input_tokens=own["input_tokens"],
+            output_tokens=own["output_tokens"],
+            cache_creation_input_tokens=own["cache_creation_input_tokens"],
+            cache_read_input_tokens=own["cache_read_input_tokens"],
+        )
+        for name, cost in zip(costs, priced, strict=True):
+            if cost is not None:
+                costs[name] = round((costs[name] or 0.0) + cost, 8)
     total_tokens = None
-    if input_tokens is not None or output_tokens is not None:
-        total_tokens = (input_tokens or 0) + (output_tokens or 0)
-    input_cost, output_cost, total_cost = estimate_usage_cost(
-        provider="anthropic",
-        model=model,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cache_creation_input_tokens=cache_creation_input_tokens,
-        cache_read_input_tokens=cache_read_input_tokens,
-    )
-    return ModelUsage(
-        provider="anthropic",
-        model=model,
-        request_kind=request_kind,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        cache_creation_input_tokens=cache_creation_input_tokens,
-        cache_read_input_tokens=cache_read_input_tokens,
-        input_cost_usd=input_cost,
-        output_cost_usd=output_cost,
-        estimated_cost_usd=total_cost,
-    )
+    if counts["input_tokens"] is not None or counts["output_tokens"] is not None:
+        total_tokens = (counts["input_tokens"] or 0) + (counts["output_tokens"] or 0)
+    record = ModelUsage(provider="anthropic", model=model, request_kind=request_kind, total_tokens=total_tokens)
+    return record.model_copy(update={**counts, **costs})
 
 
 def _as_int(value: Any) -> int | None:

@@ -31,6 +31,7 @@ from operon.agent.done_check import (
     DoneCheckResult,
     check_done,
     done_check_prompt,
+    latest_usage_of,
     rejection_note,
 )
 from operon.agent.done_proof import (
@@ -159,7 +160,6 @@ from operon.core.secret_text import (
     loop_text,
     mark_private_step,
     mask_cards,
-    mask_then_cut,
     safe_end,
     saved_json,
     saved_text,
@@ -2782,13 +2782,15 @@ class AgentLoop:
                     timeout_seconds=SUBTASK_PLANNER_DEADLINE_S - 2,
                     max_retries=0,
                 )
+            before = latest_usage_of(client)
             result = await ask_planner(client, prompt, screenshot)
         except asyncio.CancelledError:
             # A Stop during the call: it may still be billed, so it is saved as a call with no answer (a cost gap).
+            usage = latest_usage_of(client)  # the client keeps what a cancelled call may have cost (KAN-626)
+            stopped = PlannerResult("error", prompt, error="the run was stopped during the call",
+                                    usage=usage if usage is not before else None)
             try:
-                self._save_planner_call(
-                    ctx, planner.calls, PlannerResult("error", prompt, error="the run was stopped during the call")
-                )
+                self._save_planner_call(ctx, planner.calls, stopped)
             except OSError as exc:
                 self._recovered(ctx.run_id, "subtask_planner_save", exc)
             raise
@@ -3034,7 +3036,7 @@ class AgentLoop:
             ctx.plan_now = planner.subtask
             if isinstance(words, str):
                 self._keep_report(planner, words)
-        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={mask_then_cut(decision.rationale, 80)!r}")
+        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:

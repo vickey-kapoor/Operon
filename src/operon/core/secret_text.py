@@ -435,7 +435,14 @@ def _env_secret_values() -> list[str]:
             items: Iterable[Any] = [v for v in value.values() if len(v) >= 6]
         else:
             items = value if isinstance(value, (tuple, list)) else (value,)
-        values.extend(str(item) for item in items if item)
+        for item in items:
+            if item:
+                text = str(item)
+                values.append(text)
+                # A key saved with a trailing newline is also printed without it (KAN-626). A short copy would
+                # mask ordinary text, so it needs the 6 characters a header value does.
+                if (bare := text.strip()) != text and len(bare) >= 6:
+                    values.append(bare)
     return values
 
 

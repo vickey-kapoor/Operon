@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from operon.clients.errors import shown_text
 from operon.core.secret_text import mask_then_cut
 from operon.models.usage import ModelUsage
 
@@ -111,7 +112,7 @@ async def check_done(client: Any, intent: str, closing_message: str, screenshot_
         usage = latest_usage_of(client)
         return DoneCheckResult(
             "error",
-            error=mask_then_cut(f"{type(exc).__name__}: {exc}", 300),
+            error=shown_text(f"{type(exc).__name__}: {exc}"),
             usage=usage if usage is not before else None,
             prompt=prompt,
         )

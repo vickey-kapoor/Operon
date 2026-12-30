@@ -19,6 +19,12 @@
       "cache_read": 0.01,
       "cache_write": 0.125
     },
+    "claude-opus-4-8": {
+      "input": 5.0,
+      "output": 25.0,
+      "cache_read": 0.5,
+      "cache_write": 6.25
+    },
     "claude-opus-5": {
       "input": 5.0,
       "output": 25.0,

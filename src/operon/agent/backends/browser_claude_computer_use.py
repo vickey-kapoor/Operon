@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from operon.agent._agent_utils import saved_call
 from operon.agent.actions.translation import (
     CLAUDE_COMPUTER_CALLS,
     build_policy_decision,
@@ -64,7 +65,7 @@ from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
 from operon.models.policy import ActionType, PolicyDecision
 from operon.models.state import AgentState
-from operon.models.usage import ModelUsage
+from operon.models.usage import ModelUsage, merge_usage
 from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
@@ -215,6 +216,51 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         raw_path = step_dir / "computer_use_raw.json"
         parsed_path = step_dir / "computer_use_parsed.json"
 
+        usage_path = step_dir / "computer_use_usage.json"
+        retries_path = step_dir / "computer_use_retries.json"
+        # A step cancelled while perceiving did not count, so the next one uses this folder again: keep what that
+        # call spent and add to it (KAN-543).
+        await bg_writer.flush()
+        earlier_usage, earlier_retries = saved_call(usage_path, retries_path)
+        usages: list[ModelUsage] = []  # one record a finished turn
+        retries: list[dict[str, Any]] = []
+
+        def turn_spent() -> tuple[list[ModelUsage], list[dict[str, Any]]]:
+            """What the client's latest turn cost and the attempts of it that gave no answer."""
+            usage = self.client.latest_usage()
+            attempts = self.client.latest_attempts() if hasattr(self.client, "latest_attempts") else []
+            return [usage] if isinstance(usage, ModelUsage) else [], attempts
+
+        def record_call(*, in_flight: bool = False) -> ModelDebugArtifacts:
+            """Save what the step's call spent and every attempt that gave no answer, also when it failed."""
+            spent, attempts = turn_spent() if in_flight else ([], [])
+            total = earlier_usage
+            for usage in [*usages, *spent]:
+                total = merge_usage(total, usage)
+            if total is not None and (usages or spent):
+                bg_writer.enqueue(usage_path, total.model_dump_json(indent=2))
+            new_retries = [*retries, *attempts]
+            all_retries = [*earlier_retries, *new_retries]
+            if new_retries:
+                number = step_dir.name.removeprefix("step_")
+                bg_writer.enqueue(retries_path, json.dumps(
+                    {"run_id": state.run_id, "step": int(number) if number.isdigit() else None,
+                     "retries": all_retries}, indent=2))
+            return ModelDebugArtifacts(
+                prompt_artifact_path=str(prompt_path),
+                raw_response_artifact_path=str(raw_path),
+                parsed_artifact_path=str(parsed_path),
+                usage_artifact_path=str(usage_path),
+                usage=total,
+                model_retries=all_retries,
+            )
+
+        async def save_so_far() -> None:
+            # Before a call is asked again: a process killed at its deadline keeps what it lost until then.
+            record_call(in_flight=True)
+            await bg_writer.flush()
+
+        tracked = {"before_retry": save_so_far} if hasattr(self.client, "latest_attempts") else {}
         conversation = self._conversations.setdefault(state.run_id, _ConversationState())
         screen_size = (screenshot.width, screenshot.height)
         if conversation.screen_size != screen_size:
@@ -231,86 +277,89 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         open_asked = conversation.asked
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
         saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
-        user_message = await self._next_user_message(
-            conversation, state=state, image=image, media_type=media_type
-        )
-        bg_writer.enqueue(prompt_path, saved_json(_without_images(user_message), indent=2))
-        conversation.messages.append(user_message)
 
-        usages: list[ModelUsage] = []
+        def put_back() -> None:
+            """Leave the conversation as it was, so a later turn can answer the same calls."""
+            del conversation.messages[history_length:]
+            conversation.pending_calls, conversation.acknowledged_actions = open_calls, acknowledged
+            conversation.call_spans, conversation.unknown_call_ids = open_spans, open_unknown
+            conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
+            conversation.not_executed_reason = not_executed_reason
+            conversation.not_executed_ran = not_executed_ran
+            conversation.not_executed_part_ran = not_executed_part_ran
+            conversation.asked = open_asked
+            restore_hints(self._advisory_hints, saved_hints)
+
         turns: list[dict] = []
         turns_path = step_dir / "computer_use_turns.json"
         zooms = 0
-        while True:
-            try:
-                response = await self.client.generate_turn(
-                    system=self._instructions(),
-                    messages=_with_step_images(
-                        self._messages_to_send(conversation.messages, state.run_id),
-                        self.step_images_for(state.run_id, screenshot.artifact_path),
-                        # The step's own message, which holds the screenshot; zoom turns follow it.
-                        len(conversation.messages) - history_length,
-                    ),
-                )
-            except AnthropicClientError as exc:
-                # Leave the conversation as it was so a later turn can answer the same calls.
-                del conversation.messages[history_length:]
-                conversation.pending_calls, conversation.acknowledged_actions = open_calls, acknowledged
-                conversation.call_spans, conversation.unknown_call_ids = open_spans, open_unknown
-                conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
-                conversation.not_executed_reason = not_executed_reason
-                conversation.not_executed_ran = not_executed_ran
-                conversation.not_executed_part_ran = not_executed_part_ran
-                conversation.asked = open_asked
-                restore_hints(self._advisory_hints, saved_hints)
-                raise BackendCompatibilityError(str(exc)) from exc
-            if isinstance(usage := self.client.latest_usage(), ModelUsage):
-                usages.append(usage)
-            # computer_use_raw.json is the final turn; every turn (zooms included) is kept in the list.
-            turns.append(response)
-            bg_writer.enqueue(raw_path, saved_json(response, indent=2))
-            bg_writer.enqueue(turns_path, saved_json(turns, indent=2))
-
-            if response.get("stop_reason") == "refusal":
-                del conversation.messages[history_length:]
-                conversation.pending_calls, conversation.acknowledged_actions = open_calls, acknowledged
-                conversation.call_spans, conversation.unknown_call_ids = open_spans, open_unknown
-                conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
-                conversation.not_executed_reason = not_executed_reason
-                conversation.not_executed_ran = not_executed_ran
-                conversation.not_executed_part_ran = not_executed_part_ran
-                conversation.asked = open_asked
-                details = response.get("stop_details") or {}
-                category = details.get("category") or "refusal"
-                raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
-
-            content = response["content"]
-            # Pass every block back unchanged, thinking blocks included.
-            conversation.messages.append({"role": "assistant", "content": content})
-            calls = [
-                block for block in content
-                if block.get("type") == "tool_use"
-                and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self._reply_tool_names)
-            ]
-            # A turn of only zooms is answered here with crops of this screenshot, and
-            # Claude goes on in the same step; nothing on the screen changes meanwhile.
-            if not (
-                getattr(self.client, "zoom", False) is True
-                and calls
-                and all(call.get("name") == "zoom" for call in calls)
-                and zooms < _MAX_ZOOMS
-            ):
-                break
-            zooms += 1
-            conversation.messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        _zoom_result(call, Path(screenshot.artifact_path), sent_width, sent_height)
-                        for call in calls
-                    ],
-                }
+        try:
+            user_message = await self._next_user_message(
+                conversation, state=state, image=image, media_type=media_type
             )
+            bg_writer.enqueue(prompt_path, saved_json(_without_images(user_message), indent=2))
+            conversation.messages.append(user_message)
+
+            while True:
+                system = self._instructions()
+                sent = _with_step_images(
+                    self._messages_to_send(conversation.messages, state.run_id),
+                    self.step_images_for(state.run_id, screenshot.artifact_path),
+                    # The step's own message, which holds the screenshot; zoom turns follow it.
+                    len(conversation.messages) - history_length,
+                )
+                try:
+                    response = await self.client.generate_turn(**tracked, system=system, messages=sent)
+                finally:
+                    spent, attempts = turn_spent()
+                    usages.extend(spent)
+                    retries.extend(attempts)
+                # computer_use_raw.json is the final turn; every turn (zooms included) is kept in the list.
+                turns.append(response)
+                bg_writer.enqueue(raw_path, saved_json(response, indent=2))
+                bg_writer.enqueue(turns_path, saved_json(turns, indent=2))
+
+                if response.get("stop_reason") == "refusal":
+                    details = response.get("stop_details") or {}
+                    category = details.get("category") or "refusal"
+                    raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
+
+                content = response["content"]
+                # Pass every block back unchanged, thinking blocks included.
+                conversation.messages.append({"role": "assistant", "content": content})
+                calls = [
+                    block for block in content
+                    if block.get("type") == "tool_use"
+                    and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self._reply_tool_names)
+                ]
+                # A turn of only zooms is answered here with crops of this screenshot, and
+                # Claude goes on in the same step; nothing on the screen changes meanwhile.
+                if not (
+                    getattr(self.client, "zoom", False) is True
+                    and calls
+                    and all(call.get("name") == "zoom" for call in calls)
+                    and zooms < _MAX_ZOOMS
+                ):
+                    break
+                zooms += 1
+                conversation.messages.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            _zoom_result(call, Path(screenshot.artifact_path), sent_width, sent_height)
+                            for call in calls
+                        ],
+                    }
+                )
+        except BaseException as exc:
+            put_back()
+            failed = record_call()
+            if failed.usage is not None or failed.model_retries:
+                self._last_debug_artifacts = failed
+            if isinstance(exc, AnthropicClientError):
+                raise BackendCompatibilityError(str(exc)) from exc
+            raise
+        called = record_call()
         conversation.pending_calls = calls
         # A call to a tool that doesn't exist (Claude sometimes invents one) is
         # answered with an error next turn; the rest of its batch still runs.
@@ -405,13 +454,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 }
             ),
         )
-        self._last_debug_artifacts = ModelDebugArtifacts(
-            prompt_artifact_path=str(prompt_path),
-            raw_response_artifact_path=str(raw_path),
-            parsed_artifact_path=str(parsed_path),
-            usage_artifact_path=str(step_dir / "computer_use_usage.json"),
-            usage=_record_usage(usages, step_dir / "computer_use_usage.json"),
-        )
+        self._last_debug_artifacts = called
         return perception
 
     def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
@@ -674,27 +717,6 @@ def _zoom_result(call: dict[str, Any], screenshot: Path, sent_width: int, sent_h
     data = base64.b64encode(buffer.getvalue()).decode("ascii")
     result["content"] = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]
     return result
-
-
-def _record_usage(usages: list[ModelUsage], path: Path) -> ModelUsage | None:
-    """The step's usage: one request's, or the sum when zoom turns added more."""
-    if not usages:
-        return None
-    if len(usages) == 1:
-        total = usages[0]
-    else:
-        fields = (
-            "input_tokens", "output_tokens", "total_tokens", "cache_creation_input_tokens",
-            "cache_read_input_tokens", "thoughts_tokens", "input_cost_usd", "output_cost_usd",
-            "estimated_cost_usd", "request_count", "lost_calls", "lost_call_max_usd",
-        )
-        summed = {}
-        for name in fields:
-            values = [getattr(usage, name) for usage in usages if getattr(usage, name) is not None]
-            summed[name] = sum(values) if values else None
-        total = usages[-1].model_copy(update=summed)
-    bg_writer.enqueue(path, total.model_dump_json(indent=2))
-    return total
 
 
 def _hint_text(hints: list[str]) -> str:

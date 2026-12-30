@@ -78,8 +78,8 @@ NO_MODEL_CALL = "No model call"
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 # KAN-572: no lesson is written or read, so one task never helps or misleads the next.
-# KAN-417: nor does a task go to Vertex AI (the shell's Google project and credentials), or get extra text or fewer
-# screenshots than its label says.
+# KAN-417: nor does a task go to Vertex AI (the shell's Google project and credentials), or take the shell's change
+# note, batch hint, loop flag or screenshot limit (other switches are still inherited: KAN-638).
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",

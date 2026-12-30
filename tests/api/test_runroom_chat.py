@@ -160,7 +160,7 @@ def test_the_larger_picture_holds_the_same_stage_and_closes_three_ways(tmp_path:
   await p.click("large-close");
   out.button = look();
   await p.click("expand");
-  p.fire(p.$("large"), "click");                 // beside the picture
+  p.fire(p.$("large"), "click", { clientX: 5, clientY: 5 });   // the backdrop: the dialog's own box is at 0, 0
   out.outside = look();
   await p.click("expand");
   p.fire(p.$("live-box"), "click");              // on the picture
@@ -754,3 +754,136 @@ def test_on_a_narrow_screen_the_page_is_what_scrolls(tmp_path: Path) -> None:
 """)
     assert out["at_end"] == 200 and out["looking_at_picture"] == 500 and out["reading_above"] == 50
     assert out["talk"] == 0 and out["report"] == 640 and out["polled"] == 30
+
+
+def test_a_late_reply_does_not_take_the_keyboard_from_what_the_person_is_doing(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const moved = async (first, press, after, typed) => {
+    const p = await open(first, { socket: true });
+    p.server.hold = true;
+    p.server.fail = after.fail || null;
+    await press(p);
+    p.$("message-input").focus();
+    await p.key("w");
+    await p.type(typed);
+    await p.release();
+    if (after.run) await p.poll(after.run);
+    return [p.focused(), p.$("message-input").value];
+  };
+  const pressed = (words) => async (p) => { await p.click(p.button(words)); };
+  const control = async (p) => { await p.click("control-btn"); };
+  out.failed_no = await moved(asks(), pressed("No"), { fail: [409, { detail: "No." }] }, "wait");
+  out.failed_yes = await moved(asks(), pressed("Yes"), { fail: [500, {}] }, "wait");
+  const mine = run({ in_takeover: true });
+  out.handback = await moved(mine, control, { run: run() }, "buy milk");
+  out.takeover = await moved(run({ live_view: true }), control, { run: run({ live_view: true, in_takeover: true }) },
+    "my secret");
+  // Control taken somewhere else, while words are being typed.
+  const e = await open(run({ live_view: true }), { socket: true });
+  e.sockets[0].onmessage({ data: {} });                  // a live picture to drive
+  e.$("message-input").focus();
+  await e.type("use t");
+  await e.poll(run({ live_view: true, in_takeover: true }));
+  out.elsewhere = [e.$("control-btn").textContent, e.focused()];
+  // Left alone, the keyboard still goes back to the button that was refused, and to the live view on Take over.
+  const a = await open(asks());
+  a.server.fail = [409, { detail: "No." }];
+  await a.click(a.button("Yes"));
+  out.alone = a.doc.activeElement.textContent;
+  const t = await open(run({ live_view: true }), { socket: true });
+  t.sockets[0].onmessage({ data: {} });
+  t.server.hold = true;
+  await t.click("control-btn");
+  await t.release();
+  await t.poll(run({ live_view: true, in_takeover: true }));
+  out.taken = t.focused();
+""")
+    for how in ("failed_no", "failed_yes", "handback", "takeover"):
+        assert out[how][0] == "message-input" and out[how][1], how
+    assert out["elsewhere"] == ["Hand back", "message-input"]
+    assert out["alone"] == "Yes" and out["taken"] == "live-keys"
+
+
+def test_the_keyboard_is_never_left_behind_a_dialog_or_nowhere(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const driving = run({ in_takeover: true, live_view: true });
+  const p = await open(driving, { socket: true });
+  await p.click("expand");
+  p.$("live-keys").focus();
+  await p.poll(over());
+  out.ended = [p.$("large").open, p.focused()];
+  // "Show the last picture" from inside the larger picture: the step it came from is behind the dialog.
+  const q = await open(run());
+  await q.click(q.all(q.$("steps")).find((n) => n.className === "step-button"));
+  await q.click("expand");
+  await q.click("live-back");
+  out.back = [q.$("large").open, q.focused()];
+  const s = await open(asks({ kind: "question", reason: "Which?" }));
+  s.button("Skip").focus();
+  await s.poll(run({ in_takeover: true }));
+  out.taken_elsewhere = s.focused();
+""")
+    assert out["ended"] == [True, "large-close"]
+    assert out["back"] == [True, "large-close"]
+    assert out["taken_elsewhere"] == "message-input"
+
+
+def test_only_the_backdrop_or_close_closes_the_larger_picture(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run({ in_takeover: true }));
+  await p.click("expand");
+  p.$("large").rect = { left: 16, top: 16, right: 1350, bottom: 684 };
+  out.stays = [["large-how", {}], ["large-state", {}], ["large-body", {}], ["large", { clientX: 20, clientY: 300 }]]
+    .map(([id, at]) => { p.fire(p.$(id), "click", at); return p.$("large").open; });
+  p.fire(p.$("large"), "click", { clientX: 4, clientY: 300 });
+  out.backdrop = p.$("large").open;
+""")
+    assert out["stays"] == [True] * 4 and out["backdrop"] is False
+
+
+def test_the_notes_under_the_box_stay_as_long_as_they_are_true(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  await p.type("abc");
+  await p.poll(asks());
+  await p.send();                                        // refused: the words were typed for something else
+  const note = () => p.shown("message-note");
+  out.held = [note()];
+  await p.poll(asks());
+  out.held.push(note());
+  await p.type("");
+  out.held.push(note());
+  const q = await open(run());
+  await q.type("abc");
+  await q.send();
+  out.sent = [q.shown("message-note")];
+  await q.poll(run());
+  out.sent.push(q.shown("message-note"));
+  await q.poll(run({ step_count: 3, recent_steps: steps(3) }));
+  out.sent.push(q.shown("message-note"));
+  const c = await open(run());
+  await c.type("abc");
+  await c.send();
+  await c.poll(asks());
+  out.card = c.shown("message-note");
+""")
+    held = "This changed while you were typing. Press Send again to send it as your answer."
+    assert out["held"][0] == out["held"][1] != "" and out["held"][2] == "", held
+    assert out["sent"][0] == out["sent"][1] != "" and out["sent"][2] == "" and out["card"] == ""
+
+
+def test_play_goes_on_when_a_picture_is_withheld_on_its_way(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const ended = over({ done: false });
+  const p = page(ROOM);
+  p.server.holdShots = true;                             // every picture is still on its way
+  await p.open(ended);
+  await p.click("replay-btn");
+  await p.click("replay-next");                          // step 2: its picture is on the way
+  await p.click("replay-play");
+  const withheld = over({ done: false, recent_steps: [step(1), step(2, { screenshot_url: null })] });
+  await p.poll(withheld);
+  await p.settle();
+  out.waits = p.timers().filter((ms) => ms === 1500).length;
+""")
+    assert out["waits"] == 1

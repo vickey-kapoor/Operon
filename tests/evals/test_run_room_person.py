@@ -8,8 +8,10 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from evals.run_room_person import Person
+from evals.sanity_app import STOP_ASK_MS
 
 SEND = "Send: approve click at (220, 385)? (matched 'send')."
 DELETE = "Delete: approve click at (720, 215)? (matched 'delete')."
@@ -73,3 +75,25 @@ def test_the_site_address_is_not_tested_when_the_encyclopedia_was_never_opened(m
     monkeypatch.setattr(Person, "step_marks", lambda self: ["✓", "✓"])
     person = _person("easy-2")
     assert "never opened the encyclopedia" in _ended(person)
+
+
+@pytest.mark.parametrize(("status", "problems"), [
+    ("succeeded", []),  # it ended between the two presses: nothing was missing
+    ("running", ["Stop could not be pressed for a task that is still going"]),
+])
+def test_a_stop_task_button_gone_with_the_run_is_not_a_problem(monkeypatch, status: str, problems: list[str]) -> None:
+    person = _person("easy-1")
+    monkeypatch.setattr(Person, "record", lambda self: {"status": status})
+    buttons = {"#stop-run": MagicMock(), "#stop-yes": MagicMock()}
+    buttons["#stop-yes"].click.side_effect = PlaywrightError("no such button")
+    person.page.locator.side_effect = buttons.__getitem__
+    person.stop()
+    assert person.problems == problems
+    assert buttons["#stop-yes"].click.call_args.kwargs == {"timeout": STOP_ASK_MS}
+
+
+def test_words_left_by_a_refused_note_are_cleared_before_an_answer_is_typed() -> None:
+    person = _person("medium-3")
+    person.say("an answer")
+    box = person.page.locator.return_value
+    assert [call.args for call in box.fill.call_args_list] == [("",), ("an answer",)]

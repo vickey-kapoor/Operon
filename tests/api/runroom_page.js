@@ -8,7 +8,7 @@ const VOID = new Set(["meta", "link", "img", "input", "br", "path", "circle"]);
 
 function page(room, options) {
   const opts = options || {};
-  const doc = { activeElement: null, title: "", on: {} };
+  const doc = { activeElement: null, title: "", on: {}, first: {} };
   const watchers = [];
 
   function element(tag) {
@@ -70,7 +70,7 @@ function page(room, options) {
       showModal() { node.open = true; },
       close() { node.open = false; fire(node, "close"); },
       getBoundingClientRect() { return node.rect || { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
-      getClientRects() { return up(node, (n) => n.hidden) ? [] : [1]; },
+      getClientRects() { return up(node, (n) => n.hidden || (n.tag === "dialog" && !n.open)) ? [] : [1]; },
     };
     return node;
   }
@@ -141,13 +141,15 @@ function page(room, options) {
   doc.createElement = element;
   doc.querySelector = (sel) => root.querySelector(sel);
   doc.querySelectorAll = (sel) => root.querySelectorAll(sel);
-  doc.addEventListener = (name, fn) => { (doc.on[name] = doc.on[name] || []).push(fn); };
+  // A capture listener on the document hears an event before anything on the way down to it.
+  doc.addEventListener = (name, fn, capture) => { const at = capture ? doc.first : doc.on; (at[name] = at[name] || []).push(fn); };
   const $ = (id) => doc.getElementById(id);
 
   // Runs the listeners on the node and above it, as a browser bubbles an event.
   function fire(node, type, extra) {
     const ev = Object.assign({ type, target: node, button: 0, defaultPrevented: false,
       preventDefault() { this.defaultPrevented = true; } }, extra);
+    (doc.first[type] || []).forEach((fn) => fn(ev));
     for (let n = node; n; n = n.parentNode) { ev.currentTarget = n; (n.on[type] || []).forEach((fn) => fn(ev)); }
     (doc.on[type] || []).forEach((fn) => fn(ev));
     return ev;
@@ -176,6 +178,7 @@ function page(room, options) {
     const method = (init && init.method) || "GET";
     if (path.startsWith("/shot/")) {
       server.fetched.push(path);
+      if (server.holdShots) return new Promise(() => {}); // still on its way
       return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({}) });
     }
     const [status, body] = reply(path, method, init && init.body ? JSON.parse(init.body) : undefined);
@@ -225,6 +228,8 @@ function page(room, options) {
   const api = {
     $, doc, server, watchers, fire, settle, all,
     sockets,
+    // The delays of the timers still to run.
+    timers: () => timers.filter((t) => !t.done).map((t) => t.ms),
     async release() { held.splice(0).forEach((go) => go()); await settle(); },
     async open(run) {
       server.run = run;

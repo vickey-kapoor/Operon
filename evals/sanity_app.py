@@ -60,6 +60,7 @@ WIDTH, HEIGHT = 1440, 900  # the page's window and its video
 PAGE_TIMEOUT_MS = 30_000
 SERVER_START_S = 120.0
 STOP_WAIT_S = 90.0
+STOP_ASK_MS = 5_000  # the second press; the buttons are gone if the run ended first
 ENDING_WAIT_S = 20.0
 POLL_MS = 250
 MAX_AUTO_CONFIRMS = 10  # per run, as operon.cli's _MAX_AUTO_CONFIRMS
@@ -341,9 +342,10 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
         pressed_at = saved_run(job, run_id).get("step_count") or 0
         try:
             find(page, "stop").click()
-            find(page, "stop_yes").click()
+            find(page, "stop_yes").click(timeout=STOP_ASK_MS)
         except PlaywrightError:
-            problems.append("there was no Stop button to press at the time limit")
+            if ended(job, run_id) is None:  # a run that ended meanwhile takes both buttons with it
+                problems.append("there was no Stop button to press at the time limit")
         end = time.monotonic() + STOP_WAIT_S
         while (status := ended(job, run_id)) is None and time.monotonic() < end:
             time.sleep(POLL_MS / 1000)

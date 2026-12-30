@@ -181,6 +181,36 @@ def test_on_a_phone_the_report_is_brought_into_sight_on_each_press(
             browser.close()
 
 
+def test_a_refused_answer_does_not_take_the_keyboard_from_the_message_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    run = _long_run()
+    run.update(status="waiting_for_user", state="needs_you", state_label="Needs you",
+               waiting={"kind": "approval", "reason": "Why.", "question": "q1"})
+    sent: list = []
+    with serve_run_room(tmp_path, monkeypatch, []) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1366, "height": 700}).new_page()
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.route("**/app/api/runs/stub-1/approve", sent.append)  # held until answered below
+            _open_stub(page, url, run)
+            page.locator("#run-ask .btn-approve").press("Enter")
+            box = page.locator("#message-input")
+            expect(box).to_be_focused()
+            box.press_sequentially("wait")
+            sent[0].fulfill(status=409, json={"detail": "The run moved on."})
+            expect(page.locator("#run-ask .btn-approve")).to_be_enabled()
+            expect(box).to_be_focused()
+            box.press_sequentially(" no")
+            expect(box).to_have_value("wait no")
+            assert len(sent) == 1, "the space in the words pressed Yes again"
+        finally:
+            browser.close()
+
+
 def test_the_history_and_the_larger_picture_work_from_the_keyboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

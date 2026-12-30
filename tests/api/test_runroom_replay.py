@@ -27,7 +27,8 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function freeStepLog()", "  function stepKey(")
   + between("  function dropThumb(", "  function mergeSteps(")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
-  + between("  // ---- replay (KAN-567)", "  // ---- the larger picture");
+  + between("  // ---- replay (KAN-567)", "  // ---- the larger picture")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 const doc = { activeElement: null };
 function node() {
   const attrs = {}, on = {}, classes = new Set();

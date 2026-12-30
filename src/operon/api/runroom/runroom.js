@@ -457,7 +457,7 @@
     var focused = document.activeElement;
     var held = null;
     if (focused && box.contains(focused)) held = focused.dataset.focusKey;
-    else if (!focused || focused === document.body) held = box.pressedKey; // a button turned off drops the focus
+    else if (nowhere(focused) && box.pressedActs === acts) held = box.pressedKey; // a button turned off drops the focus
     var at = Math.max((box.focusKeys || []).indexOf(held), 0);
     var made = [];
     box.textContent = "";
@@ -470,12 +470,14 @@
       .concat(made.filter(function (node) { return node.dataset.focusKey.indexOf(item) === 0; }),
         made.slice(at), made.slice(0, at).reverse())
       .filter(function (node) { return !node.disabled; })[0];
-    (next || $("task-input")).focus({ preventScroll: true });
+    lateFocus({ at: focused, acts: acts }, next || $("task-input"), { preventScroll: true }); // the redraw took it
   }
 
   // Called before a pressed button is turned off, so the redraw that follows still knows where the person was.
   function rememberPress(box, button) {
-    if (document.activeElement === button) box.pressedKey = button.dataset.focusKey;
+    if (document.activeElement !== button) return;
+    box.pressedKey = button.dataset.focusKey;
+    box.pressedActs = acts;
   }
 
   // One POST per click, never repeated here: a lost answer may still have resumed the run.
@@ -816,12 +818,13 @@
 
   function openFolder(path) {
     var token = ++picker.token;
+    var mark = markKeyboard();
     $("folder-use").disabled = true;
     $("folder-error").hidden = true;
     api("/app/api/folders" + (path ? "?path=" + encodeURIComponent(path) : "")).then(function (listing) {
       if (token !== picker.token) return;
       showListing(listing);
-      $("folder-path").focus();
+      lateFocus(mark, $("folder-path"));
     }).catch(function (e) {
       if (token !== picker.token) return;
       $("folder-error").textContent = (e && e.detail) || "Could not open that folder.";
@@ -1282,7 +1285,7 @@
     freeStepLog();
     answered = null;
     boxFor = draftFor = null;
-    heldShown = false;
+    heldFor = sentStep = null;
     stopAsked = false;
     followModel = "";
     $("message-note").hidden = true;
@@ -1514,7 +1517,7 @@
   function renderRun(run) {
     var held = document.activeElement; // before anything is drawn
     var endsNow = !!(lastRun && !lastRun.done && !lastRun.over && (run.done || run.over))
-      && !!($("run").contains && $("run").contains(held));
+      && !!($("run").contains && ($("run").contains(held) || $("large").contains(held))); // the stage may be there
     var asked = !!($("run-ask").contains && $("run-ask").contains(held));
     var down = talkAtEnd(), across = atEnd($("shots"), false);
     // A task that was already over when it was last drawn, or when opened, is read from where it is.
@@ -1536,7 +1539,7 @@
     updateControl(run);
     lockSteering();
     // A task that ends, or a plan check that takes "Take over" away, passes the keyboard on.
-    if (endsNow || (held === $("control-btn") && held.hidden) || (asked && held.isConnected === false)) keepFocus(held);
+    if (endsNow || (held === $("control-btn") && held.hidden) || (asked && nowhere(held))) keepFocus(held);
     // A new line never pulls anyone away from a picked step or from what they scrolled up to read.
     if (!view.picked) {
       if (down && !settled) talkToEnd();
@@ -1738,6 +1741,7 @@
       row.blobUrl = null;
     }
     showPicture(); // a picked step's picture goes with it
+    replayWait(); // and Play does not wait for one that is no longer coming
   }
 
   function loadThumb(row, url) {
@@ -2113,7 +2117,7 @@
     var focused = document.activeElement;
     $("replay-back").disabled = at <= 0;
     $("replay-next").disabled = at >= keys.length - 1;
-    if (focused && focused.disabled) $("replay-play").focus();
+    if (focused && focused.disabled) lateFocus(null, $("replay-play")); // at either end, also while playing
   }
 
   // Play counts down only once the step's picture, or the note that there is none, is on screen.
@@ -2126,7 +2130,12 @@
       var keys = replayKeys();
       var next = keys[keys.indexOf(replay.key) + 1];
       if (next) showReplayStep(next);
-      else quitReplay($("replay-bar").contains(document.activeElement));
+      else {
+        var had = $("replay-bar").contains(document.activeElement);
+        var mark = markKeyboard();
+        quitReplay(false);
+        if (had) lateFocus(mark, $("replay-btn")); // the bar is gone from under the keyboard
+      }
     }, REPLAY_MS);
   }
 
@@ -2233,7 +2242,12 @@
   function initLarge() {
     $("expand").addEventListener("click", openLarge);
     $("large-close").addEventListener("click", closeLarge);
-    $("large").addEventListener("click", function (ev) { if (!$("stage").contains(ev.target)) closeLarge(); });
+    // Only the backdrop, which reports the dialog itself from outside its box: never its words or its edge.
+    $("large").addEventListener("click", function (ev) {
+      if (ev.target !== $("large")) return;
+      var box = $("large").getBoundingClientRect();
+      if (ev.clientX < box.left || ev.clientX > box.right || ev.clientY < box.top || ev.clientY > box.bottom) closeLarge();
+    });
     // While the run's browser has the keyboard, Escape is the run's.
     $("large").addEventListener("cancel", function (ev) {
       if (drivesLive() && document.activeElement === $("live-keys")) ev.preventDefault();
@@ -2338,6 +2352,7 @@
     var had = btns.indexOf(pressed) >= 0;
     var typed = body && (body.text || body.note); // words from the box, if this answer carries any
     if (!claim(run.run_id)) return;
+    var mark = markKeyboard(); // after the claim, which may have moved the keyboard to the box
     api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/" + path, { method: "POST", body: body }).then(function () {
       var here = run.run_id === currentRunId;
       if (here) {
@@ -2350,11 +2365,11 @@
       }
       if (accepted) accepted();
       release(run.run_id);
-      if (here && had) $("message-input").focus();
+      if (here && had) lateFocus(mark, $("message-input"));
       refreshNow();
     }).catch(function (e) {
       release(run.run_id);
-      if (had && run.run_id === currentRunId) pressed.focus();
+      if (had && run.run_id === currentRunId) lateFocus(mark, pressed);
       if (e && e.status === 401) return;
       if (noGoodAnswer(e)) {
         refreshNow();
@@ -2487,6 +2502,7 @@
     button.addEventListener("click", function () {
       var had = document.activeElement === button;
       if (!claim(run.run_id)) return;
+      var mark = markKeyboard();
       postResume(run.run_id).then(function () {
         // The card goes with the press: the next poll draws whatever the run asks then.
         if (stepLog && run.run_id === currentRunId) {
@@ -2494,7 +2510,7 @@
           stepLog.tail.textContent = "";
         }
         release(run.run_id);
-        if (had && run.run_id === currentRunId) $("message-input").focus();
+        if (had && run.run_id === currentRunId) lateFocus(mark, $("message-input"));
         refreshNow();
       }).catch(function (e) {
         release(run.run_id);
@@ -2599,7 +2615,8 @@
   };
   var boxFor = null;   // the purpose the box last showed
   var draftFor = null; // the purpose the words now in it were typed for
-  var heldShown = false;
+  var heldFor = null;  // the purpose the "this changed" note was last shown for
+  var sentStep = null; // the step count when "Sent." was said
   // ONE ANSWER AT A TIME. Whatever answers or steers a run (a card's buttons, Send and Enter, Take over and
   // Hand back, Resume) claims the run first and releases it on the server's reply. Until then the others are
   // off and refuse, so /approve and /decline cannot both go for one question. It is kept by run id: a late reply
@@ -2633,7 +2650,30 @@
     if (!off) return;
     $("message-send").disabled = true;
     // A button turned off drops the keyboard: the message box takes it.
-    if (held && held.disabled) $("message-input").focus();
+    if (held && held.disabled) lateFocus(null, $("message-input"));
+  }
+
+  // LATE FOCUS. A reply or a poll may move the keyboard only if it is still where the press or the lock left it
+  // and the person has not typed, clicked or focused anything since (``acts`` counts those), and never out of a
+  // field holding words. With no press behind it, only a keyboard that is nowhere is picked up.
+  var acts = 0;
+
+  function markKeyboard() { return { at: document.activeElement, acts: acts }; }
+
+  // Nowhere: on the page itself, or on something a draw has turned off, hidden or removed.
+  function nowhere(node) {
+    return !node || node === document.body || node.disabled || node.isConnected === false
+      || !!(node.closest && node.closest("[hidden]")) || !!(node.getClientRects && !node.getClientRects().length);
+  }
+
+  function lateFocus(mark, target, how) {
+    var now = document.activeElement;
+    if (mark && mark.acts !== acts) return;
+    if (!nowhere(now)) {
+      if (!mark || now !== mark.at) return;
+      if ((now.tagName === "TEXTAREA" || now.tagName === "INPUT") && now.value) return;
+    }
+    target.focus(how);
   }
 
   // A reply can come after the person moved on: it says which task it is about, and gives back the words
@@ -2673,8 +2713,14 @@
     if (!String(input.value).trim()) draftFor = null;
     else if (draftFor === null) draftFor = boxFor === null ? purpose : boxFor;
     boxFor = purpose;
+    // "Sent." is old news once a card asks or the next step is in.
+    if (sentStep !== null && (purpose !== "message" || run.step_count > sentStep)) { $("message-note").hidden = true; sentStep = null; }
     if (draftFor !== null && draftFor !== purpose && !dead) showHeldNote();
-    else if (heldShown || (off && was !== purpose)) { $("message-note").hidden = true; heldShown = false; }
+    // The note a press brought up stays until the words are sent or cleared, or the purpose changes again.
+    else if ((heldFor !== null && (heldFor !== purpose || draftFor === null)) || (off && was !== purpose)) {
+      $("message-note").hidden = true;
+      heldFor = null;
+    }
     renderFollowHint(off && !dead);
   }
 
@@ -2683,7 +2729,8 @@
     setText(note, "This changed while you were typing. Press Send again to "
       + BOX_WORDS[boxPurpose(lastRun).split("|")[0]][1] + ".");
     note.hidden = false;
-    heldShown = true;
+    heldFor = boxPurpose(lastRun);
+    sentStep = null;
   }
 
   // Words from the box that the server has taken: shown in the conversation, and the box is emptied of them.
@@ -2693,7 +2740,7 @@
       say(runId, text);
       var input = $("message-input");
       // Keep a draft typed while this request was in flight (KAN-391).
-      if (input.value.trim() === text) { input.value = ""; draftFor = null; heldShown = false; $("message-note").hidden = true; }
+      if (input.value.trim() === text) { input.value = ""; draftFor = null; heldFor = null; $("message-note").hidden = true; }
     };
   }
 
@@ -2754,6 +2801,7 @@
       sentFromBox(runId, text)();
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
+      sentStep = lastRun.step_count;
     }).catch(function (e) {
       release(runId);
       if (e && e.status === 401) return;
@@ -2761,6 +2809,7 @@
         ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
         : e.detail || "Could not send the message.";
       if (runId !== currentRunId) { tell(runId, words, text); return; }
+      sentStep = null;
       note.textContent = words;
       note.hidden = false;
     });
@@ -3022,7 +3071,9 @@
   }
 
   function downloadBundle(runId, button) {
-    button.disabled = true;
+    var had = document.activeElement === button;
+    button.disabled = true; // which drops the keyboard
+    var mark = markKeyboard();
     fetch("/observer/api/export/" + encodeURIComponent(runId), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) {
         if (res.status === 401) { showConnect("That key was not accepted."); throw new ApiError(401, ""); }
@@ -3040,7 +3091,10 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
       })
       .catch(function (e) { if (!(e && e.status === 401)) window.alert("Could not download the report."); })
-      .then(function () { button.disabled = false; });
+      .then(function () {
+        button.disabled = false;
+        if (had) lateFocus(mark, button);
+      });
   }
 
   function plainText(text) {
@@ -3136,10 +3190,10 @@
   // The button that had the keyboard is gone or turned off: it goes to the message box, or to "Run again"
   // when there is no box.
   function keepFocus(held) {
-    if (held === $("live-keys") || held.disabled || held.isConnected === false
-        || (held.closest && held.closest("[hidden]")) || (held.getClientRects && !held.getClientRects().length)) {
-      $($("message-input").disabled ? "again-btn" : "message-input").focus();
-    }
+    if (held !== $("live-keys") && !nowhere(held)) return;
+    // Behind the larger picture nothing can take the keyboard.
+    var to = $("large").open ? "large-close" : $("message-input").disabled ? "again-btn" : "message-input";
+    lateFocus(null, $(to));
   }
 
   // ---- "Run again": fills Home from an ended task and starts nothing (KAN-583)
@@ -3536,7 +3590,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, was: false, inputErrors: 0 };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, was: false, mark: null, inputErrors: 0 };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done && !lastRun.over); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -3587,7 +3641,9 @@
         ? "Use your own mouse and keyboard. Press Hand back when you are done."
         : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.");
     $("control-escape").hidden = !run.live_view;
-    if (on && !control.was && drive && !img.hidden) keys.focus();
+    // The live view takes the keyboard when control arrives, if nobody is using it; a click on the picture does too.
+    if (on && !control.was && drive && !img.hidden) lateFocus(control.mark, keys);
+    if (on) control.mark = null;
     if (!drive) { keys.blur(); keys.value = ""; }
     if (!on) controlError("");
     control.was = on;
@@ -3607,6 +3663,8 @@
     if (text) opts.body = { note: text };
     var had = document.activeElement === $("control-btn");
     claim(runId);
+    var mark = markKeyboard();
+    control.mark = handing ? null : mark; // the live view's turn comes with the poll that shows control
     controlError("");
     // Hand back only after queued clicks and keys have been sent: /input is refused once the person is no longer in control.
     var ready = Promise.resolve();
@@ -3627,6 +3685,7 @@
         $("control-btn").textContent = run.in_takeover ? "Hand back" : "Take over";
       }
     }).catch(function (e) {
+      control.mark = null;
       if (e && e.status === 401) return;
       tell(runId, noGoodAnswer(e)
         ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
@@ -3634,7 +3693,10 @@
     }).then(function () {
       release(runId);
       // A button turned off loses the keyboard: it gets it back.
-      if (had && runId === currentRunId) $("control-btn").focus();
+      if (had && runId === currentRunId) {
+        lateFocus(mark, $("control-btn"));
+        if (document.activeElement === $("control-btn")) mark.at = $("control-btn");
+      }
       refreshNow();
     });
   }
@@ -3893,7 +3955,10 @@
     });
     $("shots").addEventListener("keydown", arrowShots);
     $("message-input").addEventListener("input", function () {
-      if (!$("message-input").value.trim()) draftFor = null;
+      if (!$("message-input").value.trim()) {
+        draftFor = null;
+        if (heldFor !== null) { $("message-note").hidden = true; heldFor = null; }
+      }
       else if (draftFor === null) draftFor = boxPurpose(lastRun);
     });
     $("composer").addEventListener("submit", sendMessage);
@@ -3905,7 +3970,9 @@
       view.picked = null;
       showPicture();
       // Its own button is gone: the keyboard goes back to the step.
-      if (row) (stepLog.folded ? row.thumb : row.button).focus({ preventScroll: true });
+      // In the larger picture the step is behind the dialog: Close takes it.
+      if ($("large").open) $("large-close").focus();
+      else if (row) (stepLog.folded ? row.thumb : row.button).focus({ preventScroll: true });
       toNewest();
     });
     // Only drawn: the click itself is sent by initControl, from the same fractions.
@@ -3957,6 +4024,11 @@
       if (!$("settings-panel").hidden) { toggleSettings(false, true); return; }
       if (stopAsked) { keepGoing(); return; }
       if (replay.key) quitReplay(true);
+    });
+
+    // What the person does, seen before anything acts on it (see LATE FOCUS).
+    ["keydown", "pointerdown", "input"].forEach(function (name) {
+      document.addEventListener(name, function () { acts += 1; }, true);
     });
 
     // connect panel

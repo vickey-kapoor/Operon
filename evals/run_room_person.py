@@ -16,7 +16,7 @@ from typing import Any
 
 from evals.run_room_stub import KEEP, NOTE, PLAN_CHANGE
 from evals.sanity import final_words
-from evals.sanity_app import ENDINGS
+from evals.sanity_app import ENDINGS, STOP_ASK_MS
 from tests.run_room_report import TASKS, Recorder
 
 PHRASE = "tulip-river-lantern"  # the made-up password of the members' page
@@ -196,12 +196,19 @@ class Person:
 
     def stop(self) -> None:
         self.stopped = True
+        from playwright.sync_api import Error as PlaywrightError
+
         button = self.page.locator("#stop-run")
         if not button.is_visible():
             self.problem("there is no Stop button for a task that is still going")
             return
-        button.click()
-        self.page.locator("#stop-yes").click()  # Stop asks in place first
+        try:
+            button.click(timeout=STOP_ASK_MS)
+            self.page.locator("#stop-yes").click(timeout=STOP_ASK_MS)  # Stop asks in place first
+        except PlaywrightError:
+            if self.record().get("status") not in ENDED:  # a run that ended meanwhile takes the buttons with it
+                self.problem("Stop could not be pressed for a task that is still going")
+            return
         end = time.monotonic() + 60
         while self.record().get("status") not in ENDED:
             if time.monotonic() >= end:
@@ -259,7 +266,9 @@ class Person:
 
     def say(self, words: str) -> None:
         """Type in the message box under a card and send."""
-        self.page.locator("#message-input").fill(words)
+        box = self.page.locator("#message-input")
+        box.fill("")  # words a refused note left behind would hold these back as typed for something else
+        box.fill(words)
         self.page.locator("#message-send").click()
 
     def wait_until_gone(self, handle: Any) -> None:

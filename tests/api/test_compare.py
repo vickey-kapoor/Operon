@@ -569,3 +569,15 @@ async def test_a_failure_the_cut_label_cannot_show_still_differs(runs) -> None:
     first, second = (compared[side]["step_list"][1]["label"] for side in ("first", "second"))
     assert first == second  # both labels are cut before the failed click
     assert compared["differ_from"] == 1
+
+
+async def test_one_run_alone_is_one_column_and_says_which_screen_it_shows(runs) -> None:
+    a = await runs.make([_click(10, 20), _done()])
+
+    response = await _get(f"/app/api/runs/{a}/compare")
+
+    data = response.json()
+    assert (response.status_code, data["second"], data["sentence"]) == (200, None, "")
+    report = (await _get(f"/app/api/runs/{a}/report")).json()
+    assert [s["screen_before"] for s in data["first"]["step_list"]] == [s["screen_before"] for s in report["timeline"]]
+    assert data["first"]["changes"] == []

@@ -249,10 +249,15 @@
 
   function route() {
     var id = runIdFromPath();
+    var pair = comparePath();
     toggleSettings(false);
     stopRunWork();
     closePicker();
-    if (id) showRun(id); else showHome();
+    if (pair) showCompare(pair.id, pair.other);
+    else {
+      leaveCompare();
+      if (id) showRun(id); else showHome();
+    }
     renderSidebarCurrent();
     setSidebar(false); // closes the list where it lies over the page; on a wide screen it stays
   }
@@ -416,7 +421,7 @@
     var links = document.querySelectorAll("#recent a");
     var elsewhere = $("app").classList.contains("in-settings"); // Settings is the page, not a task
     for (var i = 0; i < links.length; i++) {
-      if (!elsewhere && links[i].dataset.runId === currentRunId) links[i].setAttribute("aria-current", "page");
+      if (!elsewhere && links[i].dataset.runId === (compared ? compared.id : currentRunId)) links[i].setAttribute("aria-current", "page");
       else links[i].removeAttribute("aria-current");
     }
   }
@@ -582,7 +587,7 @@
       cutOff.runs = cutOff.runs.filter(function (r) { return r.run_id !== runId; });
       renderInterrupted();
       refreshRuns();
-      if (currentRunId === null) navigate("/app/runs/" + encodeURIComponent(runId));
+      if (currentRunId === null && !compared) navigate("/app/runs/" + encodeURIComponent(runId));
     }).catch(function (e) {
       release(runId);
       delete cutOff.resuming[runId];
@@ -3606,7 +3611,8 @@
     var box = $("finish");
     if (box.finishedOrder === finished) return;
     box.finishedOrder = finished;
-    (finished ? ["report-download", "again-btn", "report-btn"] : ["again-btn", "report-btn", "report-download"])
+    (finished ? ["report-download", "again-btn", "compare-btn", "report-btn"]
+      : ["again-btn", "compare-btn", "report-btn", "report-download"])
       .forEach(function (id) { box.appendChild($(id)); });
     box.classList.toggle("done-ok", finished);
     $("report-download").classList.toggle("black", finished);
@@ -3619,6 +3625,7 @@
     var log = stepLog;
     var ended = over(run);
     $("finish").hidden = !ended;
+    $("compare-btn").hidden = !ended || run.state === "never_started";
     var open = !!(ended && log && log.reportOpen);
     $("report-btn").setAttribute("aria-expanded", open ? "true" : "false");
     setText($("report-btn"), open ? "Hide report" : "Show report");
@@ -3658,7 +3665,7 @@
   function clearFinish() {
     filesShown = "";
     ["ended", "ended-title", "ended-why", "ended-line", "ended-answer", "ended-site", "ended-files", "finish", "report",
-      "again-btn", "follow-hint", "follow-model-row"].forEach(function (id) {
+      "again-btn", "compare-btn", "follow-hint", "follow-model-row"].forEach(function (id) {
       $(id).hidden = true;
     });
     ["ended-title", "ended-why", "ended-line", "ended-answer", "ended-site", "ended-files", "report"].forEach(function (id) { $(id).textContent = ""; });
@@ -3682,11 +3689,11 @@
     return more ? items.concat(["and " + more + " more"]) : items;
   }
 
-  function downloadBundle(runId, button) {
+  function downloadBundle(path, name, button) {
     var had = document.activeElement === button;
     button.disabled = true; // which drops the keyboard
     var mark = markKeyboard();
-    fetch("/observer/api/export/" + encodeURIComponent(runId), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+    fetch(path, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) {
         if (res.status === 401) { showConnect("That key was not accepted."); throw new ApiError(401, ""); }
         if (!res.ok) throw new Error("export failed");
@@ -3696,7 +3703,7 @@
         var url = URL.createObjectURL(blob);
         var a = el("a");
         a.href = url;
-        a.download = runId + ".zip";
+        a.download = name;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3939,7 +3946,8 @@
     $("again-btn").addEventListener("click", runAgain);
     $("report-btn").addEventListener("click", toggleReport);
     $("report-download").addEventListener("click", function () {
-      if (currentRunId) downloadBundle(currentRunId, $("report-download"));
+      if (!currentRunId) return;
+      downloadBundle("/observer/api/export/" + encodeURIComponent(currentRunId), currentRunId + ".zip", $("report-download"));
     });
     $("task-input").addEventListener("input", function () { if (!$("task-input").value.trim()) dropAgain(); });
     $("set-max").addEventListener("change", renderAgain);
@@ -4512,6 +4520,308 @@
   }
 
   // ---- wiring ----
+  // ---- two runs side by side (KAN-640) ----
+  // A page of its own at /app/runs/{id}/compare[/{other}], built from the server's comparison. Nothing here
+  // polls: both runs have ended. ``compared`` is the open page, and ``token`` drops a late reply.
+  var compared = null;
+
+  function comparePath() {
+    var m = /^\/app\/runs\/([^/]+)\/compare(?:\/([^/]+))?\/?$/.exec(window.location.pathname);
+    return m ? { id: decodeURIComponent(m[1]), other: m[2] ? decodeURIComponent(m[2]) : null } : null;
+  }
+
+  function compareAddress(id, other) {
+    return "/app/runs/" + encodeURIComponent(id) + "/compare" + (other ? "/" + encodeURIComponent(other) : "");
+  }
+
+  function freePictures() {
+    Object.keys(compared.urls).forEach(function (url) { URL.revokeObjectURL(compared.urls[url]); });
+    compared.urls = {};
+  }
+
+  function leaveCompare() {
+    $("compare").hidden = true;
+    $("app").classList.remove("on-compare");
+    if (!compared) return;
+    freePictures();
+    compared = null;
+  }
+
+  function showCompare(id, other) {
+    var pressed = document.activeElement === $("compare-btn"); // the button is about to be hidden
+    dropPendingPointer();
+    currentRunId = null;
+    lastRun = null;
+    $("app").classList.remove("on-home");
+    $("app").classList.add("on-compare");
+    $("home").hidden = true;
+    $("run").hidden = true;
+    $("compare").hidden = false;
+    setPill("");
+    document.title = "Compare \u00b7 Operon Run room";
+    // Another pick keeps what is on the page until the answer comes, so the keyboard stays where it is.
+    var same = compared && compared.id === id;
+    if (!same) {
+      if (compared) freePictures();
+      compared = { id: id, urls: {} };
+      $("cmp-title").textContent = "";
+      $("cmp-cols").textContent = "";
+      $("cmp-download").hidden = true;
+      $("cmp-sum").textContent = "Loading...";
+      if (pressed) $("cmp-back").focus();
+    }
+    compared.other = other;
+    compared.data = null;
+    $("cmp-download").hidden = true;
+    var token = compared.token = {};
+    loadCompare(token, 1);
+  }
+
+  function loadCompare(token, attempt) {
+    var page = compared;
+    var path = "/app/api/runs/" + encodeURIComponent(page.id) + "/compare";
+    if (page.other) path += "/" + encodeURIComponent(page.other);
+    function stale() { return compared !== page || page.token !== token; }
+    Promise.all([api(path), api("/app/api/runs?limit=100").catch(function () { return null; })]).then(function (got) {
+      if (stale()) return;
+      var data = got[0];
+      var rows = ((got[1] && got[1].runs) || []).filter(function (row) {
+        return row.over && row.state !== "never_started" && row.run_id !== page.id;
+      }).sort(function (a, b) { return (b.started_at || 0) - (a.started_at || 0); });
+      if (!page.other) { // the newest run of the same task is picked for the person
+        var twin = rows.filter(function (row) { return row.intent === data.first.intent; })[0];
+        if (twin) { navigate(compareAddress(page.id, twin.run_id), true); return; }
+      }
+      page.data = data;
+      page.rows = rows;
+      page.alone = !!got[1] && !rows.length; // said only when the list itself answered
+      page.picked = {};
+      drawCompare();
+    }).catch(function (e) {
+      if (stale() || (e && e.status === 401)) return;
+      if (!noGoodAnswer(e)) {
+        compareFailed(e.status === 404 ? "This run is no longer on this computer." : e.detail);
+        return;
+      }
+      if (attempt < 3) {
+        setTimeout(function () { if (!stale()) loadCompare(token, attempt + 1); }, 700);
+        return;
+      }
+      compareFailed("The comparison could not be loaded.");
+    });
+  }
+
+  function compareFailed(words) {
+    $("cmp-title").textContent = "";
+    $("cmp-cols").textContent = "";
+    $("cmp-sum").textContent = words;
+  }
+
+  function secondsText(s) {
+    if (typeof s !== "number") return "Not recorded";
+    return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
+  }
+
+  function whenRun(seconds) {
+    if (typeof seconds !== "number") return "";
+    var when = new Date(seconds * 1000);
+    function two(n) { return (n < 10 ? "0" : "") + n; }
+    return dayLabel(seconds, new Date()) + ", " + two(when.getHours()) + ":" + two(when.getMinutes());
+  }
+
+  // The picker: other runs that ended, those of the same task first.
+  function comparePicker(intent, run) {
+    var rows = compared.rows.slice();
+    if (run && !rows.some(function (row) { return row.run_id === run.run_id; })) {
+      rows.push({ run_id: run.run_id, intent: run.intent, started_at: run.started_at }); // older than the list
+    }
+    if (!rows.length) return null;
+    var select = el("select", "cmp-pick");
+    select.id = "cmp-pick";
+    select.setAttribute("aria-label", "Compare with");
+    if (!run) {
+      var none = el("option", null, "Pick a run");
+      none.value = "";
+      none.disabled = none.selected = true;
+      select.appendChild(none);
+    }
+    [["Same task", true], ["Other tasks", false]].forEach(function (group) {
+      var found = rows.filter(function (row) { return (row.intent === intent) === group[1]; });
+      if (!found.length) return;
+      var box = select.appendChild(el("optgroup"));
+      box.label = group[0];
+      found.forEach(function (row) {
+        var words = whenRun(row.started_at) || "Time not recorded";
+        var option = el("option", null, group[1] ? words : words + " \u00b7 " + row.intent);
+        option.value = row.run_id;
+        if (run && row.run_id === run.run_id) option.selected = true;
+        box.appendChild(option);
+      });
+    });
+    select.addEventListener("change", function () {
+      // In place of the address, so Back leaves the comparison and does not walk through the picks.
+      if (select.value) navigate(compareAddress(compared.id, select.value), true);
+    });
+    return select;
+  }
+
+  function compareChanges(run) {
+    var box = el("div", "cmp-changes");
+    run.changes.forEach(function (change) {
+      box.appendChild(el("b", null, change.label));
+      box.appendChild(el("span", null, change.value));
+    });
+    return box;
+  }
+
+  function compareOutcome(run, differentTasks) {
+    var box = el("div", "cmp-outcome");
+    if (differentTasks) box.appendChild(el("p", "cmp-soft", run.intent));
+    var tone = run.state === "finished" ? " ok" : run.state === "couldnt_finish" ? " bad" : "";
+    box.appendChild(el("p", "cmp-end" + tone, run.state_label));
+    // A run that did not finish says why, in the words its own page uses.
+    var words = run.state === "finished" ? shownAnswer(run.answer || "") : (run.state_note && run.state_note.title) || "";
+    if (words) box.appendChild(el("p", "cmp-answer", words));
+    return box;
+  }
+
+  function compareNumbers(run) {
+    var list = el("dl", "cmp-numbers");
+    [["Steps", String(run.steps), true], ["Time", secondsText(run.seconds), typeof run.seconds === "number"],
+      ["Cost", typeof run.cost_usd === "number" ? costText(run.cost_usd) : "Not recorded",
+        typeof run.cost_usd === "number"]].forEach(function (item) {
+      var part = list.appendChild(el("div"));
+      part.appendChild(el("dt", null, item[0]));
+      part.appendChild(el("dd", item[2] ? null : "none", item[1]));
+    });
+    return list;
+  }
+
+  // The screen of the picked step. A picture is fetched once and kept while the page is open.
+  function drawShot(figure, step) {
+    figure.textContent = "";
+    var box = figure.appendChild(el("div", "cmp-picture"));
+    var caption = step ? "The screen " + (step.screen_before ? "before" : "after") + " step " + step.step : "";
+    if (caption) figure.appendChild(el("figcaption", null, caption));
+    var url = step && step.screenshot_url;
+    if (!url) { box.textContent = "No picture was saved for this step."; return; }
+    var page = compared;
+    var wanted = figure.wanted = {};
+    function show() {
+      var img = el("img");
+      img.alt = caption;
+      img.src = page.urls[url];
+      box.textContent = "";
+      box.appendChild(img);
+    }
+    function fetchIt(attempt) {
+      fetch(url, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+        .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
+        .then(function (blob) {
+          if (compared !== page || figure.wanted !== wanted) return;
+          if (!page.urls[url]) page.urls[url] = URL.createObjectURL(blob);
+          show();
+        })
+        .catch(function () {
+          if (compared !== page || figure.wanted !== wanted) return;
+          if (attempt < 3) { setTimeout(function () { fetchIt(attempt + 1); }, 400); return; }
+          box.textContent = "The picture could not be loaded.";
+        });
+    }
+    if (page.urls[url]) show(); else fetchIt(1);
+  }
+
+  function compareSteps(run, side, differFrom, figure) {
+    var list = el("ol", "cmp-steps");
+    list.setAttribute("aria-label", "Steps");
+    var steps = run.step_list;
+    var picked = steps.length - 1; // the last step is picked at first
+    var buttons = [];
+    function pick(index) {
+      buttons.forEach(function (button, i) { button.setAttribute("aria-pressed", i === index ? "true" : "false"); });
+      drawShot(figure, steps[index]);
+    }
+    steps.forEach(function (step, i) {
+      if (i === differFrom) list.appendChild(el("li", "cmp-split", "From here they differ"));
+      var button = list.appendChild(el("li")).appendChild(el("button", "cmp-step"));
+      button.type = "button";
+      button.id = "cmp-" + side + "-" + i;
+      var mark = button.appendChild(el("span", "cmp-mark" + (step.ok ? "" : " bad")));
+      var icon = $(step.ok ? "cmp-ok" : "cmp-no").content;
+      if (icon) mark.appendChild(icon.cloneNode(true));
+      mark.appendChild(el("span", "sr-only", step.ok ? "Done" : "Failed"));
+      button.appendChild(el("span", "cmp-label", plainLabel(step.label)));
+      if (typeof step.seconds === "number") button.appendChild(el("small", null, secondsText(step.seconds)));
+      button.addEventListener("click", function () { pick(i); });
+      buttons.push(button);
+    });
+    pick(picked);
+    return list;
+  }
+
+  // Seven parts in each column, empty ones too, so the two stay level.
+  // ``from`` is the task of the run the person came from: its runs are "Same task" in the picker.
+  function compareColumn(data, side, from) {
+    var run = data[side];
+    var name = side === "first" ? "First run" : "Second run";
+    var box = el("section", "cmp-run");
+    box.setAttribute("aria-label", name);
+    var head = box.appendChild(el("header", "cmp-head"));
+    head.appendChild(el("h2", null, name));
+    var other = !run || run.run_id !== compared.id; // the picker is over the run the person did not come from
+    var picker = other ? comparePicker(from, run) : null;
+    if (picker) head.appendChild(picker);
+    else if (run) head.appendChild(el("span", "cmp-soft", whenRun(run.started_at)));
+    if (!run) {
+      box.appendChild(el("p", "cmp-soft cmp-empty",
+        compared.alone ? "No other run to compare with yet." : "Pick a run to compare with."));
+      return box;
+    }
+    box.appendChild(compareChanges(run));
+    box.appendChild(compareOutcome(run, data.different_tasks));
+    box.appendChild(compareNumbers(run));
+    var notes = box.appendChild(el("p", "cmp-notes"));
+    [run.time_note, run.takeover_note].forEach(function (note) { if (note) notes.appendChild(el("span", null, note)); });
+    var figure = el("figure", "cmp-shot");
+    var list = compareSteps(run, side, data.differ_from, figure);
+    box.appendChild(run.step_list.length ? figure : el("div"));
+    box.appendChild(list);
+    return box;
+  }
+
+  function drawCompare() {
+    var data = compared.data;
+    var held = document.activeElement && document.activeElement.id;
+    $("cmp-title").textContent = data.different_tasks ? "" : data.first.intent;
+    var sum = $("cmp-sum");
+    sum.textContent = data.sentence;
+    if (data.caveat) sum.appendChild(el("span", "cmp-soft", " " + data.caveat));
+    $("cmp-download").hidden = !data.second;
+    var cols = $("cmp-cols");
+    cols.textContent = "";
+    var from = data.second && data.second.run_id === compared.id ? data.second : data.first;
+    var changed = data.first.changes.length || (data.second && data.second.changes.length);
+    cols.classList.toggle("unchanged", !changed);
+    cols.appendChild(compareColumn(data, "first", from.intent));
+    cols.appendChild(compareColumn(data, "second", from.intent));
+    if (held && $(held) && $(held) !== document.activeElement) $(held).focus({ preventScroll: true });
+  }
+
+  function initCompare() {
+    $("compare-btn").addEventListener("click", function () {
+      if (currentRunId) navigate(compareAddress(currentRunId));
+    });
+    $("cmp-back").addEventListener("click", function () {
+      if (compared) navigate("/app/runs/" + encodeURIComponent(compared.id));
+    });
+    $("cmp-download").addEventListener("click", function () {
+      var data = compared && compared.data;
+      if (!data || !data.second) return;
+      var path = compareAddress(data.first.run_id, data.second.run_id).replace("/app/", "/app/api/") + "/download";
+      downloadBundle(path, "comparison-" + data.first.run_id + "-" + data.second.run_id + ".zip", $("cmp-download"));
+    });
+  }
+
   function init() {
     readFragmentKey();
     setSidebar(false);
@@ -4549,12 +4859,13 @@
     initReplay();
     initLarge();
     initEnded();
+    initCompare();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });
     ["new-run", "rail-new"].forEach(function (id) {
       $(id).addEventListener("click", function () {
-        if (currentRunId !== null) { navigate("/app"); return; }
+        if (currentRunId !== null || compared) { navigate("/app"); return; }
         toggleSettings(false);
         setSidebar(false);
         $("task-input").focus();
@@ -4700,9 +5011,10 @@
     refreshRuns();
     setInterval(function () {
       refreshRuns();
-      if (currentRunId === null) refreshInterrupted(); // a restart with the page open shows up
-      if (currentRunId === null) refreshSchedules();
-      if (currentRunId === null) loadDefaults(); // the server may have been restarted
+      if (currentRunId !== null || compared) return;
+      refreshInterrupted(); // a restart with the page open shows up
+      refreshSchedules();
+      loadDefaults(); // the server may have been restarted
     }, 5000);
   }
 

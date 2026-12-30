@@ -38,6 +38,7 @@ from operon.agent.perception import PerceptionService
 from operon.agent.policy import PolicyService
 from operon.agent.tools import enabled_tools, function_declarations
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.clients.anthropic import history_is_append_only
 from operon.clients.anthropic_computer_use import (
     AnthropicComputerUseHttpClient,
     launch_app_tool,
@@ -68,6 +69,23 @@ def _claude_prompt_name(environment: str) -> str:
     return f"{environment}_claude_computer_use_prompt{suffix}.txt"
 
 
+def _refuse_history_edits(model: str) -> None:
+    """Say no at the start, not with a 400 mid-run, when a setting would change turns already sent (KAN-539)."""
+    settings = get_settings()
+    on = [
+        name for name, is_on in (
+            ("OPERON_KEEP_SCREENSHOTS", settings.keep_screenshots > 0),
+            ("OPERON_SHORT_CONTEXT", settings.short_context),
+            ("OPERON_SMART_CAPTURE", settings.smart_capture),
+        ) if is_on
+    ]
+    if on:
+        raise ModelRegistryError(
+            f"{model} refuses a request whose earlier turns were changed, and these settings change them: "
+            f"{', '.join(on)}. Turn them off, or use another model."
+        )
+
+
 def build_model_backend(
     environment: str, *, executor=None, profile: ModelProfile | None = None, client=None, chosen: bool = False
 ) -> AgentBackend:
@@ -79,6 +97,8 @@ def build_model_backend(
     if environment not in profile.environments:
         raise ModelRegistryError(f"profile {profile.name} does not support {environment}")
     if profile.adapter == "claude_native":
+        if not chosen and history_is_append_only(profile.model):
+            _refuse_history_edits(profile.model)
         backend_cls = BrowserClaudeComputerUseBackend if environment == "browser" else DesktopClaudeComputerUseBackend
         if not client:
             if environment == "desktop":

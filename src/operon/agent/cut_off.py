@@ -59,3 +59,20 @@ def cut_off_payload(state: AgentState, words: str) -> dict[str, Any]:
     if state.cut_off_streak + 1 >= CUT_OFF_LIMIT:
         return pause
     return {**pause, "action": {"action_type": "wait", "wait_ms": 1000}}
+
+
+def bad_format_pause() -> dict[str, Any]:
+    """The pause after replies that missed their tools' format (KAN-539). Not a cut-off reply, and none of the
+    replies' words are used."""
+    return {
+        "action": {
+            "action_type": "wait_for_user",
+            "text": (
+                "The model's reply did not match the format of its tools three times in a row, so none of it ran. "
+                "Check the task and continue, or stop it."
+            ),
+        },
+        "rationale": "",
+        "confidence": 0.3,
+        "active_subgoal": "reply did not match the tools",
+    }

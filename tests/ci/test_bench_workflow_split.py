@@ -719,7 +719,7 @@ def test_the_passed_on_files_are_not_named_by_the_artifact(tmp_path: Path) -> No
 
 def test_no_workflow_step_zips_to_a_pipe_with_tar_itself() -> None:
     # The tar on macOS pads what it zips itself to a pipe, so a step's size limit would mean something else there.
-    # Pull requests run no tests/ci on macOS, so this looks for it on every machine.
+    # CI runs no tests on macOS, so this reads the workflow files instead of running the steps.
     def zips(line: str) -> bool:
         for command in re.findall(r"\btar\s([^|;&)\n]*)", line):
             words = command.split()

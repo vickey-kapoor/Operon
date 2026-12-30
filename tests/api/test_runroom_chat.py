@@ -828,6 +828,35 @@ def test_the_keyboard_is_never_left_behind_a_dialog_or_nowhere(tmp_path: Path) -
     assert out["taken_elsewhere"] == "message-input"
 
 
+def test_a_message_sent_before_the_first_answer_is_not_reported_as_failed(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = page(ROOM);
+  p.server.slowRun = true;
+  await p.open(run());
+  await p.type("hello");
+  await p.send();
+  out.sent = [p.server.posts, p.shown("message-note"), p.$("message-input").value];
+""")
+    assert out["sent"] == [[["r1/message", {"note": "hello"}]], "Sent. Operon will read it on its next step.", ""]
+
+
+def test_control_handed_back_elsewhere_passes_the_keyboard_on_from_the_live_view(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const driving = run({ in_takeover: true, live_view: true });
+  const p = await open(driving, { socket: true });
+  p.$("live-keys").focus();
+  await p.poll(run({ live_view: true }));
+  out.card = p.focused();
+  const q = await open(driving, { socket: true });
+  await q.click("expand");
+  q.$("live-keys").focus();
+  await q.poll(run({ live_view: true }));
+  out.larger = [q.$("large").open, q.focused()];
+""")
+    assert out["card"] == "control-btn"
+    assert out["larger"] == [True, "large-close"]
+
+
 def test_only_the_backdrop_or_close_closes_the_larger_picture(tmp_path: Path) -> None:
     out = _play(tmp_path, r"""
   const p = await open(run({ in_takeover: true }));

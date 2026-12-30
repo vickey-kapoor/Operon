@@ -2720,6 +2720,7 @@
     if (!String(input.value).trim()) draftFor = null;
     else if (draftFor === null) draftFor = boxFor === null ? purpose : boxFor;
     boxFor = purpose;
+    if (sentStep < 0) sentStep = run.step_count;
     // "Sent." is old news once a card asks or the next step is in.
     if (sentStep !== null && (purpose !== "message" || run.step_count > sentStep)) { $("message-note").hidden = true; sentStep = null; }
     if (draftFor !== null && draftFor !== purpose && !dead) showHeldNote();
@@ -2808,7 +2809,7 @@
       sentFromBox(runId, text)();
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
-      sentStep = lastRun.step_count;
+      sentStep = lastRun ? lastRun.step_count : -1; // -1: not read yet, the first draw says
     }).catch(function (e) {
       release(runId);
       if (e && e.status === 401) return;
@@ -3651,7 +3652,15 @@
     // The live view takes the keyboard when control arrives, if nobody is using it; a click on the picture does too.
     if (on && !control.was && drive && !img.hidden) lateFocus(control.mark, keys);
     if (on) control.mark = null;
-    if (!drive) { keys.blur(); keys.value = ""; }
+    if (!drive) {
+      // Control goes elsewhere while the person is in the live view: the keyboard goes on. (A task that ends is
+      // renderRun's to pass on.)
+      var driving = document.activeElement === keys && !run.done && !run.over;
+      var mark = markKeyboard();
+      keys.blur();
+      keys.value = "";
+      if (driving) lateFocus(mark, $("large").open ? $("large-close") : on || btn.hidden || btn.disabled ? $("message-input") : btn);
+    }
     if (!on) controlError("");
     control.was = on;
     renderLargeHow();

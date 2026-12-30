@@ -181,6 +181,8 @@ function page(room, options) {
       if (server.holdShots) return new Promise(() => {}); // still on its way
       return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({}) });
     }
+    // The open task's first answer can be made to hang.
+    if (method === "GET" && server.slowRun && path === "/app/api/runs/r1") return new Promise(() => {});
     const [status, body] = reply(path, method, init && init.body ? JSON.parse(init.body) : undefined);
     const answer = { ok: status < 400, status, json: () => Promise.resolve(body) };
     // A test may hold what was sent: it stays on its way until the test calls release().

@@ -11,6 +11,7 @@ import httpx
 
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports.openai_compat import (
+    ModelCutOffError,
     ModelTransportError,
 )
 from operon.clients.errors import openai_error_code, shown_text
@@ -207,7 +208,7 @@ class OpenAIResponsesClient:
                     await save()
                     await pause(delay)
                     continue
-                raise ModelTransportError(
+                raise ModelCutOffError(
                     f"OpenAI's answer reached the limit of {MAX_OUTPUT_TOKENS} output tokens",
                     status=response.status_code,
                 )

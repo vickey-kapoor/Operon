@@ -10,6 +10,7 @@ import httpx
 
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.clients.errors import ModelClientError, openai_error_code, shown_text
+from operon.clients.lost_calls import TIMEOUT_STATUSES, never_sent, spent_record
 from operon.clients.retry import RetrySchedule, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.models.usage import ModelUsage
@@ -21,6 +22,10 @@ _RETRY_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
 
 class ModelTransportError(ModelClientError):
     """The request failed, or the reply has no usable message."""
+
+
+class ModelCutOffError(ModelTransportError):
+    """Every try of a request ended cut off at the length limit."""
 
 
 class OpenAICompatClient:
@@ -69,6 +74,59 @@ class OpenAICompatClient:
             headers["Authorization"] = f"Bearer {api_key}"
         url = f"{self.profile.resolved_base_url()}/chat/completions"
         client = await self._get_client()
+        lost: list[None] = []  # one entry an attempt that may be billed and got no reply
+        billed: ModelUsage | None = None
+        no_usage = False
+        try:
+            response, call = await self._post(client, url, payload, headers, lost)
+            try:
+                body = response.json()
+            except ValueError as exc:
+                lost.append(None)
+                raise self._unusable(call, response, f"reply has no message: {shown_text(response.text)}") from exc
+            usage = body.get("usage") if isinstance(body, dict) else None
+            billed = self._usage(usage if isinstance(usage, dict) else {})
+            no_usage = billed.input_tokens is None or billed.output_tokens is None
+            try:
+                message = body["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise self._unusable(call, response, f"reply has no message: {shown_text(response.text)}") from exc
+            if not isinstance(message, dict):
+                raise self._unusable(call, response, "reply message is not an object")
+            call.record("ok", status=response.status_code)
+            return body
+        finally:
+            self._last_usage = spent_record(
+                billed,
+                unrecorded=len(lost),
+                lost=len(lost) + no_usage,
+                provider="openai_compat",
+                model=self.profile.model,
+                request_kind="image",
+                payload=payload,
+                max_output_tokens=self.profile.max_tokens,
+                prices=self._prices,
+            )
+
+    def _unusable(self, call: ModelCallAttempt, response: httpx.Response, problem: str) -> ModelTransportError:
+        call.record("unusable", status=response.status_code)
+        return ModelTransportError(f"{self.profile.name}: {problem}", status=response.status_code)
+
+    def _prices(self, input_tokens: int) -> tuple[float, float] | None:
+        pricing = self.profile.pricing
+        if pricing.input_per_mtok is None or pricing.output_per_mtok is None:
+            return None
+        return pricing.input_per_mtok, pricing.output_per_mtok
+
+    async def _post(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        lost: list[None],
+    ) -> tuple[httpx.Response, ModelCallAttempt]:
+        """The first reply that is not an error status, retried as needed, with its attempt's log entry."""
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
         attempt = 0
         while True:
@@ -77,6 +135,8 @@ class OpenAICompatClient:
             try:
                 response = await client.post(url, json=payload, headers=headers)
             except httpx.HTTPError as exc:
+                if not never_sent(exc):
+                    lost.append(None)
                 delay = schedule.next_delay()
                 kind: Outcome = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
                 call.record(kind, wait_s=delay)
@@ -91,42 +151,28 @@ class OpenAICompatClient:
                     not_connected=kind == "connection" and isinstance(exc, httpx.TransportError),
                 ) from exc
             except BaseException as exc:  # a cancel, or an error that is not httpx's
+                if not (isinstance(exc, Exception) and never_sent(exc)):
+                    lost.append(None)
                 call.failed(exc)
                 raise
-            if response.status_code >= 400:
-                delay = None
-                if response.status_code in _RETRY_STATUSES:
-                    delay = schedule.next_delay(
-                        status=response.status_code, retry_after=response.headers.get("retry-after")
-                    )
-                call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
-                if delay is not None:
-                    logger.warning(
-                        "Retrying OpenAI-compatible request after http %s in %.1fs.", response.status_code, delay
-                    )
-                    await pause(delay)
-                    continue
+            if response.status_code < 400:
+                return response, call
+            if response.status_code in TIMEOUT_STATUSES:
+                lost.append(None)
+            delay = None
+            if response.status_code in _RETRY_STATUSES:
+                delay = schedule.next_delay(
+                    status=response.status_code, retry_after=response.headers.get("retry-after")
+                )
+            call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
+            if delay is None:
                 raise ModelTransportError(
                     f"{self.profile.name}: HTTP {response.status_code}: {shown_text(response.text)}",
                     status=response.status_code,
                     error_code=openai_error_code(response.text),
                 )
-            break
-        try:
-            body = response.json()
-            message = body["choices"][0]["message"]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            call.record("unusable", status=response.status_code)
-            raise ModelTransportError(
-                f"{self.profile.name}: reply has no message: {shown_text(response.text)}",
-                status=response.status_code,
-            ) from exc
-        if not isinstance(message, dict):
-            call.record("unusable", status=response.status_code)
-            raise ModelTransportError(f"{self.profile.name}: reply message is not an object", status=response.status_code)
-        call.record("ok", status=response.status_code)
-        self._last_usage = self._usage(body.get("usage") or {})
-        return body
+            logger.warning("Retrying OpenAI-compatible request after http %s in %.1fs.", response.status_code, delay)
+            await pause(delay)
 
     def _usage(self, usage: dict[str, Any]) -> ModelUsage:
         input_tokens = _int(usage.get("prompt_tokens"))

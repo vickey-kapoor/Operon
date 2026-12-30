@@ -23,7 +23,7 @@ from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.runtime import current_runtime
-from operon.core.settings import get_settings, server_settings_scope
+from operon.core.settings import Settings, get_settings, server_settings_scope
 from operon.environments import EnvironmentProvider, get_provider
 from operon.models.common import RunStatus
 from operon.models.task_model import check_saved_model
@@ -394,6 +394,20 @@ def desktop_runs_on_host() -> bool:
         except ValueError:  # an unknown name is reported when the environment starts
             return True
     return provider.runs_on_host
+
+
+def run_was_on_host(environment: str, saved: dict[str, Any]) -> bool:
+    """Whether a finished run acted on this machine, by the provider in its own ``settings.json``; today's
+    setting is never used. A run that names none counts as this PC, where ``live``, the default, runs."""
+    if environment != "desktop":
+        return True
+    name = saved.get(Settings.env_names()["environment"])
+    if not name:
+        return True
+    try:
+        return get_provider(name).runs_on_host
+    except ValueError:  # a provider this version does not know
+        return True
 
 
 def _with_tools(executor, config):

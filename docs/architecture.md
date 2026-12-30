@@ -170,7 +170,7 @@ in `api/runtime/loops.py:_loop_layers` for every backend (Gemini `computer_use` 
 | Recovery | `ThinRecovery`: hand back to the model, or stop on its own done or after 3 word-only replies in a row |
 | Loop | No retries, no redundant-action blocking, no grounder refinement |
 
-The trust gate, file guard, coordinate-thrash pause, step budget and word-only stop stay. Advisory text (task
+The trust gate, file guard, coordinate-thrash pause, step budget, word-only stop and the pause after repeated cut-off replies stay. Advisory text (task
 note, secret names, change note) is allowed because it changes what the model sees, not its
 action.
 
@@ -262,7 +262,7 @@ The browser and desktop routes also have `POST /run/{run_id}/resume-interrupted`
 Auth is an `X-API-Key` header, from `API_KEYS` or a key generated in `.var/api-key`.
 
 The Run room page is served by `routes/runroom.py` without an API key (its API calls need one): `GET /app`,
-`GET /app/runs/{run_id}` and `GET /app/static/{name}`. There are no active `/benchmark/*`, `/command-center`,
+`GET /app/runs/{run_id}`, `GET /app/runs/{run_id}/compare[/{other_id}]` and `GET /app/static/{name}`. There are no active `/benchmark/*`, `/command-center`,
 `/console` or `/dashboard` routes.
 The page's Replay button plays a run's steps and their pictures from the step feed; a step whose picture is
 private or deleted shows a note and no picture (KAN-567).

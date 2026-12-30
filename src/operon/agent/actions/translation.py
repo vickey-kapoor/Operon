@@ -695,4 +695,5 @@ def build_policy_decision(response_payload: dict[str, Any]) -> PolicyDecision:
         active_subgoal=response_payload.get("active_subgoal", "browser step"),
         expected_change=expected_change,
         words_only=response_payload.get("words_only"),
+        cut_off=response_payload.get("cut_off", False),
     )

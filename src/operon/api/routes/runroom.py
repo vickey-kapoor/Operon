@@ -66,6 +66,19 @@ async def run_room_run(run_id: str) -> Response:
     return _asset("index.html")
 
 
+@router.get("/app/runs/{run_id}/compare", include_in_schema=False)
+async def run_room_compare(run_id: str) -> Response:
+    validate_run_id(run_id)
+    return _asset("index.html")
+
+
+@router.get("/app/runs/{run_id}/compare/{other_id}", include_in_schema=False)
+async def run_room_compare_with(run_id: str, other_id: str) -> Response:
+    validate_run_id(run_id)
+    validate_run_id(other_id)
+    return _asset("index.html")
+
+
 @router.get("/app/static/{name}", include_in_schema=False)
 async def run_room_static(name: str) -> Response:
     if name == "index.html":  # the page has its own addresses

@@ -23,7 +23,7 @@ from operon.api.observer import (
     load_run_snapshot,
     reconcile_orphaned_browser_run,
 )
-from operon.api.run_export import needs_cleaning
+from operon.api.run_export import EXPORT_WITHHELD, needs_cleaning
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
 from operon.core.secret_text import mask_for_api
@@ -139,7 +139,7 @@ async def observer_export_run(run_id: str, raw: bool = Query(default=False)) -> 
         # KAN-414: a stored secret that cannot be read means the cleaned export cannot be made safe, so no zip
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Export withheld: a stored secret could not be read, so the run cannot be cleaned. Fix or remove it and try again.",
+            detail=EXPORT_WITHHELD,
         ) from None
     headers = {"Content-Disposition": f'attachment; filename="{run_id}.zip"'}
     return Response(content=bundle, media_type="application/zip", headers=headers)

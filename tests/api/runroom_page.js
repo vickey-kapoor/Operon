@@ -162,6 +162,8 @@ function page(room, options) {
   const held = [];
   let made = 0;
   function reply(path, method, body) {
+    // A test's own answers, by path (the compare page's).
+    if (method === "GET" && server.replies && path in server.replies) return server.replies[path];
     if (method !== "GET") {
       server.posts.push([path.replace("/app/api/runs/", ""), body]);
       return server.fail || [200, {}];
@@ -194,6 +196,7 @@ function page(room, options) {
     const [status, body] = reply(path, method, init && init.body ? JSON.parse(init.body) : undefined);
     const answer = { ok: status < 400, status, json: () => Promise.resolve(body) };
     // A test may hold what was sent: it stays on its way until the test calls release().
+    if (method === "GET" && (server.holdPaths || []).includes(path)) return new Promise((r) => held.push(() => r(answer)));
     if (method !== "GET" && server.hold) return new Promise((r) => held.push(() => r(answer)));
     return Promise.resolve(answer);
   }

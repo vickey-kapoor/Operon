@@ -162,6 +162,7 @@
             <div id="finish" class="finish" role="group" aria-label="Report" hidden>
               <button id="report-download" class="pill-btn" type="button">Download report</button>
               <button id="again-btn" class="pill-btn" type="button" hidden>Run again</button>
+              <button id="compare-btn" class="pill-btn" type="button" hidden>Compare</button>
               <button id="report-btn" class="pill-btn" type="button" aria-expanded="false" aria-controls="report">Show report</button>
             </div>
             <form id="composer" class="composer" novalidate>
@@ -230,6 +231,18 @@
             </div>
           </div>
         </section>
+      </section>
+
+      <section id="compare" class="compare" aria-label="Compare two runs" hidden>
+        <div class="cmp-top">
+          <button id="cmp-back" class="pill-btn cmp-back" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>Back to the task</button>
+          <button id="cmp-download" class="pill-btn black" type="button" hidden>Download report</button>
+        </div>
+        <h1 id="cmp-title" class="cmp-title"></h1>
+        <p id="cmp-sum" class="cmp-sum" role="status" aria-live="polite"></p>
+        <div id="cmp-cols" class="cmp-cols"></div>
+        <template id="cmp-ok"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg></template>
+        <template id="cmp-no"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10M17 7L7 17"/></svg></template>
       </section>
 
       <section id="settings-panel" class="settings-page" aria-labelledby="settings-title" hidden>

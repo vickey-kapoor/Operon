@@ -412,3 +412,28 @@ def test_a_secret_step_is_still_found_when_its_row_holds_an_odd_line_mark(tmp_pa
     assert "step_1/after.png" not in zipfile.ZipFile(tmp_path / "out.zip").namelist()
     assert [row["step_index"] for row in log_rows(run_dir)] == [1]
     assert effective_secret_steps(run_dir, stored=[]) == {1}
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["cleaned", "raw"])
+def test_kan_643_an_export_taken_as_the_run_ends_holds_the_last_step(
+    run: Path, monkeypatch: pytest.MonkeyPatch, raw: bool
+) -> None:
+    state = AgentState.model_validate_json((run / "state.json").read_text(encoding="utf-8"))
+    state.status = RunStatus.RUNNING
+    (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+
+    class RunEndsDuringTheZip(zipfile.ZipFile):
+        def close(self) -> None:
+            if state.status is RunStatus.RUNNING:  # every file of this zip has been read
+                state.status = RunStatus.SUCCEEDED
+                with (run / "run.jsonl").open("a", encoding="utf-8") as rows:
+                    rows.write(json.dumps({"step_index": 4, "note": "the-last-step"}) + "\n")
+                (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+            super().close()
+
+    monkeypatch.setattr(observer, "ZipFile", RunEndsDuringTheZip)
+    data = observer.build_run_bundle(RUN_ID, raw=raw)
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert b"the-last-step" in archive.read(f"runs/{RUN_ID}/run.jsonl")
+        assert json.loads(archive.read(f"runs/{RUN_ID}/state.json"))["status"] == "succeeded"

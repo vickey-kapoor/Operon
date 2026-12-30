@@ -2718,6 +2718,7 @@ class AgentLoop:
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
+            ctx.record.cut_off_streak = 0
             return True
         return False
 
@@ -3084,6 +3085,8 @@ class AgentLoop:
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
+        cut_off = decision.cut_off and decision.action.action_type is ActionType.WAIT  # a pause starts it over
+        ctx.state.cut_off_streak = ctx.state.cut_off_streak + 1 if cut_off else 0
         if planner_owns_plan():
             planner = self._planner_of(ctx.state)
             # The trust gate reads the subtask under way and it can only make it ask; the intent check's model
@@ -4301,6 +4304,10 @@ class AgentLoop:
             state.pause_reason = state.hitl_message = wait.said
             run_control.set_aside_hint(run_id)  # before the run reads as waiting: queued until now is no reply
 
+        # Persist per-stage durations for tail-latency analysis. Best-effort. Queued before the
+        # status is set, so a run that reads as ended has its last step's time (KAN-643).
+        self._persist_step_timing(run_id, ctx.step_index, ctx.stage_timings)
+
         _trace("  8 LOG", f"StepLog -> run.jsonl  final_status={final_status.value!r}")
         with ending_in_step():  # the step row is written; this ending must not clear its done
             updated = await self._set_status_and_close(state, final_status)
@@ -4315,9 +4322,6 @@ class AgentLoop:
                 url=state.start_url,
             )
 
-        # Persist per-stage durations for tail-latency analysis. Best-effort —
-        # the step has already completed by this point.
-        self._persist_step_timing(run_id, ctx.step_index, ctx.stage_timings)
         if final_status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}:
             await self._save_efficiency(state)
 

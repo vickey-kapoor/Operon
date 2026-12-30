@@ -45,6 +45,22 @@ def current_model_override() -> str | None:
     return _model_override.get()
 
 
+# KAN-639: the custom tools the calls of this context declare, in place of the client's own.
+_declarations_override: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "gemini_computer_use_declarations_override", default=None
+)
+
+
+@contextmanager
+def use_declarations(declarations: list[dict[str, Any]] | None) -> Iterator[None]:
+    """Declare ``declarations`` in this context's calls; None changes nothing."""
+    token = _declarations_override.set(declarations)
+    try:
+        yield
+    finally:
+        _declarations_override.reset(token)
+
+
 class GeminiComputerUseError(ModelClientError):
     """Raised when the Computer Use client cannot complete a request."""
 
@@ -166,8 +182,10 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         if self.excluded_predefined_functions:
             tool["computerUse"]["excludedPredefinedFunctions"] = self.excluded_predefined_functions
         tools: list[dict[str, Any]] = [tool]
-        if self.function_declarations:
-            tools.append({"functionDeclarations": self.function_declarations})
+        override = _declarations_override.get()
+        declarations = self.function_declarations if override is None else override
+        if declarations:
+            tools.append({"functionDeclarations": declarations})
         generation_config: dict[str, Any] = {"temperature": 0}
         # A Gemini 2 setting is a token budget, not a level: never pass it on to a model named by ``use_model``.
         if self.thinking_level and not any(m.startswith("gemini-2") for m in (self.model, self._model)):

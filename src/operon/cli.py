@@ -25,6 +25,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -336,6 +337,8 @@ class _Interrupts:
 
 
 _NOT_USED = "Not used: that was typed before a question was asked."
+_TOO_SOON_S = 0.5  # nobody reads a question and answers it this fast
+_clock = time.monotonic
 
 
 class _Reader:
@@ -343,7 +346,8 @@ class _Reader:
     ``asyncio.to_thread`` is joined at exit, so a read nobody answers would hold the process (KAN-634). A line
     answers only the prompt that was shown when it was read. A prompt nobody waits for any more is left
     (``leave``): a line it took and did not use, and any read after it, is dropped, and the next prompt takes the
-    open read over, so two reads never race."""
+    open read over, so two reads never race. A line that such a read gets right after the new prompt was typed
+    before it, so it is dropped too."""
 
     def __init__(self, ask: Callable[[str], str], out: Callable[[str], None]) -> None:
         self._ask, self._out = ask, out
@@ -351,12 +355,14 @@ class _Reader:
         self._read: asyncio.Future[str] | None = None
         self._left = False
         self._took = False  # the thread holds a line for the prompt that was shown when it read it
+        self._taken_over: float | None = None  # when the prompt that took the open read over was shown
 
     def open(self, prompt: str) -> asyncio.Future[str]:
         """Show ``prompt``; the future gets the line typed after it."""
         with self._lock:
             take_over = self._left and self._read is not None and not self._read.done()
             self._left = False
+            self._taken_over = _clock() if take_over else None
         if take_over and self._read is not None:
             self._out(prompt)
             return self._read
@@ -387,7 +393,8 @@ class _Reader:
             while True:
                 line = self._ask(prompt)
                 with self._lock:
-                    if not self._left:
+                    at = self._taken_over  # also catches a line read before that prompt and not yet recorded
+                    if not self._left and (at is None or _clock() - at >= _TOO_SOON_S):
                         self._took = True
                         break
                     self._out(_NOT_USED)

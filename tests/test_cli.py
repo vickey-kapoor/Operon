@@ -1508,8 +1508,11 @@ async def test_a_wait_that_ends_closes_the_open_give_up_prompt() -> None:
     typed.put("")  # lets the reading thread go
 
 
-@pytest.mark.parametrize("early", [True, False], ids=["typed-too-early", "typed-after-the-question"])
-async def test_the_next_prompt_takes_over_the_read_left_open(early) -> None:
+@pytest.mark.parametrize(("early", "after"), [(True, 0.6), (False, 0.6), (False, 0.1)],
+                         ids=["typed-too-early", "typed-after-the-question", "typed-0.1s-after-it"])
+async def test_the_next_prompt_takes_over_the_read_left_open(monkeypatch, early, after) -> None:
+    now = [0.0]
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
     typed: queue.Queue[str] = queue.Queue()
     asked: list[str] = []
     lines: list[str] = []
@@ -1521,6 +1524,10 @@ async def test_the_next_prompt_takes_over_the_read_left_open(early) -> None:
     def out(line: str) -> None:
         lines.append(line)
         if line.startswith("[y] approve"):
+            now[0] += after
+            typed.put("n" if after >= 0.5 else "")
+        elif line.startswith("Not used") and now[0] and after < 0.5:
+            now[0] += 1
             typed.put("n")
 
     async def working_and_a_line_is_typed() -> dict:
@@ -1535,8 +1542,9 @@ async def test_the_next_prompt_takes_over_the_read_left_open(early) -> None:
     await asyncio.wait_for(cli.drive(client, {"intent": "x"}, ask=ask, out=out, poll_s=0.01), 10)
 
     assert client.approved == 0 and client.declined == [None]
-    assert any(line.startswith("Not used") for line in lines) is early
-    assert len(asked) == (2 if early else 1)  # one reader: a second read only after a line was dropped
+    dropped = early or after < 0.5
+    assert any(line.startswith("Not used") for line in lines) is dropped
+    assert len(asked) == (2 if dropped else 1)  # one reader: a second read only after a line was dropped
 
 
 def test_the_terminal_read_is_like_input(monkeypatch, capsys) -> None:
@@ -1623,14 +1631,17 @@ def test_operon_run_exits_by_itself_when_the_wait_ends_and_nobody_types(tmp_path
     assert "Type what to try / takeover / end:" in text and "Failed: x" in text and "Fatal Python error" not in text
 
 
-async def test_a_line_the_reader_holds_when_the_wait_is_left_answers_no_later_prompt() -> None:
+async def test_a_line_the_reader_holds_when_the_wait_is_left_answers_no_later_prompt(monkeypatch) -> None:
     """The thread has the line, but its result is not at the loop yet when the run is seen to ask something else."""
+    now = [0.0]
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
     typed: queue.Queue[str] = queue.Queue()
     lines: list[str] = []
 
     def out(line: str) -> None:
         lines.append(line)
         if line.startswith("[y] approve"):
+            now[0] += 1
             typed.put("n")
 
     def ask(prompt: str) -> str:
@@ -1650,7 +1661,9 @@ async def test_a_line_the_reader_holds_when_the_wait_is_left_answers_no_later_pr
     assert any(line.startswith("Not used") for line in lines)
 
 
-async def test_a_line_typed_before_a_prompt_never_answers_it_however_the_threads_fall() -> None:
+async def test_a_line_typed_before_a_prompt_never_answers_it_however_the_threads_fall(monkeypatch) -> None:
+    now = [0.0]  # stands still until the early line was dropped, so the machine's speed does not matter
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
     chance = random.Random(634)
     for round_number in range(300):
         typed: queue.Queue[str] = queue.Queue()
@@ -1664,10 +1677,11 @@ async def test_a_line_typed_before_a_prompt_never_answers_it_however_the_threads
         if chance.random() < 0.5:
             time.sleep(chance.random() * 0.002)  # the loop is busy
         reader.leave()
+        read = reader.open("approve? ")  # at once: the early line may not be read yet
         early.join()
-        while not any(line.startswith("Not used") for line in lines):  # until the line has been read
+        while not any(line.startswith("Not used") for line in lines):
             await asyncio.sleep(0.0005)
-        read = reader.open("approve? ")
+        now[0] += 1
         typed.put("n")
 
         assert await asyncio.wait_for(read, 5) == "n", round_number

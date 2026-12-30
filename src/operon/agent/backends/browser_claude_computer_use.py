@@ -34,6 +34,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
@@ -80,6 +81,8 @@ _MAX_LONG_EDGE = 1280
 _NOT_EXECUTED = "Not executed: an earlier computer action in this turn failed."
 # Zoom turns answered within one step before the step goes on without them.
 _MAX_ZOOMS = 3
+_CUT_OFF_STOPS = ("max_tokens", "model_context_window_exceeded")
+_CUT_OFF_PLACEHOLDER = "(cut off)"
 _ZOOM_NOT_RUN = (
     "Error: zoom was not run. Call zoom on its own, with no other actions in the turn, "
     f"and at most {_MAX_ZOOMS} times in a row."
@@ -114,6 +117,8 @@ class _ConversationState:
     not_executed_part_ran: bool = False
     # The open calls asked the person a question, so none of the others ran (KAN-575).
     asked: bool = False
+    # The latest reply was cut off, so none of its calls ran (KAN-509).
+    cut_off: bool = False
 
 
 def encode_screenshot(path: Path, max_long_edge: int = _MAX_LONG_EDGE) -> tuple[str, str, int, int]:
@@ -279,7 +284,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         not_executed_reason = conversation.not_executed_reason
         not_executed_ran = conversation.not_executed_ran  # _next_user_message resets both
         not_executed_part_ran = conversation.not_executed_part_ran
-        open_asked = conversation.asked
+        open_asked, open_cut_off = conversation.asked, conversation.cut_off
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
         saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
 
@@ -292,7 +297,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             conversation.not_executed_reason = not_executed_reason
             conversation.not_executed_ran = not_executed_ran
             conversation.not_executed_part_ran = not_executed_part_ran
-            conversation.asked = open_asked
+            conversation.asked, conversation.cut_off = open_asked, open_cut_off
             restore_hints(self._advisory_hints, saved_hints)
 
         turns: list[dict] = []
@@ -330,16 +335,21 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                     raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
 
                 content = response["content"]
-                # Pass every block back unchanged, thinking blocks included.
-                conversation.messages.append({"role": "assistant", "content": content})
+                cut_off = response.get("stop_reason") in _CUT_OFF_STOPS
+                # Pass every block back unchanged, thinking blocks included. A reply cut off before any words or
+                # call has nothing the API accepts back, so a placeholder stands in for it (KAN-509).
+                stored = content
+                if cut_off and not any(block.get("type") == "tool_use" or block.get("text", "").strip() for block in content):
+                    stored = [{"type": "text", "text": _CUT_OFF_PLACEHOLDER}]
+                conversation.messages.append({"role": "assistant", "content": stored})
                 calls = [
                     block for block in content
                     if block.get("type") == "tool_use"
-                    and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self._reply_tool_names)
+                    and (cut_off or block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self._reply_tool_names)
                 ]
                 # A turn of only zooms is answered here with crops of this screenshot, and
                 # Claude goes on in the same step; nothing on the screen changes meanwhile.
-                if not (
+                if cut_off or not (
                     getattr(self.client, "zoom", False) is True
                     and calls
                     and all(call.get("name") == "zoom" for call in calls)
@@ -369,9 +379,11 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         # A call to a tool that doesn't exist (Claude sometimes invents one) is
         # answered with an error next turn; the rest of its batch still runs.
         # KAN-575: a question runs alone, so every other call of its turn is left out.
-        asked = next((call for call in calls if ASK_USER in self._reply_tool_names and call.get("name") == ASK_USER), None)
-        conversation.asked = asked is not None
-        runnable = [] if asked else [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
+        asked = None if cut_off else next(
+            (call for call in calls if ASK_USER in self._reply_tool_names and call.get("name") == ASK_USER), None
+        )
+        conversation.asked, conversation.cut_off = asked is not None, cut_off
+        runnable = [] if asked or cut_off else [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
         conversation.unknown_call_ids = (
             frozenset() if asked else frozenset(call["id"] for call in calls if call not in runnable)
         )
@@ -389,7 +401,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             confidence=0.5,
             elements_reported=False,
         )
-        if asked is not None:
+        if cut_off:
+            conversation.pending_pointers = {}
+            decision_payload = cut_off_payload(state, text or "")
+        elif asked is not None:
             conversation.pending_pointers = {}
             decision_payload = {
                 "action": question_action(asked.get("input")),
@@ -420,9 +435,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 "active_subgoal": self._describe(calls),
             }
         elif not calls and (
+            # KAN-509: only a reply that ended normally can mean done.
             # A reply that is only a plan is a done only when it finished cleanly and holds the answer (KAN-627).
-            (self._has_acted(state) and (not is_plan_only(text) or (ended and plan_ends_task(text))))
-            or (ended and says_gave_up(text))
+            ended
+            and ((self._has_acted(state) and (not is_plan_only(text) or plan_ends_task(text))) or says_gave_up(text))
         ):
             # A reply without tool calls after acting is Claude saying the task is
             # done (or, before acting too, giving up: KAN-524). Surface it as STOP so
@@ -540,7 +556,9 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
 
         if not conversation.pending_calls:
             # The last turn had no tool call: show the current screen and nudge on.
-            text = _CONTINUE + _hint_text(hints) + self._plan_reminder(state)
+            text = f"{CUT_OFF_NOTE} {_CONTINUE}" if conversation.cut_off else _CONTINUE
+            text += _hint_text(hints) + self._plan_reminder(state)
+            conversation.cut_off = False
             return {"role": "user", "content": [{"type": "text", "text": text}, image_block]}
 
         # Answer every open call. A mid-step re-look (an execution or adaptation
@@ -586,7 +604,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             result: dict[str, Any] = {"type": "tool_result", "tool_use_id": call["id"]}
             if call.get("toolset_name") == TOOLSET_NAME:
                 result["toolset_name"] = TOOLSET_NAME
-            if conversation.asked:
+            if conversation.cut_off:
+                result["is_error"] = True
+                result["content"] = CUT_OFF_NOTE
+            elif conversation.asked:
                 if call.get("name") == ASK_USER:
                     result["content"] = [{"type": "text", "text": ASKED}]
                 else:
@@ -632,7 +653,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         conversation.pending_calls = []
         conversation.unknown_call_ids = frozenset()
         conversation.call_spans = {}
-        conversation.asked = False
+        conversation.asked = conversation.cut_off = False
 
         extra: list[dict[str, Any]] = []
         answered_with_image = error is None and any(r.get("content") == [image_block] for r in results)

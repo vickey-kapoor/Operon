@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from operon.agent.cut_off import gemini_cut_off
 from operon.core.secret_text import cut_without_fragment
 from operon.models.usage import ModelUsage
 from operon.models.usage import (
@@ -206,7 +207,8 @@ async def refine_click(
         return ZoomResult(function_calls, zoomed=False, detail=f"zoom request failed: {exc}", requested=True)
     usage = client.latest_usage() if hasattr(client, "latest_usage") else None
     usage = usage if isinstance(usage, ModelUsage) else None
-    point = _point(response)
+    # KAN-509: nothing of a cut-off reply is used, neither its point nor its safety_decision.
+    point = None if gemini_cut_off(response) else _point(response)
     if point is None:
         return ZoomResult(function_calls, zoomed=False, usage=usage, detail="zoom proposed no point", requested=True)
     sx, sy = crop_grid_to_screen_grid(point[0], point[1], box, width, height)

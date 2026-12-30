@@ -2718,6 +2718,7 @@ class AgentLoop:
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
+            ctx.record.cut_off_streak = 0
             return True
         return False
 
@@ -3084,6 +3085,8 @@ class AgentLoop:
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
+        cut_off = decision.cut_off and decision.action.action_type is ActionType.WAIT  # a pause starts it over
+        ctx.state.cut_off_streak = ctx.state.cut_off_streak + 1 if cut_off else 0
         if planner_owns_plan():
             planner = self._planner_of(ctx.state)
             # The trust gate reads the subtask under way and it can only make it ask; the intent check's model

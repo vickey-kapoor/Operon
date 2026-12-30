@@ -24,6 +24,10 @@ class ModelTransportError(ModelClientError):
     """The request failed, or the reply has no usable message."""
 
 
+class ModelCutOffError(ModelTransportError):
+    """Every try of a request ended cut off at the length limit."""
+
+
 class OpenAICompatClient:
     def __init__(
         self,

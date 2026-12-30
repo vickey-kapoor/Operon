@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from urllib.parse import urlparse
 
@@ -331,6 +332,53 @@ async def test_a_run_that_dies_midway_leaves_an_incomplete_report(tmp_path, monk
     cut = report["results"][2]
     assert cut["run_id"] == "run-3" and cut["outcome"] == "error" and cut["stop_reason"] == "interrupted"
     assert live_bench._previous_report(tmp_path, "smoke") is None
+
+
+@pytest.mark.parametrize("judging", [True, False])
+async def test_a_cancel_during_the_judge_call_leaves_the_judge_cost_unknown(tmp_path, monkeypatch, judging) -> None:
+    """KAN-646: the stopped call may be billed, so the cut-off row's judge cost of 0 is not all of it."""
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path / "runs")
+
+    async def fake_run_task(client, task, judge, **kwargs):
+        if judging:
+            kwargs["on_judge"]()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(live_bench, "run_task", fake_run_task)
+    real_client = httpx.AsyncClient
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}))
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
+    args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--max-cost-usd", "0"])
+
+    with pytest.raises(asyncio.CancelledError):
+        await live_bench.run_bench(args, judge=None)
+
+    (saved,) = tmp_path.glob("smoke-*.json")
+    (cut,) = json.loads(saved.read_text())["results"]
+    assert cut["judge_cost_unknown"] is judging
+
+
+async def test_run_task_says_when_it_asks_the_judge(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    (tmp_path / "run-1").mkdir()
+    (tmp_path / "shot.png").write_bytes(b"png")
+    monkeypatch.setattr(live_bench, "_final_screenshot", lambda run_id: str(tmp_path / "shot.png"))
+    said: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-1", "status": "running"})
+        return httpx.Response(200, json={"status": "succeeded", "step_count": 1})
+
+    async def judge(task, screenshot):
+        assert said == ["judging"]
+        raise asyncio.CancelledError
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(asyncio.CancelledError):
+            await run_task(client, TASKS[0], judge, timeout_s=60, approve_pauses=0,
+                           on_judge=lambda: said.append("judging"))
 
 
 async def test_a_finished_run_marks_its_report_complete(tmp_path, monkeypatch) -> None:

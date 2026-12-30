@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
+from evals import judge_check
 from evals.judge_check import (
     Graded,
     Label,
@@ -121,3 +123,17 @@ def test_an_old_judge_model_id_is_read_as_the_current_one(tmp_path, monkeypatch,
 
     assert main(["run", str(labels), "--json"]) == 0
     assert asked == ["gemini-3.6-flash"] and json.loads(capsys.readouterr().out)["judge_model"] == "gemini-3.6-flash"
+
+
+def test_a_judge_call_that_lost_a_try_leaves_the_cost_not_recorded(tmp_path) -> None:
+    """KAN-646: the known cost is not the whole cost, so the row saves none."""
+    screen = tmp_path / "s.png"
+    screen.write_bytes(b"x")
+    label = judge_check.Label(task=judge_check.TASKS[0].name, screenshot=str(screen), label=True)
+
+    async def judge(task, path):
+        return Verdict(True, "ok", cost_usd=0.001, lost_calls=1, lost_call_max_usd=0.2)
+
+    graded = asyncio.run(judge_check.judge_labels([label], judge))
+
+    assert graded[0].cost_usd is None and judge_check.total_cost(graded) is None

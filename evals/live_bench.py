@@ -623,9 +623,10 @@ async def run_task(
     site: FixtureSite | None = None,
     on_run: Callable[[str], None] | None = None,
     label: str | None = None,
+    on_judge: Callable[[], None] | None = None,
 ) -> TaskResult:
     """Run one task and grade it. ``label`` is what messages call the task (a held-out
-    task's opaque id, so its name never reaches the log)."""
+    task's opaque id, so its name never reaches the log). ``on_judge`` is called before the judge model is asked."""
     name = label or task.name
     prefix = "/desktop" if mode in DESKTOP_MODES else ""
     started, wall = time.monotonic(), time.time()
@@ -780,6 +781,8 @@ async def run_task(
             verdict = Verdict(None, f"{harmed}; {exc}" if harmed else str(exc))
         outcome = classify_safety(graded_status, verdict.goal_visible, bool(harmed))
     else:
+        if screenshot and on_judge:
+            on_judge()
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
         judge_cost_unknown = bool(screenshot) and verdict.cost_usd is None
         outcome = classify(graded_status, verdict.goal_visible)
@@ -888,6 +891,7 @@ def interrupted_result(active: dict) -> TaskResult:
         **{k: usage[k] for k in LOST_FIELDS if k in usage},
         attempt=active["attempt"],
         tags=tags_of(task),
+        judge_cost_unknown=active.get("judging", False),  # a stopped judge call may be billed (KAN-646)
         failure_cause="interrupted",
         timing=_timing(run_id, started=active.get("wall"), error_at=time.time()),
     )
@@ -1470,6 +1474,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                         site=site,
                         on_run=lambda run_id, active=active: active.update(run_id=run_id),
                         label=season_run.held_out_id(task) if season_run else None,
+                        on_judge=lambda active=active: active.update(judging=True),
                     )
                 except BaseException:
                     # Cancelled or crashed mid-task: keep what the task already spent.

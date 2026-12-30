@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from operon.agent import abilities, follow_up, lessons, task_files
 from operon.agent import control as run_control
+from operon.agent._agent_utils import saved_usage
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.ask_user import ASK_USER, answered_hint, unanswered_hint
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
@@ -202,7 +203,7 @@ from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, GiveUpWait, PauseAction, PendingApproval
 from operon.models.task_model import check_saved_model, screen_only
-from operon.models.usage import ModelUsage, run_spend_usd
+from operon.models.usage import ModelUsage, merge_usage, run_spend_usd
 from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
@@ -3908,7 +3909,9 @@ class AgentLoop:
         usage_path = None
         if result.usage is not None:
             usage_path = step_dir / DONE_CHECK_USAGE_FILE
-            usage_path.write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+            # A step stopped here uses its folder again: add to what that check may have cost (KAN-646).
+            usage = merge_usage(result.usage, saved_usage(usage_path)) or result.usage
+            usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
         if result.raw is None and result.usage is None:
             return  # no reply and no usage: the step log has no model call to show
         ctx.verification_debug = ModelDebugArtifacts(
@@ -5167,7 +5170,10 @@ class AgentLoop:
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
             (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
         if result.usage is not None:
-            (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+            # A step stopped here uses its folder again: add to what that check may have cost (KAN-646).
+            usage_path = step_dir / INTENT_CHECK_USAGE_FILE
+            usage = merge_usage(result.usage, saved_usage(usage_path)) or result.usage
+            usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
 
     def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:
         """``leaves`` plus, after each ``act_on_controls`` call, one synthetic action per control it

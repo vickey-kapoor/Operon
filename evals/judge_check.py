@@ -58,7 +58,7 @@ class Label:
 class Graded:
     label: Label
     verdicts: tuple[bool | None, ...]
-    # What the judge calls for this label cost, over all repeats; None when a call has no known price.
+    # What the judge calls for this label cost, over all repeats; None when a call's cost is not all known.
     cost_usd: float | None = 0.0
 
     @property
@@ -220,7 +220,8 @@ async def judge_labels(labels: list[Label], judge, repeat: int = 1, concurrency:
             return Graded(label, (None,))
         async with gate:
             answers = [await judge(task, label.screenshot) for _ in range(repeat)]
-        cost = (None if any(a.cost_usd is None or a.unpriced_model for a in answers)
+        # A lost try (KAN-646) may be billed too, so the known sum is not the cost.
+        cost = (None if any(a.cost_usd is None or a.unpriced_model or a.lost_calls for a in answers)
                 else round(sum(a.cost_usd for a in answers), 6))
         return Graded(label, tuple(a.goal_visible for a in answers), cost)
 

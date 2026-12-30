@@ -6,16 +6,20 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 import operon.clients.gemini as gemini
 from evals.harness import run_scenario
+from operon.agent.done_check import DoneCheckResult
+from operon.agent.intent_check import IntentCheckResult
 from operon.clients.gemini import GeminiClientError, GeminiHttpClient
 from operon.clients.lost_calls import estimated_input
 from operon.core.runtime import current_runtime
 from operon.models.common import StepRequest
+from operon.models.usage import ModelUsage
 from tests.agent import test_done_check, test_intent_check, test_kan572_lessons
 
 MODEL = "gemini-3.6-flash"
@@ -206,4 +210,31 @@ async def test_a_stop_during_the_lesson_call_keeps_the_calls_record(monkeypatch,
 
     usage = _saved(tmp_path, "lesson_usage.json")
     assert usage["lost_calls"] == 1 and usage["lost_call_max_usd"] > 0
+    current_runtime().runs.clear()
+
+
+@pytest.mark.parametrize("check", ["done", "intent"])
+def test_a_later_check_in_the_same_step_adds_to_the_usage_file(monkeypatch, tmp_path: Path, check: str) -> None:
+    """A stopped step's folder is used again: the next check must not replace what the stopped one may have cost."""
+    current_runtime().runs.clear()
+    loop, _, _ = test_intent_check._setup(monkeypatch, tmp_path, [test_intent_check.PURCHASE], None)
+    lost = ModelUsage(provider="gemini", model=MODEL, request_kind="image", lost_calls=1, lost_call_max_usd=0.5)
+    billed = ModelUsage(
+        provider="gemini", model=MODEL, request_kind="image", input_tokens=100, output_tokens=10,
+        estimated_cost_usd=0.001, lost_calls=0,
+    )
+    ctx = SimpleNamespace(run_id="run-1", step_index=1, verification_debug=None)
+
+    for number, usage in enumerate((lost, billed), 1):
+        if check == "done":
+            result = DoneCheckResult("error", error="x", usage=usage, prompt="p")
+            loop._save_done_check(ctx, result, number, "done", None)
+        else:
+            result = IntentCheckResult("error", error="x", usage=usage, prompt="p")
+            loop._save_intent_check("run-1", 1, result, "- click", None)
+
+    step_dir = Path(loop._artifacts.before_path("run-1", 1)).resolve().parent
+    saved = json.loads((step_dir / f"{check}_check_usage.json").read_text(encoding="utf-8"))
+    assert (saved["lost_calls"], saved["lost_call_max_usd"], saved["request_count"]) == (1, 0.5, 2)
+    assert (saved["input_tokens"], saved["estimated_cost_usd"]) == (100, 0.001)
     current_runtime().runs.clear()

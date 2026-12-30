@@ -311,7 +311,9 @@ def test_a_question_is_answered_by_a_button_by_typing_or_skipped(
     monkeypatch.setenv("OPERON_ASK_USER", "on")
     offers = [("Which account by mouse?", ["Work one", "Home one"]), ("Which by keyboard?", ["First", "Second"]),
               ("Which by typing?", ["Red", "Blue"]), ("Which to skip?", ["Now", "Later"])]
-    script = [call("ask_user", question=question, choices=choices) for question, choices in offers] + [say(ANSWER)]
+    asks = [call("ask_user", question=question, choices=choices) for question, choices in offers]
+    # It opens a page first: a task that only talks ends as "took no action", not with its answer.
+    script = [call("navigate", url=site.url("/t/buttons")), *asks, say(ANSWER)]
     with serve_run_room(tmp_path, monkeypatch, script) as (url, model), sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:

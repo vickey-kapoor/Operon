@@ -335,17 +335,22 @@ class _Interrupts:
             raise KeyboardInterrupt
 
 
+_NOT_USED = "Not used: that was typed before a question was asked."
+
+
 class _Reader:
     """Every prompt of one ``drive()``, read by ``ask`` on a daemon thread of our own: the pool behind
-    ``asyncio.to_thread`` is joined at exit, so a read nobody answers would hold the process (KAN-634). A prompt
-    nobody waits for any more leaves its read open (``leave``): lines typed then are not used, and the next
-    prompt takes that read over, so two reads never race."""
+    ``asyncio.to_thread`` is joined at exit, so a read nobody answers would hold the process (KAN-634). A line
+    answers only the prompt that was shown when it was read. A prompt nobody waits for any more is left
+    (``leave``): a line it took and did not use, and any read after it, is dropped, and the next prompt takes the
+    open read over, so two reads never race."""
 
     def __init__(self, ask: Callable[[str], str], out: Callable[[str], None]) -> None:
         self._ask, self._out = ask, out
         self._lock = threading.Lock()
         self._read: asyncio.Future[str] | None = None
         self._left = False
+        self._took = False  # the thread holds a line for the prompt that was shown when it read it
 
     def open(self, prompt: str) -> asyncio.Future[str]:
         """Show ``prompt``; the future gets the line typed after it."""
@@ -355,16 +360,27 @@ class _Reader:
         if take_over and self._read is not None:
             self._out(prompt)
             return self._read
+        return self._start(prompt)
+
+    def leave(self) -> None:
+        """The prompt shown last wants no answer any more."""
+        with self._lock:
+            self._left = True
+            unused = self._took
+            if unused:
+                self._out(_NOT_USED)
+        if unused:
+            self._start("")  # lines typed since are dropped too, until the next prompt
+
+    def _start(self, prompt: str) -> asyncio.Future[str]:
         read: concurrent.futures.Future[str] = concurrent.futures.Future()
         read.set_running_or_notify_cancel()  # a cancelled wait must not make the thread's result an error
         self._read = waiting = asyncio.wrap_future(read)
         waiting.add_done_callback(lambda done: done.cancelled() or done.exception())  # EOF after leave()
+        with self._lock:
+            self._took = False
         threading.Thread(target=self._run, args=(prompt, read), daemon=True).start()
         return waiting
-
-    def leave(self) -> None:
-        with self._lock:
-            self._left = True
 
     def _run(self, prompt: str, read: concurrent.futures.Future[str]) -> None:
         try:
@@ -372,8 +388,9 @@ class _Reader:
                 line = self._ask(prompt)
                 with self._lock:
                     if not self._left:
+                        self._took = True
                         break
-                    self._out("Not used: that was typed before a question was asked.")
+                    self._out(_NOT_USED)
                 prompt = ""
         except BaseException as exc:  # Ctrl+C and end of input reach whoever reads the line
             read.set_exception(exc)
@@ -382,6 +399,8 @@ class _Reader:
 
 
 def _terminal_input(prompt: str) -> str:
+    # On Windows, Ctrl+C does not end this read as end of input: off the main thread CPython 3.14 starts the console
+    # read again (winconsoleio.c), as it does under input(), and the handler runs on the main thread.
     """``input`` read through ``sys.stdin``: on a terminal the builtin holds a C lock while it waits, and a daemon
     thread left in it stops the process from exiting."""
     sys.stdout.write(prompt)

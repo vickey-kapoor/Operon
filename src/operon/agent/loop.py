@@ -4307,8 +4307,8 @@ class AgentLoop:
         if said.rstrip(".").casefold() == "no reason given":
             said = ""  # Operon's filler, not a reason of the model's
         return GiveUpWait(
-            reason=safe_cut(_masked_or_withheld(recovery.message.strip()), DETAIL_LIMIT),
-            said=shown_lines(safe_cut(_masked_or_withheld(said), DETAIL_LIMIT)),
+            reason=safe_cut(_masked_or_withheld(recovery.message.strip()), DETAIL_LIMIT, mask=saved_text),
+            said=shown_lines(safe_cut(_masked_or_withheld(said), DETAIL_LIMIT, mask=saved_text)),
             cause=cause,
             stop_reason=recovery.stop_reason,
             until=_wait_clock() + GIVE_UP_WAIT_S,

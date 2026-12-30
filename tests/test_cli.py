@@ -7,6 +7,7 @@ import io
 import json
 import os
 import queue
+import random
 import select
 import subprocess
 import sys
@@ -1620,3 +1621,85 @@ def test_operon_run_exits_by_itself_when_the_wait_ends_and_nobody_types(tmp_path
         server.server_close()
     text = printed.decode()
     assert "Type what to try / takeover / end:" in text and "Failed: x" in text and "Fatal Python error" not in text
+
+
+async def test_a_line_the_reader_holds_when_the_wait_is_left_answers_no_later_prompt() -> None:
+    """The thread has the line, but its result is not at the loop yet when the run is seen to ask something else."""
+    typed: queue.Queue[str] = queue.Queue()
+    lines: list[str] = []
+
+    def out(line: str) -> None:
+        lines.append(line)
+        if line.startswith("[y] approve"):
+            typed.put("n")
+
+    def ask(prompt: str) -> str:
+        if prompt.startswith("[y] approve"):
+            out(prompt)  # as input() shows it
+        return typed.get()
+
+    async def enter_while_the_loop_is_busy() -> dict:
+        typed.put("")  # at an approval prompt this would be a yes
+        time.sleep(0.05)  # on purpose: the loop cannot run, the reading thread can
+        return _view(_OK_WAIT)
+
+    client = _WaitingClient(enter_while_the_loop_is_busy)
+    await asyncio.wait_for(cli.drive(client, {"intent": "x"}, ask=ask, out=out, poll_s=0.01), 10)
+
+    assert client.approved == 0 and client.declined == [None]
+    assert any(line.startswith("Not used") for line in lines)
+
+
+async def test_a_line_typed_before_a_prompt_never_answers_it_however_the_threads_fall() -> None:
+    chance = random.Random(634)
+    for round_number in range(300):
+        typed: queue.Queue[str] = queue.Queue()
+        lines: list[str] = []
+        reader = cli._Reader(lambda _prompt: typed.get(), lines.append)
+        reader.open("gave up: ")
+
+        early = threading.Timer(chance.random() * 0.002, typed.put, [""])
+        early.start()
+        await asyncio.sleep(chance.random() * 0.002)
+        if chance.random() < 0.5:
+            time.sleep(chance.random() * 0.002)  # the loop is busy
+        reader.leave()
+        early.join()
+        while not any(line.startswith("Not used") for line in lines):  # until the line has been read
+            await asyncio.sleep(0.0005)
+        read = reader.open("approve? ")
+        typed.put("n")
+
+        assert await asyncio.wait_for(read, 5) == "n", round_number
+
+
+def test_ctrl_c_at_a_prompt_takes_over_and_is_not_end_of_input(monkeypatch) -> None:
+    """On Windows a console read is started again after Ctrl+C, on any thread (CPython 3.14, winconsoleio.c): the
+    handler counts it and ``readline`` goes on to the next line. A faked console that does the same."""
+    interrupts = cli._Interrupts()
+
+    class Console(io.StringIO):
+        def readline(self, *args):
+            interrupts(None, None)  # Ctrl+C while the read is open
+            return "n\n"
+
+    monkeypatch.setattr(sys, "stdin", Console())
+    client = _WaitingClient(_says(_view()))
+    client.took_over = 0
+
+    async def take_over(run_id):
+        client.took_over += 1
+        return _view(done=True)
+
+    client.take_over = take_over
+
+    async def declined_then_running(run_id, note, question=None):
+        return _view()
+
+    client.decline = declined_then_running
+    client.start = lambda payload: _says(_view(_OK_WAIT))()
+
+    asyncio.run(cli.drive(client, {"intent": "x"}, ask=cli._terminal_input, out=lambda _: None,
+                          interrupts=interrupts, poll_s=0.01))
+
+    assert client.took_over == 1

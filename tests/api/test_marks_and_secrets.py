@@ -17,7 +17,13 @@ from operon.api import frontdoor
 from operon.api.plan_view import plan_field
 from operon.core import vault
 from operon.core.answer_text import plain_answer, safe_cut, safe_to_unmark, shown_answer
-from operon.core.secret_text import cut_without_fragment, mask_for_api, mask_then_cut
+from operon.core.secret_text import (
+    cut_without_fragment,
+    mask_for_api,
+    mask_then_cut,
+    register_typed_secret,
+    saved_text,
+)
 from operon.models.common import RunFailureCause, RunStatus
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState, RunningPlan
@@ -170,11 +176,14 @@ def test_a_cut_of_words_with_no_secret_is_todays() -> None:
     assert safe_cut(text, 100) == mask_then_cut(text, 100) and safe_cut("**x**", 100) == "**x**"
 
 
-@pytest.mark.parametrize("marked", ["correct *horse* battery", "correct `*horse*` battery"])
+@pytest.mark.parametrize("marked", [
+    "correct *horse* battery", "correct `*horse*` battery", "purple *monkey* dishwasher"])
 async def test_a_reason_cut_across_the_secret_shows_no_part_of_it(monkeypatch, tmp_path, marked) -> None:
     """The run saves 500 characters of a give-up's reason: the secret at every place across that cut."""
     monkeypatch.setenv("OPERON_WAIT_BEFORE_GIVING_UP", "on")
     set_up_remote(monkeypatch, tmp_path)
+    register_typed_secret(TYPED)
+    part = marked.split()[0] + " " + marked.split()[1].strip("*`")[:4]
     async with _client() as client, phone(pair_device()) as c:
         for before in range(500 - len(marked) - 1, 501):
             monkeypatch.setattr("tests.api.test_give_up_wait_api.WHY", f"{'a' * (before - 17)} {marked} is wrong and more")
@@ -187,8 +196,8 @@ async def test_a_reason_cut_across_the_secret_shows_no_part_of_it(monkeypatch, t
             await client.post(f"/app/api/runs/{run_id}/end", json={})
             report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
             for reply in (waiting, on_phone, report):
-                assert "correct horse" not in json.dumps([_taken_off(reply), reply.get("state_note")]), (before, reply)
-            assert "correct horse" not in shown_answer(frontdoor.format_report(report)), before
+                assert part not in json.dumps([_taken_off(reply), reply.get("state_note")]), (before, reply)
+            assert part not in shown_answer(frontdoor.format_report(report)), before
 
 
 def _across(limit: int) -> str:
@@ -235,3 +244,64 @@ def test_a_huge_reply_with_a_secret_past_the_cut_is_cut_as_today() -> None:
     text = "word " * 2000 + "correct *horse* battery " + "word " * 2000
 
     assert safe_cut(text, 500) == mask_then_cut(text, 500)
+
+
+TYPED = "purple monkey dishwasher"
+FROM_A_SETTING = "violet otter lampshade"
+KINDS = {"stored": SECRET, "typed": TYPED, "setting": FROM_A_SETTING}
+PEOPLE_ONLY = {
+    "what Operon said": lambda text: safe_cut(saved_text(text), 500, mask=saved_text),
+    "the run's saved error": lambda text: _saved_failure(text),
+    "a words-only stop": lambda text: safe_cut(text, 200, mask=saved_text),
+}
+_LIMITS = {"what Operon said": 500, "the run's saved error": 500, "a words-only stop": 200}
+
+
+@pytest.fixture
+def known(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_typed_secret(TYPED)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FROM_A_SETTING)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("site", PEOPLE_ONLY)
+def test_no_cut_shown_only_to_people_leaves_part_of_any_kind_of_secret(known, kind, site) -> None:
+    first, middle, last = KINDS[kind].split()
+    limit = _LIMITS[site]
+    for marked in (f"{first} *{middle}* {last}", f"{first} `*{middle}*` {last}"):
+        for offset in range(limit - len(marked) - 2, limit + 3):
+            text = f"{'a' * (offset - 1)} {marked} is wrong {'and more ' * 30}"
+            shown = mask_for_api(PEOPLE_ONLY[site](text))
+            for _ in range(3):
+                shown = shown_answer(shown)
+                assert f"{first} {middle[:4]}" not in shown, (offset, shown)
+
+
+def test_a_cut_keeps_its_words_when_the_rest_is_mostly_marks() -> None:
+    text = "correct *horse* battery " + "***a*** _b_ " * 400 + "tail " * 400
+
+    shown = shown_answer(safe_cut(text, 200))
+    assert shown.startswith("[secret] a ") and len(shown) >= 100
+
+
+_STOP_CUTS = {
+    "the reply's words": (2000, lambda text: BrowserComputerUseBackend._words_of({"raw_candidate": {"text_parts": [text]}})),
+    "a stop's rationale": (2000, lambda text: _stop(text, None).rationale),
+    "the planner's words": (500, lambda text: _planner_clean(text, 500)),
+    "a cut beside the plan": (500, lambda text: cut_keeping_plan(text, 500)),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("site", _STOP_CUTS)
+def test_no_cut_the_model_also_reads_leaves_half_of_any_kind_of_secret(known, kind, site) -> None:
+    """A view masks a whole secret again; half of one it cannot know, so no cut may leave a half."""
+    first, middle, last = KINDS[kind].split()
+    limit, cut = _STOP_CUTS[site]
+    for marked in (f"{first} *{middle}* {last}", f"{first} `*{middle}*` {last}"):
+        for offset in range(limit - len(marked) - 2, limit + 3):
+            text = f"{'a' * (offset - 1)} {marked} is wrong {'and more ' * 30}"
+            shown = safe_to_unmark(mask_for_api(cut(text)))
+            for _ in range(3):
+                shown = shown_answer(shown)
+                assert f"{first} {middle[:4]}" not in shown, (offset, shown)

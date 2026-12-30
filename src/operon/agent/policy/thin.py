@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from operon.agent.backends.base import AgentBackend
 from operon.core.answer_text import safe_cut
+from operon.core.secret_text import saved_text
 from operon.models.common import FailureCategory, LoopStage, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.logs import ModelDebugArtifacts
@@ -148,7 +149,7 @@ class ThinRecovery(RecoveryManager):
             )
         if decision.words_only is not None and state.words_only_streak >= WORDS_ONLY_LIMIT:
             words = decision.words_only.strip()
-            shown = words if len(words) <= _WORDS_SHOWN else safe_cut(words, _WORDS_SHOWN).rstrip() + "..."
+            shown = words if len(words) <= _WORDS_SHOWN else safe_cut(words, _WORDS_SHOWN, mask=saved_text).rstrip() + "..."
             return RecoveryDecision(
                 strategy=RecoveryStrategy.STOP,
                 message=(

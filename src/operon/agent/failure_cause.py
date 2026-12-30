@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from operon.core.answer_text import safe_cut
+from operon.core.secret_text import saved_text
 from operon.models.common import (
     FailureCategory,
     LoopStage,
@@ -173,7 +174,7 @@ def note_failure(
     if cause is RunFailureCause.API_ERROR and error is not None:
         state.model_error_kind = kind_of_error(error)
     if detail and detail.strip():
-        state.failure_detail = safe_cut(detail.strip(), DETAIL_LIMIT)
+        state.failure_detail = safe_cut(detail.strip(), DETAIL_LIMIT, mask=saved_text)
 
 
 def append_run_end(

@@ -6,7 +6,7 @@ The API is a FastAPI app (`operon.api.server:app`). Start it with:
 python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
 ```
 
-Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}`, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) needs an `X-API-Key` header, and `/ws/stream` takes the key
+Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}` and its `/compare` pages, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) needs an `X-API-Key` header, and `/ws/stream` takes the key
 as an `x-api-key` subprotocol (never in the URL, which is logged). The key is one of `API_KEYS`,
 or, when that is unset, the one the server generates on first start: `~/.operon/api-key` when
 Operon is installed with pip, `.var/api-key` in a source checkout (see `OPERON_RUNTIME_ROOT`):
@@ -146,11 +146,12 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   {sentence, caveat, different_tasks, differ_from,
    first:  {run_id, intent, environment, started_at, state, state_label, state_note: {title, text}|null, answer,
             steps, seconds, time_note, cost_usd, takeover_note, model, permission_mode,
-            changes: [{label, value}], step_list: [{step, label, ok, seconds, screenshot_url}]},
+            changes: [{label, value}], step_list: [{step, label, ok, seconds, screenshot_url, screen_before}]},
    second: {the same}}
   ```
 
-  `answer` is the report's `final_message`. `seconds` are whole seconds, `permission_mode` is `ask`, `risky`, `auto`
+  `GET /app/api/runs/{a}/compare` gives the same with `first` only (`second` null, empty `sentence`), for the page
+  while no second run is picked. `answer` is the report's `final_message`. `seconds` are whole seconds, `permission_mode` is `ask`, `risky`, `auto`
   or null, and any number or name that was not recorded is null. `changes` holds only what differed (`Worked in`, `Model`,
   `Ask me`, `Tools`, `Tool(s) turned on|off`), from the values each run ran with; it is empty when nothing did.
   `differ_from` is the 0-based position, in both `step_list`s, of the first step that differs in kind of action,
@@ -241,6 +242,7 @@ DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
+GET  /app/api/runs/{a}/compare         # KAN-640: one ended run as a column
 GET  /app/api/runs/{a}/compare/{b}     # KAN-640: two ended runs side by side
 GET  /app/api/runs/{a}/compare/{b}/download   # zip: comparison.txt and both cleaned run bundles
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
@@ -259,6 +261,7 @@ POST /app/api/stream-token             # {scope: view|control}
 # Run room page (no key needed; its API calls need it)
 GET  /app
 GET  /app/runs/{run_id}
+GET  /app/runs/{run_id}/compare[/{other_id}]
 GET  /app/static/{name}
 
 # Live stream

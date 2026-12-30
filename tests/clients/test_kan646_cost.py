@@ -15,6 +15,8 @@ import operon.clients.gemini as gemini
 from evals.harness import run_scenario
 from operon.agent.done_check import DoneCheckResult
 from operon.agent.intent_check import IntentCheckResult
+from operon.api import run_usage
+from operon.api.run_usage import summarize_run_usage
 from operon.clients.gemini import GeminiClientError, GeminiHttpClient
 from operon.clients.lost_calls import estimated_input
 from operon.core.runtime import current_runtime
@@ -238,3 +240,60 @@ def test_a_later_check_in_the_same_step_adds_to_the_usage_file(monkeypatch, tmp_
     assert (saved["lost_calls"], saved["lost_call_max_usd"], saved["request_count"]) == (1, 0.5, 2)
     assert (saved["input_tokens"], saved["estimated_cost_usd"]) == (100, 0.001)
     current_runtime().runs.clear()
+
+
+LOST = ModelUsage(provider="gemini", model=MODEL, request_kind="image", lost_calls=1, lost_call_max_usd=0.5)
+
+
+@pytest.mark.parametrize("billed", [True, False], ids=["billed", "no-usage"])
+def test_the_done_checks_step_record_carries_what_the_usage_file_holds(monkeypatch, tmp_path: Path, billed) -> None:
+    """The step log's record is what the run's usage is counted from, so it must hold the stopped check too."""
+    current_runtime().runs.clear()
+    loop, _, _ = test_intent_check._setup(monkeypatch, tmp_path, [test_intent_check.PURCHASE], None)
+    step_dir = Path(loop._artifacts.before_path("run-1", 1)).resolve().parent
+    step_dir.mkdir(parents=True, exist_ok=True)
+    (step_dir / "done_check_usage.json").write_text(LOST.model_dump_json(), encoding="utf-8")
+    ctx = SimpleNamespace(run_id="run-1", step_index=1, verification_debug=None)
+    usage = test_done_check._usage() if billed else None
+
+    loop._save_done_check(ctx, DoneCheckResult("error", error="x", usage=usage, prompt="p"), 2, "done", None)
+
+    record = ctx.verification_debug.usage
+    assert (record.lost_calls, record.request_count) == (1, 2 if billed else 1)
+    assert ctx.verification_debug.usage_artifact_path == str(step_dir / "done_check_usage.json")
+    current_runtime().runs.clear()
+
+
+def _run_usage(monkeypatch, tmp_path: Path):
+    (run_dir,) = [path.parent for path in (tmp_path / "runs").glob("*/state.json")]
+    monkeypatch.setattr(run_usage, "_runs_root", lambda: tmp_path / "runs")
+    return summarize_run_usage(run_dir.name)
+
+
+def test_a_stopped_check_counts_in_the_run_total_when_the_next_one_answers(monkeypatch, tmp_path: Path) -> None:
+    class AfterAStop(test_done_check.FakeChecker):
+        async def generate_perception(self, prompt, screenshot_path):
+            # What the stopped check left in this step's folder.
+            (Path(screenshot_path).parent / "done_check_usage.json").write_text(LOST.model_dump_json(), encoding="utf-8")
+            return await super().generate_perception(prompt, screenshot_path)
+
+    checker = AfterAStop(test_done_check.ACCEPT, usage=test_done_check._usage())
+    test_done_check._run(monkeypatch, tmp_path, test_done_check._scenario(), checker)
+
+    assert _run_usage(monkeypatch, tmp_path).lost_calls == 1
+
+
+@pytest.mark.parametrize("checked", [False, True], ids=["no-later-check", "later-check"])
+def test_a_stopped_check_is_counted_once_in_a_logged_step(monkeypatch, tmp_path: Path, checked) -> None:
+    """A resumed step may not check again: its log then has no record that points at the stopped check's file."""
+    checker = test_done_check.FakeChecker(test_done_check.ACCEPT, usage=test_done_check._usage())
+    test_done_check._run(monkeypatch, tmp_path, test_done_check._scenario(done_check_on=checked), checker)
+    before = _run_usage(monkeypatch, tmp_path)
+    if not checked:
+        (run_dir,) = [path.parent for path in (tmp_path / "runs").glob("*/state.json")]
+        (run_dir / "step_1" / "done_check_usage.json").write_text(LOST.model_dump_json(), encoding="utf-8")
+
+    after = _run_usage(monkeypatch, tmp_path)
+
+    assert after.request_count == before.request_count + (0 if checked else 1)
+    assert after.lost_calls == (before.lost_calls if checked else (before.lost_calls or 0) + 1)

@@ -3906,20 +3906,20 @@ class AgentLoop:
         # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
         raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
         raw_path.write_text(saved_text(raw), encoding="utf-8")
-        usage_path = None
-        if result.usage is not None:
-            usage_path = step_dir / DONE_CHECK_USAGE_FILE
-            # A step stopped here uses its folder again: add to what that check may have cost (KAN-646).
-            usage = merge_usage(result.usage, saved_usage(usage_path)) or result.usage
+        usage_path = step_dir / DONE_CHECK_USAGE_FILE
+        # A step stopped here uses its folder again: add to what that check may have cost (KAN-646). The step log's
+        # record holds the same total as the file, since the run's usage is counted from the record.
+        usage = merge_usage(result.usage, saved_usage(usage_path))
+        if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
-        if result.raw is None and result.usage is None:
+        if result.raw is None and usage is None:
             return  # no reply and no usage: the step log has no model call to show
         ctx.verification_debug = ModelDebugArtifacts(
             prompt_artifact_path=str(prompt_path),
             raw_response_artifact_path=str(raw_path),
             parsed_artifact_path=str(verdict_path),
-            usage_artifact_path=str(usage_path) if usage_path else None,
-            usage=result.usage,
+            usage_artifact_path=str(usage_path) if usage is not None else None,
+            usage=usage,
         )
 
     def _set_dialog_policy(self, ctx: StepContext) -> None:

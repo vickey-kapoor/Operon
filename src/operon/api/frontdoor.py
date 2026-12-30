@@ -578,6 +578,8 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             "screenshot": masked.screenshot(_screenshot(entry)),
             **step_feed.step_fields(feed, entry, why),
         })
+        # With the controls as this step's label named them.
+        feed.acted[entry.step_index] = (entry.executed_action, feed.controls)
     return steps, feed
 
 
@@ -766,7 +768,7 @@ def _abilities_field(loop, record, environment: str) -> dict[str, list]:
     return {
         "abilities": abilities.used(
             saved, environment=environment, model=record.model,
-            on_host=environment != "desktop" or _loops.desktop_runs_on_host(),
+            on_host=_loops.run_was_on_host(environment, saved),
         ),
         "abilities_changed": abilities.named(record.abilities_changed or {}),
     }
@@ -1197,6 +1199,11 @@ def outcome_banner(record) -> dict[str, str]:
     return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
 
 
+def _epoch(moment: datetime | None) -> float | None:
+    """A saved time as seconds since 1970, as the pages read ``updated_at``."""
+    return None if moment is None else moment.timestamp()
+
+
 def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool = False) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
@@ -1240,6 +1247,7 @@ def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool =
             "over": shown["over"],
             "step_count": state.step_count,
             "cost_usd": _usage_cost(state.run_id),  # None when usage is missing: a gap is not $0 (KAN-177)
+            "started_at": _epoch(state.started_at),
             "updated_at": state_path.stat().st_mtime,
         })
         if len(runs) >= limit:
@@ -1358,14 +1366,17 @@ async def settle_run(run_id: str, *, timeout_s: float | None = None) -> bool:
     return False
 
 
-async def build_report(run_id: str) -> dict[str, Any]:
-    """A short result report: outcome, what it did, what the person approved or did."""
+async def build_report(run_id: str, *, acted: dict[int, Any] | None = None) -> dict[str, Any]:
+    """A short result report: outcome, what it did, what the person approved or did. ``acted`` is filled with each
+    step's executed action and known controls: what it did that the report itself does not carry (KAN-640)."""
     loop, record = await _require_run(run_id, drive=False)
     ended = record.status in TERMINAL
     if ended:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
     steps, feed, evidence = await _read_run(loop, record)
+    if acted is not None:
+        acted.update(feed.acted)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1383,7 +1394,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     retries = len(steps) - len(final_rows)
     cost, step_table = await asyncio.to_thread(_cost_and_step_table, run_id, final_rows, duration)  # KAN-192
     if not ended and record.status in TERMINAL:
-        return await build_report(run_id)  # KAN-636: it ended during the read, so settle its writes and read again
+        return await build_report(run_id, acted=acted)  # KAN-636: it ended during the read, so settle its writes and read again
     failed_steps = sum(1 for step in final_rows if not step["ok"])
     outcome = outcome_label(record)
     approvals = getattr(record, "approval_count", 0)
@@ -1436,6 +1447,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "permission_mode": resolve_permission_mode(getattr(record, "permission_mode", None)).value,
         "start_url": mask_for_api(record.start_url),
         "max_steps": record.max_steps,
+        "started_at": _epoch(record.started_at),
         "duration_s": duration,
         "cost_usd": cost,
         "step_table": step_table,

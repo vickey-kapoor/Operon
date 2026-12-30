@@ -41,6 +41,8 @@ from operon.store.private_screens import (
 )
 
 MANIFEST_NAME = "export_manifest.json"
+# What a download answers (409) when a stored secret cannot be read, so nothing can be cleaned (KAN-414).
+EXPORT_WITHHELD = "Export withheld: a stored secret could not be read, so the run cannot be cleaned. Fix or remove it and try again."
 
 
 def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, stored: list[str] | None = None) -> set[int]:

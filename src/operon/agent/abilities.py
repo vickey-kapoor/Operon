@@ -375,12 +375,45 @@ def counts(
     return on, sum(values[name] != now[name] for name in now)
 
 
+def _as_saved(saved: Mapping[str, Any], base: Settings) -> Settings:
+    """``base`` with what a run's ``settings.json`` holds laid over it."""
+    return base.model_copy(update={field: saved[env] for field, env in base.env_names().items() if env in saved})
+
+
+def recorded(
+    saved: Mapping[str, Any], choice: Mapping[str, bool] | None, *,
+    environment: str, model: str | None, on_host: bool,
+) -> dict[str, bool | None]:
+    """What a run had on, by id (KAN-640): from its ``settings.json``, which holds what really ran (a safety rule
+    may have dropped part of the choice), else from its saved ``choice``; None when neither says, never today's
+    setting. One that does nothing for its environment and model was off."""
+    base = get_settings()
+    seen = _as_saved(saved, base)
+    on, names = current(seen), base.env_names()
+    where = _Where(environment, model, "", on_host, seen)
+    choice = choice or {}
+    values: dict[str, bool | None] = {}
+    for ability in ABILITIES:
+        name = ability.name
+        if name in TOOL_NAMES:
+            fields: tuple[str, ...] = ("tools",)
+        elif name == "structure_read":
+            fields = ("structure", "structure_read")
+        else:
+            fields = (name,)
+        if _no_effect(name, where) is not None:
+            values[name] = False
+        elif all(names[field] in saved for field in fields):
+            values[name] = on[name]
+        else:
+            values[name] = choice.get(name)
+    return values
+
+
 def used(saved: Mapping[str, Any], *, environment: str, model: str | None, on_host: bool) -> list[str]:
     """The names of the abilities a run had on, read from its ``settings.json``; one that does nothing for its
     environment and model is left out, as on the list."""
-    base = get_settings()
-    values = {field: saved[env] for field, env in base.env_names().items() if env in saved}
-    seen = base.model_copy(update=values)
+    seen = _as_saved(saved, get_settings())
     where = _Where(environment, model, "", on_host, seen)
     on = current(seen)
     return [a.label for a in ABILITIES if on[a.name] and _no_effect(a.name, where) is None]

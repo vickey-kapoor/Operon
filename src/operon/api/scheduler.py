@@ -129,10 +129,7 @@ def _busy(environment: str) -> bool:
     if environment == "browser":  # a step or resume by hand; a paused run does not count
         return any(getattr(loop, "mid_step", False) for loop in [runtime.browser_loop, *runtime.run_loops.values()])
     # The desktop has one mouse: any run that has not ended holds it, as does a start on its way.
-    if runtime.desktop_starts or _loops.start_in_flight():
-        return True
-    store = getattr(runtime.desktop_loop, "run_store", None)
-    return store is not None and any(run.status not in frontdoor.TERMINAL for run in store.held_runs())
+    return frontdoor.desktop_holder(loaded_too=True) is not None
 
 
 def _local_now() -> datetime:

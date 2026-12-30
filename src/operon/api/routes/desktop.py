@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 
 from fastapi import APIRouter, HTTPException, status
 
@@ -66,7 +67,8 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
         # The caller steps this run itself (/desktop/step) and calls /desktop/cleanup after it has graded the
         # screen, so nothing is auto-run and the apps stay open when the run ends.
         return await _frontdoor.begin_run(
-            request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False
+            request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False,
+            refuse_busy=False,  # KAN-645: live_bench leaves a run waiting and starts the next one
         )
     except (StartUrlBlockedError, PlannerConfigError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
@@ -90,7 +92,10 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
     loop = get_desktop_agent_loop()
-    return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
+    # A step of a paused run runs nothing, so it takes nothing (KAN-645).
+    steps = saved.status in {RunStatus.PENDING, RunStatus.RUNNING}
+    with _frontdoor.driving_desktop(request.run_id) if steps else nullcontext():
+        return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
 
 
 @router.post("/desktop/resume", response_model=RunResponse)
@@ -105,7 +110,8 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
             raise ValueError(f"Run {request.run_id!r} is {saved.status.value}, not waiting_for_user")
         check_question(None, saved, request.question)  # a yes for another question starts no machine
         await _loops.ensure_desktop_provider_for_run(saved)
-        return await get_desktop_agent_loop().resume_run(request.run_id, question=request.question)
+        with _frontdoor.driving_desktop(request.run_id):
+            return await get_desktop_agent_loop().resume_run(request.run_id, question=request.question)
     except (TakeoverActiveError, QuestionChangedError, NothingToApproveError, ModelNotOfferedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
@@ -124,7 +130,8 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
         if saved.stop_reason is not StopReason.INTERRUPTED:
             raise ValueError(f"Run {run_id!r} was not interrupted")
         await _loops.ensure_desktop_provider_for_run(saved)
-        return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
+        with _frontdoor.driving_desktop(run_id):
+            return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
     except ModelNotOfferedError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:

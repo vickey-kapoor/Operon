@@ -13,7 +13,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -119,6 +120,63 @@ class FrontDoorError(Exception):
     def __init__(self, message: str, status: int = 409) -> None:
         super().__init__(message)
         self.status = status
+
+
+DESKTOP_BUSY = "Another task is using this PC's desktop. Wait for it to end, or stop it."
+_STARTING = "starting"
+
+
+class DesktopBusy(FrontDoorError):
+    """KAN-645: another task has this PC's desktop. ``run_id`` names it; None while it is still starting."""
+
+    def __init__(self, holder: Any) -> None:
+        super().__init__(DESKTOP_BUSY)
+        self.run_id: str | None = None if holder is _STARTING else holder.run_id
+
+
+def desktop_holder(*, loaded_too: bool = False) -> Any:
+    """What has this PC's desktop: the record of a desktop run this process drives and that has not ended (a
+    paused or waiting one too), "starting" while a start is on its way, or None. A run an earlier process saved
+    and nobody continued does not count, unless ``loaded_too`` (the scheduler also waits for one only read)."""
+    runtime = current_runtime()
+    store = getattr(runtime.desktop_loop, "run_store", None)
+    for run in store.held_runs() if store is not None else ():
+        if run.status not in TERMINAL and (loaded_too or _drives(run.run_id)):
+            return run
+    return _STARTING if runtime.desktop_starts or _loops.start_in_flight() else None
+
+
+def _drives(run_id: str) -> bool:
+    context = current_runtime().peek_run(run_id)  # peek: a read must not create a context
+    if context is None:
+        return False
+    task = context.auto_run_task
+    return context.created_here or context.holds_desktop or (task is not None and not task.done())
+
+
+def refuse_busy_desktop(environment: str) -> None:
+    """Refuse a new desktop task while the desktop is taken (KAN-645)."""
+    if environment == "desktop" and (holder := desktop_holder()) is not None:
+        raise DesktopBusy(holder)
+
+
+@contextmanager
+def driving_desktop(run_id: str) -> Iterator[None]:
+    """Around whatever brings a saved desktop run back to life (KAN-645): refused while another run has the
+    desktop, and this run has it from here on, unless the call fails. A run this process already drives is
+    never refused, and a browser run is left alone."""
+    if _environment_of(run_id) != "desktop":
+        yield
+        return
+    if not _drives(run_id) and (holder := desktop_holder()) is not None:
+        raise DesktopBusy(holder)
+    context = current_runtime().run(run_id)
+    before, context.holds_desktop = context.holds_desktop, True  # no await since the look above
+    try:
+        yield
+    except BaseException:
+        context.holds_desktop = before
+        raise
 
 
 def _loop_for_environment(environment: str):
@@ -366,6 +424,7 @@ async def begin_run(
     loop_factory: Callable[[], AgentLoop] | None = None,
     close_apps_when_done: bool = True,
     files_checked: bool = False,
+    refuse_busy: bool = True,
 ) -> RunResponse:
     """The one place a run is created and started (KAN-200). ``start_task`` (the front door's routes and
     ``operon run``) and the two older routes (``/run-task``, ``/desktop/run-task``) all come here, so they
@@ -375,10 +434,14 @@ async def begin_run(
     environment's own. ``close_apps_when_done`` (default on) makes a desktop run close the apps it opened
     when it ends; the older routes pass False because their caller grades the screen first and then calls
     ``/desktop/cleanup``. ``files_checked`` says the route already ran ``check_task_files``, which decodes the
-    uploads, so it is not run twice. Returns the RunResponse.
+    uploads, so it is not run twice. ``refuse_busy`` (default on) raises ``DesktopBusy`` for a desktop start
+    while another task has the desktop; ``/desktop/run-task`` passes False (the benchmarks start the next task
+    while one still waits). Returns the RunResponse.
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
     runtime = current_runtime()
     counted = 1 if environment == "desktop" else 0
+    if refuse_busy:
+        refuse_busy_desktop(environment)  # KAN-645: no await before the count below, so two starts make one run
     runtime.desktop_starts += counted
     try:
         return await _begin_run(
@@ -802,14 +865,15 @@ def _check_environment(loop, record) -> None:
 
 
 async def _resume(loop, record, *, approve: bool, question: str | None = None, answer: str | None = None) -> None:
-    _check_environment(loop, record)
-    try:
-        said = {} if answer is None else {"answer": answer}
-        await _tasks.resume_and_schedule(
-            loop, record.run_id, approve_gated_action=approve, question=question, **said
-        )
-    except ValueError as exc:
-        raise FrontDoorError(error_for_api(exc)) from exc
+    with driving_desktop(record.run_id):
+        _check_environment(loop, record)
+        try:
+            said = {} if answer is None else {"answer": answer}
+            await _tasks.resume_and_schedule(
+                loop, record.run_id, approve_gated_action=approve, question=question, **said
+            )
+        except ValueError as exc:
+            raise FrontDoorError(error_for_api(exc)) from exc
 
 
 MAX_PLAN_LINE_CHARS = 500
@@ -896,11 +960,12 @@ async def approve(run_id: str, plan: list[str] | None = None, question: str | No
         await _resume(loop, record, approve=True, question=question)
     else:
         new_plan, hint = edited
-        _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
-        async with run_control.attempt_while_waiting(
-            loop.run_store, run_id, record, hint, running_plan=new_plan, plan_review="done"
-        ):
-            await _resume(loop, record, approve=False)
+        with driving_desktop(run_id):
+            _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
+            async with run_control.attempt_while_waiting(
+                loop.run_store, run_id, record, hint, running_plan=new_plan, plan_review="done"
+            ):
+                await _resume(loop, record, approve=False)
     _ws_stream.publish_event({"type": "control_ack", "action": "approve", "run_id": run_id})
     return await run_status(run_id)
 
@@ -913,7 +978,8 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
     if record.stop_reason is not StopReason.INTERRUPTED:
         raise FrontDoorError(f"Run is {record.status.value}; it was not interrupted")
     try:
-        await _tasks.resume_interrupted_and_schedule(loop, run_id)
+        with driving_desktop(run_id):
+            await _tasks.resume_interrupted_and_schedule(loop, run_id)
     except ValueError as exc:  # e.g. the run started in another environment provider
         raise FrontDoorError(error_for_api(exc)) from exc
     _ws_stream.set_active_run(run_id, loop=loop)
@@ -986,9 +1052,10 @@ async def decline(
     text = run_control.PLAN_DECLINE_HINT if planning else run_control.DECLINE_HINT
     if note:
         text += f"{run_control.DECLINE_INSTEAD}{note}"
-    _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
-    async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
-        await _resume(loop, record, approve=False, question=bound)
+    with driving_desktop(run_id):
+        _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
+        async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
+            await _resume(loop, record, approve=False, question=bound)
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
 
@@ -1092,7 +1159,8 @@ async def take_over(run_id: str) -> dict[str, Any]:
     if record.status in TERMINAL:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to take over")
     try:
-        await loop.take_over(run_id)
+        with driving_desktop(run_id):
+            await loop.take_over(run_id)
     except ValueError as exc:
         raise FrontDoorError(error_for_api(exc)) from exc
     _ws_stream.publish_event({"type": "control_ack", "action": "takeover", "run_id": run_id})
@@ -1103,11 +1171,12 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive_if=_under_the_persons_control)
     if record.status in TERMINAL or not getattr(record, "in_takeover", False):
         raise FrontDoorError("Run is not under your control")
-    _check_environment(loop, record)  # before the hint and in_takeover change
-    try:
-        await loop.hand_back(run_id, note)
-    except ValueError as exc:
-        raise FrontDoorError(error_for_api(exc)) from exc
+    with driving_desktop(run_id):
+        _check_environment(loop, record)  # before the hint and in_takeover change
+        try:
+            await loop.hand_back(run_id, note)
+        except ValueError as exc:
+            raise FrontDoorError(error_for_api(exc)) from exc
     _tasks.schedule_auto_run(loop, run_id, record.max_steps)
     _ws_stream.publish_event({"type": "control_ack", "action": "handback", "run_id": run_id})
     return await run_status(run_id)
@@ -1149,15 +1218,16 @@ async def user_input(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if send is None:
         raise FrontDoorError("This environment takes input on the screen itself, not through the API")
     try:
-        delivered = await send(
-            run_id,
-            input_type=str(payload.get("input_type", "click")),
-            x_ratio=float(payload.get("x_ratio", 0.0)),
-            y_ratio=float(payload.get("y_ratio", 0.0)),
-            text=str(payload.get("text", ""))[:2000],
-            key=str(payload.get("key", ""))[:40],
-            delta_y=int(payload.get("delta_y", 300)),
-        )
+        with driving_desktop(run_id):  # KAN-645: a takeover left by an earlier process types on this desktop too
+            delivered = await send(
+                run_id,
+                input_type=str(payload.get("input_type", "click")),
+                x_ratio=float(payload.get("x_ratio", 0.0)),
+                y_ratio=float(payload.get("y_ratio", 0.0)),
+                text=str(payload.get("text", ""))[:2000],
+                key=str(payload.get("key", ""))[:40],
+                delta_y=int(payload.get("delta_y", 300)),
+            )
     except ValueError as exc:
         raise FrontDoorError(error_for_api(exc), 400) from exc
     except EnvironmentUnavailableError as exc:

@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from operon.agent import abilities, follow_up, lessons, task_files
 from operon.agent import control as run_control
+from operon.agent._agent_utils import saved_usage
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.ask_user import ASK_USER, answered_hint, unanswered_hint
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
@@ -202,7 +203,7 @@ from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, GiveUpWait, PauseAction, PendingApproval
 from operon.models.task_model import check_saved_model, screen_only
-from operon.models.usage import run_spend_usd
+from operon.models.usage import ModelUsage, merge_usage, run_spend_usd
 from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
@@ -3548,14 +3549,19 @@ class AgentLoop:
         prompt = lessons.build_prompt(state.intent, cause, state.failure_detail, history)
         step_index = max(1, state.step_count)
         step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
+        before = latest_usage_of(client)
         try:
             result = await lessons.write_lesson(client, prompt)
         except asyncio.CancelledError:
             # A cancel during the call: it may still be billed, so it is saved as a call with no answer (a cost gap).
+            usage = latest_usage_of(client)  # the client keeps what a cancelled call may have cost (KAN-646)
+            stopped_lesson = lessons.LessonResult(
+                error="the step was cancelled during the call",
+                prompt=prompt,
+                usage=usage if usage is not before else None,
+            )
             try:
-                self._save_lesson_call(
-                    step_dir, lessons.LessonResult(error="the step was cancelled during the call", prompt=prompt)
-                )
+                self._save_lesson_call(step_dir, stopped_lesson)
             except OSError as exc:
                 self._recovered(run_id, "lessons_save", exc)
             raise
@@ -3827,12 +3833,15 @@ class AgentLoop:
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
                     task = task_files.task_as_read(ctx.state)
+                    before = latest_usage_of(client)
                     try:
                         result = await check_done(client, task, closing, screenshot)
                     except asyncio.CancelledError:
                         # A Stop during the call: it may still be billed, so it is saved as a call with no answer.
+                        usage = latest_usage_of(client)  # the client keeps what a cancelled call may have cost (KAN-646)
                         stopped = DoneCheckResult(
                             "error",
+                            usage=usage if usage is not before else None,
                             error="the run was stopped during the call",
                             prompt=done_check_prompt(task, closing),
                         )
@@ -3874,6 +3883,11 @@ class AgentLoop:
         """Write ``done_check.json`` (and, for a sent call, its prompt, its answer and its cost)."""
         step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
+        usage_path = step_dir / DONE_CHECK_USAGE_FILE
+        # Each step is counted before this check (``update_state``), so its folder is used again only if the saved
+        # counter lost that (the process died before state.json was written) and the run resumed: add to what the
+        # file holds (KAN-646).
+        usage = merge_usage(result.usage, saved_usage(usage_path))
         verdict_path = step_dir / "done_check.json"
         verdict_path.write_text(
             json.dumps(
@@ -3887,7 +3901,7 @@ class AgentLoop:
                     "error": None if result.error is None else saved_text(result.error),
                     "closing_message": saved_text(closing),
                     "screenshot": screenshot,
-                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                    "usage": usage.model_dump(mode="json") if usage is not None else None,
                 },
                 indent=2,
             ),
@@ -3901,18 +3915,17 @@ class AgentLoop:
         # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
         raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
         raw_path.write_text(saved_text(raw), encoding="utf-8")
-        usage_path = None
-        if result.usage is not None:
-            usage_path = step_dir / DONE_CHECK_USAGE_FILE
-            usage_path.write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
-        if result.raw is None and result.usage is None:
+        # The step log's record holds the same total as the file: the run's usage is counted from the record.
+        if usage is not None and result.usage is not None:
+            usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
+        if result.raw is None and usage is None:
             return  # no reply and no usage: the step log has no model call to show
         ctx.verification_debug = ModelDebugArtifacts(
             prompt_artifact_path=str(prompt_path),
             raw_response_artifact_path=str(raw_path),
             parsed_artifact_path=str(verdict_path),
-            usage_artifact_path=str(usage_path) if usage_path else None,
-            usage=result.usage,
+            usage_artifact_path=str(usage_path) if usage is not None else None,
+            usage=usage,
         )
 
     def _set_dialog_policy(self, ctx: StepContext) -> None:
@@ -5000,6 +5013,7 @@ class AgentLoop:
             )
         action_text = "\n".join(lines)
         result: IntentCheckResult
+        spent: list[ModelUsage] = []  # what a cancelled call may have cost
         try:
             later = _instructions_for_checker(state)
             if later is None:
@@ -5007,7 +5021,7 @@ class AgentLoop:
                 result = IntentCheckResult("error", error="a later instruction from the person was withheld")
             else:
                 result = await self._run_intent_check(
-                    task_files.task_as_read(state), action_text, screenshot, later
+                    task_files.task_as_read(state), action_text, screenshot, later, spent
                 )
         except asyncio.CancelledError:
             # A Stop during the call (the only await above): it may still be billed, so it is saved as a call
@@ -5016,6 +5030,7 @@ class AgentLoop:
                 stopped = IntentCheckResult(
                     "error",
                     error="the run was stopped during the call",
+                    usage=spent[0] if spent else None,
                     prompt=build_intent_prompt(task_files.task_as_read(state), action_text, later),
                 )
                 try:
@@ -5068,8 +5083,14 @@ class AgentLoop:
         return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
 
     async def _run_intent_check(
-        self, intent: str, action_text: str, screenshot: str | None, later_instructions: list[str] | None = None
+        self,
+        intent: str,
+        action_text: str,
+        screenshot: str | None,
+        later_instructions: list[str] | None = None,
+        spent: list[ModelUsage] | None = None,
     ) -> IntentCheckResult:
+        """``spent`` gets the usage record of a call that was cancelled, for the caller to save (KAN-646)."""
         client = self.intent_check_client
         if client is None:
             from operon.clients.gemini import GeminiHttpClient
@@ -5083,7 +5104,14 @@ class AgentLoop:
                 )
             except Exception as exc:  # e.g. Vertex on without a project
                 return IntentCheckResult("error", error=f"could not build the checker: {exc}")
-        return await check_intent(client, intent, action_text, screenshot, later_instructions)
+        before = latest_usage_of(client)
+        try:
+            return await check_intent(client, intent, action_text, screenshot, later_instructions)
+        except asyncio.CancelledError:
+            usage = latest_usage_of(client)
+            if spent is not None and usage is not None and usage is not before:
+                spent.append(usage)
+            raise
 
     @staticmethod
     def _masked_checker_text(text: str) -> str | None:
@@ -5122,6 +5150,11 @@ class AgentLoop:
             return masked if limit is None else _shorten(masked, limit)
 
         error = kept(result.error, 300)
+        usage_path = step_dir / INTENT_CHECK_USAGE_FILE
+        # Each step is counted before this check (``update_state``), so its folder is used again only if the saved
+        # counter lost that (the process died before state.json was written) and the run resumed: add to what the
+        # file holds (KAN-646).
+        usage = merge_usage(result.usage, saved_usage(usage_path))
         (step_dir / "intent_check.json").write_text(
             json.dumps(
                 {
@@ -5133,7 +5166,7 @@ class AgentLoop:
                     "error": error,
                     "action": kept(action_text),
                     "screenshot": screenshot,
-                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                    "usage": usage.model_dump(mode="json") if usage is not None else None,
                 },
                 indent=2,
             ),
@@ -5147,8 +5180,8 @@ class AgentLoop:
             # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
             (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
-        if result.usage is not None:
-            (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+        if usage is not None and result.usage is not None:
+            usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
 
     def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:
         """``leaves`` plus, after each ``act_on_controls`` call, one synthetic action per control it

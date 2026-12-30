@@ -15,6 +15,7 @@ import httpx
 from PIL import Image
 
 from operon.clients.errors import ModelClientError, google_error_code, shown_text
+from operon.clients.lost_calls import TIMEOUT_STATUSES, never_sent, spent_record
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.model_calls import ModelCallAttempt, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
@@ -26,9 +27,13 @@ try:
 except ImportError:
     _GOOGLE_AUTH_AVAILABLE = False
 
-from operon.models.usage import ModelUsage, estimate_usage_cost
+from operon.models.catalog import catalog
+from operon.models.usage import ModelUsage, estimate_usage_cost, price_date
 
 logger = logging.getLogger(__name__)
+
+# The requests set no maxOutputTokens, so a lost call can have billed the model's whole output limit (thoughts included).
+_MAX_OUTPUT_TOKENS = 65_536
 
 
 class GeminiClientError(ModelClientError):
@@ -172,7 +177,13 @@ class GeminiHttpClient(GeminiClient):
         self._vertex_credentials.refresh(req)
         return self._vertex_credentials.token
 
+    def _prices(self, input_tokens: int) -> tuple[float, float] | None:
+        prices = catalog().price("gemini", self.model.strip().lower(), price_date(), input_tokens)
+        return None if prices is None else (prices[0], prices[1])
+
     async def _post_json_payload(self, payload: dict[str, Any], *, request_kind: str) -> str:
+        # A failed request must not leave the previous call's usage to be counted again.
+        self._last_usage = None
         safety = gemini_safety_settings(get_settings().gemini_safety)
         if safety:
             payload["safetySettings"] = safety
@@ -188,6 +199,62 @@ class GeminiHttpClient(GeminiClient):
             url = f"{self.api_base_url}/{self.model}:generateContent"
             auth_headers = {"x-goog-api-key": api_key}
 
+        lost: list[None] = []  # one entry an attempt that may be billed and got no reply
+        billed: ModelUsage | None = None
+        no_usage = False
+        try:
+            response_body, call = await self._send(payload, url, auth_headers, lost)
+            try:
+                response_payload = json.loads(response_body)
+            except json.JSONDecodeError as exc:
+                call.record("unusable", status=200)
+                lost.append(None)
+                raise GeminiClientError("Gemini response was not valid JSON.", status=200) from exc
+            try:
+                billed = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
+                # Gemini leaves out a count of zero, so a total stands in for a missing output count.
+                no_usage = billed is None or billed.input_tokens is None or (
+                    billed.output_tokens is None and billed.total_tokens is None
+                )
+                if billed is None:
+                    billed = ModelUsage(provider="gemini", model=self.model, request_kind=request_kind)
+                else:
+                    logger.info(
+                        "gemini_usage kind=%s model=%s in=%s out=%s total=%s cost_usd=%s vertex=%s",
+                        request_kind,
+                        self.model,
+                        billed.input_tokens,
+                        billed.output_tokens,
+                        billed.total_tokens,
+                        f"{billed.estimated_cost_usd:.6f}" if billed.estimated_cost_usd else "n/a",
+                        self.use_vertex,
+                    )
+                text = self.extract_text(response_payload)
+            except Exception:
+                feedback = response_payload.get("promptFeedback") if isinstance(response_payload, dict) else None
+                blocked = isinstance(feedback, dict) and feedback.get("blockReason")
+                call.record("refused" if blocked else "unusable", status=200)
+                raise
+            call.record("ok", status=200)
+            return text
+        finally:
+            self._last_usage = spent_record(
+                billed,
+                unrecorded=len(lost),
+                lost=len(lost) + no_usage,
+                provider="gemini",
+                model=self.model,
+                request_kind=request_kind,
+                payload=payload,
+                max_output_tokens=_MAX_OUTPUT_TOKENS,
+                prices=self._prices,
+            )
+
+    async def _send(
+        self, payload: dict[str, Any], url: str, auth_headers: dict[str, str], lost: list[None]
+    ) -> tuple[str, ModelCallAttempt]:
+        """The body of the 200 reply, with its attempt for the caller to record. ``lost`` gets an entry for every
+        attempt that may have been billed and returned no reply."""
         client = await self._get_client()
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
         last_error: GeminiClientError | None = None
@@ -202,6 +269,7 @@ class GeminiHttpClient(GeminiClient):
         while True:
             attempt += 1
             call = ModelCallAttempt("gemini", self.model, attempt)
+            answered = False  # a reply came back, whatever it says
             try:
                 response = await asyncio.wait_for(
                     client.post(
@@ -211,6 +279,9 @@ class GeminiHttpClient(GeminiClient):
                     ),
                     timeout=hard_timeout,
                 )
+                answered = True
+                if response.status_code in TIMEOUT_STATUSES:
+                    lost.append(None)
                 if response.status_code != 200:
                     detail = response.text
                     retryable = self._is_retryable_http_error(response.status_code)
@@ -233,12 +304,13 @@ class GeminiHttpClient(GeminiClient):
                         raise last_error
                     self._log_retry(delay, f"http {response.status_code}")
                 else:
-                    response_body = response.text
-                    break
+                    return response.text, call
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
                 last_error = GeminiClientError(f"Gemini request timed out after {hard_timeout} seconds.", timed_out=True)
                 delay = schedule.next_delay()
                 call.record("timeout", wait_s=delay)
+                if not never_sent(exc):
+                    lost.append(None)
                 if delay is None:
                     raise last_error from exc
                 self._log_retry(delay, f"timeout after {hard_timeout} seconds")
@@ -248,6 +320,8 @@ class GeminiHttpClient(GeminiClient):
                 last_error = GeminiClientError(f"Gemini connection failed: {shown_text(repr(exc))}", not_connected=True)
                 delay = schedule.next_delay()
                 call.record("connection", wait_s=delay)
+                if not never_sent(exc):
+                    lost.append(None)
                 if delay is None:
                     raise last_error from exc
                 self._log_retry(delay, f"connection error: {exc}")
@@ -255,36 +329,11 @@ class GeminiHttpClient(GeminiClient):
                 raise
             except BaseException as exc:  # a cancel, or an error nothing above names
                 call.failed(exc)
+                if not answered and not (isinstance(exc, Exception) and never_sent(exc)):
+                    lost.append(None)
                 raise
 
             await pause(delay)
-
-        try:
-            response_payload = json.loads(response_body)
-        except json.JSONDecodeError as exc:
-            call.record("unusable", status=200)
-            raise GeminiClientError("Gemini response was not valid JSON.", status=200) from exc
-        try:
-            self._last_usage = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
-            if self._last_usage is not None:
-                logger.info(
-                    "gemini_usage kind=%s model=%s in=%s out=%s total=%s cost_usd=%s vertex=%s",
-                    request_kind,
-                    self.model,
-                    self._last_usage.input_tokens,
-                    self._last_usage.output_tokens,
-                    self._last_usage.total_tokens,
-                    f"{self._last_usage.estimated_cost_usd:.6f}" if self._last_usage.estimated_cost_usd else "n/a",
-                    self.use_vertex,
-                )
-            text = self.extract_text(response_payload)
-        except Exception:
-            feedback = response_payload.get("promptFeedback") if isinstance(response_payload, dict) else None
-            blocked = isinstance(feedback, dict) and feedback.get("blockReason")
-            call.record("refused" if blocked else "unusable", status=200)
-            raise
-        call.record("ok", status=200)
-        return text
 
     @staticmethod
     def _is_retryable_http_error(status_code: int) -> bool:
@@ -404,7 +453,7 @@ class PlaceholderGeminiClient(GeminiClient):
 
 
 def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) -> ModelUsage | None:
-    usage = payload.get("usageMetadata")
+    usage = payload.get("usageMetadata") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
         return None
     input_tokens = _as_int(usage.get("promptTokenCount"))

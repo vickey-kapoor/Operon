@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from operon.api.run_outcome import done_fields
@@ -57,10 +57,16 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
             _merge_usage(part(step), usage)
 
     latest_logged_step_index = 0
+    checked_steps: set[int] = set()  # steps whose own record holds their done check's usage
     for entry in load_entries(run_id) if entries is None else entries:
         if not isinstance(entry, (StepLog, PreStepFailureLog)):
             continue  # KAN-175: a run_end row carries no model usage
         latest_logged_step_index = max(latest_logged_step_index, entry.step_index)
+        debug = entry.verification_debug if isinstance(entry, StepLog) else None
+        if debug is not None and debug.usage is not None and debug.usage_artifact_path:
+            # PureWindowsPath splits on both separators: the path may have been recorded on Windows.
+            if PureWindowsPath(debug.usage_artifact_path).name == "done_check_usage.json":
+                checked_steps.add(entry.step_index)
         for usage in _entry_usages(entry):
             _merge_usage(part(entry.step_index), usage)
     if not run_dir.exists():
@@ -80,6 +86,11 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
     ):
         for path in run_dir.glob(pattern):
             add(_step_number(path.parent), path)
+    # A done check that was stopped, in a step that then did not check again, is in no record (KAN-646).
+    for path in run_dir.glob("step_*/done_check_usage.json"):
+        number = _step_number(path.parent)
+        if number is not None and number <= latest_logged_step_index and number not in checked_steps:
+            add(number, path)
     step_dir = latest_step_dir(run_dir)
     if step_dir is not None:
         step_index = int(step_dir.name.split("_", 1)[1])

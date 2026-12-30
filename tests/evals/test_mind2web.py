@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import http.client
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -823,10 +825,12 @@ def test_a_failed_grading_keeps_what_it_spent(tmp_path: Path, monkeypatch, capsy
     assert data["grader_cost_usd"] == pytest.approx(2 * m.GRADER_ATTEMPTS * ONE_CALL_USD)
 
 
-@pytest.mark.parametrize(("first", "complete"), [("timeout", False), ("drop", False), ("500", True)])
+@pytest.mark.parametrize(("first", "complete"), [("timeout", False), ("drop", False), ("500", True),
+                                               ("504", False), ("408", False), ("429", True)])
 def test_a_request_the_client_sent_again_after_no_answer_leaves_the_cost_unknown(
         tmp_path: Path, monkeypatch, capsys, first: str, complete: bool) -> None:
-    """The first request may have been billed; an error answer is not billed (KAN-543)."""
+    """The first request may have been billed, also when a 408 or 504 answered it (KAN-646); another error answer is
+    not billed (KAN-543)."""
     monkeypatch.setenv("FAKE_HTTP", first)
     data = graded_with_calls(tmp_path, monkeypatch, capsys)
     assert data["summary"]["passed"] == 2
@@ -835,6 +839,14 @@ def test_a_request_the_client_sent_again_after_no_answer_leaves_the_cost_unknown
         assert data["grader_cost_usd"] == pytest.approx(4 * ONE_CALL_USD)
     else:
         assert data["grader_cost_usd"] is None and "no token count" in data["grader_cost_note"]
+
+
+def test_the_launchers_timeout_statuses_are_the_clients() -> None:
+    """The grader's venv has no operon, so the launcher spells them out."""
+    from operon.clients.lost_calls import TIMEOUT_STATUSES
+
+    (spelled,) = re.findall(r"^TIMEOUT_STATUSES = (.+)$", m.GRADER_LAUNCHER, re.MULTILINE)
+    assert set(ast.literal_eval(spelled)) == set(TIMEOUT_STATUSES)
 
 
 def test_a_grader_killed_by_a_signal_leaves_the_cost_unknown(tmp_path: Path, monkeypatch, capsys) -> None:

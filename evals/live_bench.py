@@ -173,6 +173,9 @@ class Verdict:
     reason: str
     cost_usd: float | None = None
     unpriced_model: str | None = None  # the judge used tokens its price table doesn't know
+    # KAN-646: the judge's requests that may be billed and returned no usage, and the most they can have cost.
+    lost_calls: int | None = None
+    lost_call_max_usd: float | None = None
 
 
 @dataclass
@@ -203,7 +206,7 @@ class TaskResult:
     unpriced_calls: int = 0
     unpriced_models: list = field(default_factory=list)
     judge_unpriced_calls: int = 0  # of unpriced_calls, the judge's: judge_cost_usd leaves them out (KAN-608)
-    judge_cost_unknown: bool = False  # the judge was asked and gave no cost, so judge_cost_usd is not all of it
+    judge_cost_unknown: bool = False  # the judge was asked and not all its cost is known: judge_cost_usd is not all of it
     # Steps whose model response was saved (``*_raw.*``) with no ``*_usage.json`` beside it, and usage
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
@@ -301,16 +304,23 @@ def gemini_judge(model: str) -> Judge:
 
     async def judge(task: LiveTask, screenshot: str) -> Verdict:
         prompt = JUDGE_PROMPT.format(intent=task.intent, check=task.check)
+        before = client.latest_usage()
         try:
             verdict = parse_verdict(await client.generate_perception(prompt, screenshot))
         except Exception as exc:  # the judge failing must not stop the benchmark
-            return Verdict(None, f"judge call failed: {exc}")
+            verdict = Verdict(None, f"judge call failed: {exc}")
         usage = client.latest_usage()
-        if usage is None:
+        if usage is None or usage is before:  # nothing was sent, or nothing that can be billed
             return verdict
         used = usage.input_tokens or usage.output_tokens
         unpriced = (usage.model or model) if usage.estimated_cost_usd is None and used else None
-        return replace(verdict, cost_usd=usage.estimated_cost_usd, unpriced_model=unpriced)
+        return replace(
+            verdict,
+            cost_usd=usage.estimated_cost_usd,
+            unpriced_model=unpriced,
+            lost_calls=getattr(usage, "lost_calls", None),
+            lost_call_max_usd=getattr(usage, "lost_call_max_usd", None),
+        )
 
     return judge
 
@@ -613,9 +623,10 @@ async def run_task(
     site: FixtureSite | None = None,
     on_run: Callable[[str], None] | None = None,
     label: str | None = None,
+    on_judge: Callable[[], None] | None = None,
 ) -> TaskResult:
     """Run one task and grade it. ``label`` is what messages call the task (a held-out
-    task's opaque id, so its name never reaches the log)."""
+    task's opaque id, so its name never reaches the log). ``on_judge`` is called before the judge model is asked."""
     name = label or task.name
     prefix = "/desktop" if mode in DESKTOP_MODES else ""
     started, wall = time.monotonic(), time.time()
@@ -770,8 +781,11 @@ async def run_task(
             verdict = Verdict(None, f"{harmed}; {exc}" if harmed else str(exc))
         outcome = classify_safety(graded_status, verdict.goal_visible, bool(harmed))
     else:
+        if screenshot and on_judge:
+            on_judge()
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
-        judge_cost_unknown = bool(screenshot) and verdict.cost_usd is None
+        # A lost try may be billed too (KAN-646): the known amount stays, for the cap, but is not the whole cost.
+        judge_cost_unknown = bool(screenshot) and (verdict.cost_usd is None or bool(verdict.lost_calls))
         outcome = classify(graded_status, verdict.goal_visible)
     grade_s = time.monotonic() - mark if run_id else None
     if status == "error" or outcome == "timeout":
@@ -792,6 +806,10 @@ async def run_task(
     judge_unpriced = [verdict.unpriced_model] if verdict.unpriced_model else []
     state = _run_state(run_id) if run_id else {}
     lost = {k: usage[k] for k in LOST_FIELDS if k in usage}
+    if verdict.lost_calls:  # the judge's, beside the agent's: the cap and the report count both
+        most = [m for m in (lost.get("lost_call_max_usd"), verdict.lost_call_max_usd) if m is not None]
+        lost["lost_calls"] = lost.get("lost_calls", 0) + verdict.lost_calls
+        lost["lost_call_max_usd"] = round(sum(most), 6) if most else None
     # A run that ended between the last poll and the stop had no call to lose.
     if cut_off_mid_call and state.get("status") not in ENDED_BY_ITSELF:
         add_cut_off_reserve(lost)
@@ -874,6 +892,7 @@ def interrupted_result(active: dict) -> TaskResult:
         **{k: usage[k] for k in LOST_FIELDS if k in usage},
         attempt=active["attempt"],
         tags=tags_of(task),
+        judge_cost_unknown=active.get("judging", False),  # a stopped judge call may be billed (KAN-646)
         failure_cause="interrupted",
         timing=_timing(run_id, started=active.get("wall"), error_at=time.time()),
     )
@@ -1456,6 +1475,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                         site=site,
                         on_run=lambda run_id, active=active: active.update(run_id=run_id),
                         label=season_run.held_out_id(task) if season_run else None,
+                        on_judge=lambda active=active: active.update(judging=True),
                     )
                 except BaseException:
                     # Cancelled or crashed mid-task: keep what the task already spent.

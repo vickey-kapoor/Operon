@@ -86,18 +86,36 @@ def rejection_note(reason: str) -> str:
     )
 
 
-async def check_done(client: Any, intent: str, closing_message: str, screenshot_path: str) -> DoneCheckResult:
-    """Ask ``client`` (a Gemini client) whether the task is finished. Never raises."""
-    prompt = DONE_CHECK_PROMPT.format(
+def done_check_prompt(intent: str, closing_message: str) -> str:
+    """The prompt one check sends; the loop also needs it to record a check that was stopped."""
+    return DONE_CHECK_PROMPT.format(
         intent=intent.strip(), closing_message=" ".join((closing_message or "").split()) or "(none)"
     )
+
+
+def latest_usage_of(client: Any) -> ModelUsage | None:
+    """The usage ``client`` last reported, if it reports any."""
+    latest = getattr(client, "latest_usage", None)
+    usage = latest() if callable(latest) else None
+    return usage if isinstance(usage, ModelUsage) else None
+
+
+async def check_done(client: Any, intent: str, closing_message: str, screenshot_path: str) -> DoneCheckResult:
+    """Ask ``client`` (a Gemini client) whether the task is finished. Never raises an ``Exception``."""
+    prompt = done_check_prompt(intent, closing_message)
+    before = latest_usage_of(client)
     try:
         raw = await asyncio.wait_for(client.generate_perception(prompt, screenshot_path), timeout=DONE_CHECK_DEADLINE_S)
     except Exception as exc:  # a checker failure must never fail a run (TimeoutError included)
-        return DoneCheckResult("error", error=mask_then_cut(f"{type(exc).__name__}: {exc}", 300), prompt=None)
-    latest = getattr(client, "latest_usage", None)
-    usage = latest() if callable(latest) else None
-    usage = usage if isinstance(usage, ModelUsage) else None
+        # A 200 reply with usage but no usable text is billed before the client raises: keep that cost.
+        usage = latest_usage_of(client)
+        return DoneCheckResult(
+            "error",
+            error=mask_then_cut(f"{type(exc).__name__}: {exc}", 300),
+            usage=usage if usage is not before else None,
+            prompt=prompt,
+        )
+    usage = latest_usage_of(client)
     verdict = parse_verdict(raw)
     if verdict is None:
         return DoneCheckResult("error", error="unusable answer", raw=str(raw), usage=usage, prompt=prompt)

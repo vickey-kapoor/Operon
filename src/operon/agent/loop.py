@@ -30,6 +30,7 @@ from operon.agent.done_check import (
     MAX_DONE_CHECKS,
     DoneCheckResult,
     check_done,
+    done_check_prompt,
     rejection_note,
 )
 from operon.agent.done_proof import (
@@ -58,6 +59,9 @@ from operon.agent.intent_check import (
     MAX_REASON_CHARS,
     IntentCheckResult,
     check_intent,
+)
+from operon.agent.intent_check import (
+    build_prompt as build_intent_prompt,
 )
 from operon.agent.loop_flag import loop_note, record_loop_flag
 from operon.agent.pause_words import pause_words, show_hidden, shown_lines
@@ -3757,7 +3761,21 @@ class AgentLoop:
                     except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
-                    result = await check_done(client, task_files.task_as_read(ctx.state), closing, screenshot)
+                    task = task_files.task_as_read(ctx.state)
+                    try:
+                        result = await check_done(client, task, closing, screenshot)
+                    except asyncio.CancelledError:
+                        # A Stop during the call: it may still be billed, so it is saved as a call with no answer.
+                        stopped = DoneCheckResult(
+                            "error",
+                            error="the run was stopped during the call",
+                            prompt=done_check_prompt(task, closing),
+                        )
+                        try:
+                            self._save_done_check(ctx, stopped, counts["checked"], closing, screenshot)
+                        except OSError as exc:
+                            self._recovered(ctx.run_id, "done_check_save", exc)
+                        raise
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
             self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
@@ -3788,7 +3806,7 @@ class AgentLoop:
     def _save_done_check(
         self, ctx: StepContext, result: DoneCheckResult, number: int, closing: str, screenshot: str | None
     ) -> None:
-        """Write ``done_check.json`` (and the call's prompt, raw answer and cost when one came back)."""
+        """Write ``done_check.json`` (and, for a sent call, its prompt, its answer and its cost)."""
         step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
         verdict_path = step_dir / "done_check.json"
@@ -3810,16 +3828,20 @@ class AgentLoop:
             ),
             encoding="utf-8",
         )
-        if result.raw is None or result.prompt is None:
-            return  # no reply arrived: nothing for the run's cost accounting to count
+        if result.prompt is None:
+            return  # no request was made: nothing for the run's cost accounting to count
         prompt_path = step_dir / "done_check_prompt.txt"
         raw_path = step_dir / "done_check_raw.txt"
         prompt_path.write_text(saved_text(result.prompt), encoding="utf-8")
-        raw_path.write_text(saved_text(result.raw), encoding="utf-8")
+        # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
+        raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
+        raw_path.write_text(saved_text(raw), encoding="utf-8")
         usage_path = None
         if result.usage is not None:
             usage_path = step_dir / DONE_CHECK_USAGE_FILE
             usage_path.write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+        if result.raw is None and result.usage is None:
+            return  # no reply and no usage: the step log has no model call to show
         ctx.verification_debug = ModelDebugArtifacts(
             prompt_artifact_path=str(prompt_path),
             raw_response_artifact_path=str(raw_path),
@@ -4919,6 +4941,20 @@ class AgentLoop:
                 result = await self._run_intent_check(
                     task_files.task_as_read(state), action_text, screenshot, later
                 )
+        except asyncio.CancelledError:
+            # A Stop during the call (the only await above): it may still be billed, so it is saved as a call
+            # with no answer. Without a screenshot no call goes out.
+            if screenshot and step_index is not None:
+                stopped = IntentCheckResult(
+                    "error",
+                    error="the run was stopped during the call",
+                    prompt=build_intent_prompt(task_files.task_as_read(state), action_text, later),
+                )
+                try:
+                    self._save_intent_check(run_id, step_index, stopped, action_text, screenshot)
+                except OSError as exc:
+                    self._recovered(run_id, "intent_check_save", exc)
+            raise
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")

@@ -58,7 +58,7 @@ Approve), `~/.operon` and a local `.env`.
 - Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Her
   yes on an epic or its spec covers its stories ("An epic yes covers all its stories", under "Planning and scope"), so never
   ask her to approve one of those one by one. Story
-  approval is never given by a chat message (her tap on an epic or spec card is the one way in chat; a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
+  approval is never given by a chat message (her reply to a 6 PM review that numbers the epic or spec is the one way in chat; a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
   per story); Claude adds `tech-debt`
   only to work that fixes or hardens what exists (a bug, a review finding, a missing test, a docs fix), is small or
@@ -67,7 +67,7 @@ Approve), `~/.operon` and a local `.env`.
   stories added later too, without asking her.
   When it adds either label it comments where her yes is (the spec page, the epic, or this `tech-debt` rule), and a story with a
   label but no such comment is not started. The story search only sees labelled stories, so add the label and the comment
-  in the same turn as her yes (a card tap or her "Approved"), and when creating a story in an epic her yes covers. A PR that touches a needs-vickey file follows the next rule.
+  in the same turn as her yes (her reply to the 6 PM review or her "Approved"), and when creating a story in an epic her yes covers. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
   verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off
@@ -132,10 +132,11 @@ Approve), `~/.operon` and a local `.env`.
   or raises a cost cap, deleting data, and a brand-new feature the spec does not mention; a story of one of those kinds
   gets no label until her yes. Her comment on a story other than "Approved", or her removing its label, still stops it.
   KAN-585 and KAN-380 are catch-all epics, not covered by this rule.
-- **She approves a new epic or spec by tapping a card (Vickey, 2026-12-30: "Tap a card here").** The project chat posts a
-  card in the chat with what it builds in three lines, what it costs and a link, with Yes, No and Change it. Her tap on Yes
-  is her approval. The chat records it in Jira or on the Confluence page with a "(from Claude)" comment quoting her tap, so
-  she never has to open Jira or date a page. The chat never taps or assumes a yes. Paid runs do not change: her OK for that
+- **She approves a new epic or spec in the 6 PM review (Vickey, 2026-12-30: "I would rather have it in my 6pm review"
+  than floating cards).** No card is posted for it. The review numbers each waiting one, with what it builds in three
+  lines, what it costs and a link. Her reply, such as "yes 1, no 2" or "change 2: ...", is her approval. Claude records it
+  in Jira or on the Confluence page with a "(from Claude)" comment quoting her reply, so she never has to open Jira or date
+  a page. An unanswered one is listed again the next day. Claude never assumes a yes. Paid runs do not change: her OK for that
   run and its cost, then her own Approve in GitHub.
 - Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5

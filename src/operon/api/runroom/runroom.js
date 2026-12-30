@@ -2677,7 +2677,8 @@
     var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "interrupted");
     // A plan or question card holds typed text, so only a new pause (a later step) may redraw it.
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
-    var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
+    // KAN-633: so are the choices, which the server withholds once one of them is a saved secret.
+    var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question, w.choices].join("|")
       : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
     var stale = asks && answeredPause(run); // the card they just answered: never draw it again
     if (asks && !stale) {

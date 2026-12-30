@@ -118,6 +118,12 @@ const settle = () => new Promise((done) => setTimeout(done, 0));
   const card = ctx.stepLog.tail.firstChild;
   show(asked("q1", { choices }));
   if (ctx.stepLog.tail.firstChild !== card) throw new Error("a poll redrew the card");
+  // The server withholds the choices of the same question once one became a saved secret: the buttons go too.
+  show(asked("q0", { choices }));
+  show(asked("q0"));
+  if (labels() !== JSON.stringify(["Skip"])) throw new Error("a withheld choice stayed: " + labels());
+  show(asked("q1", { choices }));
+  picks.splice(0, 3, ...buttons().slice(0, 3));
   picks[0].on.click();
   picks[0].on.click();
   picks[1].on.click();

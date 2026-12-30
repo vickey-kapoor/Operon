@@ -21,7 +21,7 @@ from pydantic import Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from operon.agent.loop import QuestionChangedError, StartUrlBlockedError, check_question
-from operon.api import frontdoor
+from operon.api import frontdoor, run_state
 from operon.api.answer_text import shown_answer
 from operon.api.auth import _host_name, configured_allowed_hosts
 from operon.api.dependencies import (
@@ -210,7 +210,8 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
         **{key: status[key] for key in keys},
         "waiting": waiting,
         # KAN-635: what happened and what to do, sent only for a task that couldn't finish.
-        **({"state_note": status["state_note"]} if status["state"] == "couldnt_finish" else {}),
+        # The phone shows no error text, so no sentence may point to it.
+        **({"state_note": run_state.without_below(status["state_note"])} if status["state"] == "couldnt_finish" else {}),
         "steps": [
             {
                 "step": step["step"],

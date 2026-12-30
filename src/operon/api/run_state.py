@@ -240,6 +240,21 @@ def _gave_up_reason(detail: str) -> tuple[str, bool] | None:
     return said, cut
 
 
+def whole_reason(saved: str | None) -> str | None:
+    """A give-up's reason when the card quotes all of it, else None."""
+    reason = _gave_up_reason(saved or "")
+    return reason[0] if reason and reason[0] and not reason[1] else None
+
+
+def without_below(note: dict[str, str], *, details: bool = True) -> dict[str, str]:
+    """``note`` for a view that does not hold what its last sentence points to "below". ``details=False``
+    keeps the general sentence, for a view that still shows the stop reason."""
+    text = note["text"]
+    for sentence in (*_SEE_BELOW.values(), *([_OTHER_DETAILS] if details else [])):
+        text = text.removesuffix(f" {sentence}")
+    return {**note, "text": text}
+
+
 def _plan_step(record: Any) -> str:
     """The step of the model's plan it was on, quoted like a reason; empty when there is none."""
     plan = plan_field(record)

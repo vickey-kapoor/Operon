@@ -454,3 +454,56 @@ def test_the_page_says_a_whole_reason_once() -> None:
     assert long[0] is False and "What Operon said last" in long[1]
     assert longer[0] is False and "What Operon said last" in longer[1]
     assert "The error, word for word" in error[1]
+
+
+# --- the terminal and the phone ----------------------------------------------------------
+
+
+def _report(record: AgentState, **kw) -> dict:
+    fields = run_state.state_fields(record, run_state.Evidence())
+    return {"outcome": "Failed", "intent": record.intent, "summary": "s", "permission_mode": "risky", "run_dir": "d",
+            "failure_detail": record.failure_detail, "final_message": record.failure_detail, **fields, **kw}
+
+
+def test_the_terminal_report_holds_nothing_hidden() -> None:
+    bad = "x\x1b[2J\u202e\ry"
+    record = AgentState(run_id="r", intent=bad, status=RunStatus.FAILED, failure_detail=bad)
+    plan = {"steps": [{"text": bad, "status": "now"}], "answer": bad}
+    text = frontdoor.format_report(_report(record, plan=plan, loop_flag=bad, timeline=[]))
+    assert not {"\x1b", "\u202e", "\r"} & set(text) and "\\x1b[2J\\u202e\\ry" in text
+    assert "\n  [>] " in text  # its own line breaks stay
+
+
+def test_the_terminal_prints_a_quoted_reason_once() -> None:
+    whole = frontdoor.format_report(_report(_gave_up(f"{GAVE_UP_PREFIX}The **shop** is shut.")))
+    assert whole.count("shop") == 1 and "Why:" not in whole and "Last word:" not in whole
+    for detail in (GAVE_UP_PREFIX + "shut " * 60, f"{GAVE_UP_PREFIX}no reason given"):
+        text = frontdoor.format_report(_report(_gave_up(detail)))
+        assert "Why: " in text and "Last word: " in text
+    more = _report(_gave_up(f"{GAVE_UP_PREFIX}Shut."), final_message=f"{GAVE_UP_PREFIX}Shut. The price was 4.")
+    assert "Last word: " in frontdoor.format_report(more)
+
+
+POINTING_BELOW = [
+    _gave_up(GAVE_UP_PREFIX + "shut " * 60),
+    AgentState(run_id="r", intent="t", status=RunStatus.FAILED, failure_cause=RunFailureCause.RUN_CRASHED,
+               failure_detail="KeyError: 'x'"),
+    AgentState(run_id="r", intent="t", status=RunStatus.FAILED, failure_cause=RunFailureCause.TIME_LIMIT,
+               failure_detail="Step time limit reached.",
+               running_plan=RunningPlan(steps=[PlanStep(text="Open the shop", status="now")])),
+    AgentState(run_id="r", intent="t", status=RunStatus.FAILED, failure_detail="what happened"),
+]
+
+
+@pytest.mark.parametrize("record", POINTING_BELOW, ids=["gave up", "crashed", "time limit", "other"])
+async def test_the_phone_and_a_terminal_without_the_text_point_nowhere(monkeypatch, record) -> None:
+    note = _note(record)
+    assert "report below" in note["text"]
+    monkeypatch.setattr("operon.api.remote.app._phone_run", AsyncMock(return_value=None))
+    status = {key: None for key in ("run_id", "intent", "status", "outcome", "done", "over", "state_label",
+                                    "step_count", "max_steps", "permission_mode", "in_takeover")}
+    status.update(state="couldnt_finish", state_note=note, waiting=None, recent_steps=[])
+    phone = (await _status_view(status))["state_note"]
+    assert "report below" not in phone["text"] and note["text"].startswith(phone["text"])
+    assert "report below" in frontdoor.format_report(_report(record))  # it prints "Why" there
+    assert "report below" not in frontdoor.format_report(_report(record, failure_detail="", final_message=None))

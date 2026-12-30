@@ -24,6 +24,7 @@ from operon.api.run_export import (
     run_holds_secret,
     screenshot_is_secret,
     stays_on_this_computer,
+    without_file_digests,
 )
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
@@ -331,7 +332,11 @@ def _zip_run(run_id: str, *, raw: bool) -> tuple[RunStatus, bytes]:
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as bundle:
         if raw:
             for arcname, source, inside in entries:
-                if not stays_on_this_computer(inside):
+                if stays_on_this_computer(inside):
+                    continue
+                if inside == Path("state.json"):
+                    bundle.writestr(arcname, without_file_digests(source, source.read_bytes()))
+                else:
                     bundle.write(source, arcname=arcname)
         else:
             kept, dropped = clean_entries(run_dir, entries)

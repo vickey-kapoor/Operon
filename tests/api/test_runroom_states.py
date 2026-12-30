@@ -73,7 +73,7 @@ const ctx = {
   stepLog: { tail: el("div"), approvalSig: "" },
   view: { picked: null, you: null }, showPicture() {},
   renderSidebar: () => renders++, renderRunFiles() {}, renderSteps() {}, controlError() {}, openLive() {},
-  downloadBundle() {},
+  downloadBundle() {}, compareWhenOver() {},
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);

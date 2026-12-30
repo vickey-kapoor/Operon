@@ -305,6 +305,24 @@ def usable(
     return kept
 
 
+def repeated(
+    values: Mapping[str, bool | None], *, environment: str, model: str | None, mode: str, on_host: bool,
+) -> tuple[dict[str, bool], dict[str, bool]]:
+    """An earlier run's ``recorded`` values as a task started now can have them (KAN-640): the choice to start
+    it with, and what of them it cannot have. A value that was not recorded is in neither."""
+    had = {name: on for name, on in values.items() if on is not None}
+    kept = usable(had, environment=environment, model=model, mode=mode, on_host=on_host)
+    base = get_settings()
+    now = current(base)
+    where = _Where(environment, model, mode, on_host, base)
+    lost = {}
+    for name, on in had.items():
+        idle = _no_effect(name, where) is not None
+        if on and idle or name not in kept and on != now[name] and (on or not idle):
+            lost[name] = on
+    return kept, lost
+
+
 def options(*, environment: str, model: str | None, mode: str, on_host: bool) -> list[dict[str, Any]]:
     """The list the page shows: each ability, the server's setting, and whether a task can change it."""
     base = get_settings()

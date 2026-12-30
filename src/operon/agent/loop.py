@@ -1360,6 +1360,7 @@ class AgentLoop:
             if given.files:
                 run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
                 record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
+                record.task_file_digests = [task_files.digest(data) for _name, data in given.files]
             record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
         if earlier is not None:
@@ -1368,6 +1369,9 @@ class AgentLoop:
             record.earlier_task = earlier.account
             record.earlier_requests = earlier.requests
             record.earlier_given_files = earlier.given_files
+            await self.run_store.save_state(record)
+        if request.compare_with:
+            record.compare_with = request.compare_with  # KAN-640
             await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"

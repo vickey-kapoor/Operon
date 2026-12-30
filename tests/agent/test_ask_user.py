@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -9,10 +10,20 @@ from unittest.mock import AsyncMock
 import pytest
 
 from operon.agent import control
-from operon.agent.ask_user import GEMINI_DECLARATION, ask_user_instruction
+from operon.agent.ask_user import (
+    GEMINI_DECLARATION,
+    ask_user_instruction,
+    clean_choices,
+    question_action,
+)
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
+from operon.api.frontdoor import _waiting
+from operon.core import vault
 from operon.core.paths import prompts_dir
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
+from operon.models.policy import ActionType, AgentAction
+from operon.models.state import AgentState
+from operon.store.background_writer import bg_writer
 from operon.store.checkpoints import _flag
 from tests.agent.backends.test_gemini_give_up import (
     ScriptedClient,
@@ -220,3 +231,148 @@ async def test_continuing_with_a_message_waiting_does_not_say_there_was_no_answe
 def test_the_model_is_told_never_to_ask_for_a_password(on) -> None:
     for text in (ask_user_instruction(), GEMINI_DECLARATION["description"]):
         assert "Never ask for a password or one-time code" in text and "take over" in text
+
+
+# KAN-633: ready-made answers.
+
+CHOICES = ["The work one", "The home one"]
+
+
+def _offer(choices: object, question: str | None = QUESTION) -> dict:
+    call = _ask(question)
+    call["args"]["choices"] = choices
+    return call
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        (None, []),
+        ("a, b", []),
+        ([], []),
+        (["only"], []),
+        (["a", "b"], ["a", "b"]),
+        ([" a ", "b\n", "", "  ", "a"], ["a", "b"]),
+        (["a", "b", "c", "d"], ["a", "b", "c", "d"]),
+        (["a", "b", "c", "d", "e"], []),
+        (["a", " a", "a "], []),
+        (["x" * 40, "b"], ["x" * 40, "b"]),
+        (["x" * 41, "b", "c"], []),
+        (["a", "b", 3], []),
+        (["a", "b\nc"], []),
+        (["a", "b\u2028c"], []),
+        (["a", "b\tc"], []),
+        (["a", "b\u202ec"], []),
+        (["a", "b\u200bc"], []),
+        (["a", "b\x1bc"], []),
+    ],
+)
+def test_the_choices_are_two_to_four_short_lines_or_none(value: object, kept: list[str]) -> None:
+    assert clean_choices(value) == kept
+
+
+def test_the_payload_names_choices_only_when_there_are_some() -> None:
+    assert question_action({"question": "Which?", "choices": CHOICES})["choices"] == CHOICES
+    assert "choices" not in question_action({"question": "Which?", "choices": ["one"]})
+    assert "choices" not in question_action({"question": "Which?"})
+    assert "choices" not in question_action({"choices": CHOICES})  # no question was asked: nothing to answer
+
+
+def test_the_declaration_offers_choices_without_asking_for_them() -> None:
+    parameters = GEMINI_DECLARATION["parameters"]
+    assert parameters["required"] == ["question"]
+    assert set(parameters["properties"]["choices"]) == {"type", "items", "description"}
+    assert "approval" in parameters["properties"]["choices"]["description"]
+
+
+def test_an_action_without_choices_dumps_as_before() -> None:
+    plain = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="q", tool="ask_user")
+    assert "choices" not in plain.model_dump() and "choices" not in plain.model_dump_json()
+    offered = plain.model_copy(update={"choices": CHOICES})
+    assert offered.model_dump()["choices"] == CHOICES and offered != plain
+    assert AgentAction.model_validate_json(offered.model_dump_json()) == offered
+    with pytest.raises(ValueError, match="choices"):
+        AgentAction(action_type=ActionType.WAIT_FOR_USER, text="q", choices=CHOICES)
+    with pytest.raises(ValueError, match="choices"):
+        AgentAction(action_type=ActionType.CLICK, x=1, y=1, choices=CHOICES)
+
+
+async def test_the_picked_answer_is_what_the_model_reads_and_approves_nothing(tmp_path, on) -> None:
+    backend, client = _recording([_reply(_offer(CHOICES)), _reply(_click())])
+    loop, _, _ = _loop(tmp_path, backend)
+    run_id = await _start(loop)
+    record = await _step(loop, run_id)
+    assert record.model_choices == CHOICES and record.pause_reason == QUESTION
+
+    await loop.resume_run(run_id, answer=CHOICES[1])
+    record = await _step(loop, run_id)
+
+    assert CHOICES[1] in client.requests[1] and CHOICES[0] not in client.requests[1]
+    assert record.approval_count == 0 and record.model_choices == []
+
+
+@pytest.mark.parametrize("end", ["takeover", "skip"])
+async def test_the_choices_go_with_the_question(tmp_path, on, end: str) -> None:
+    backend, _ = _browser([_reply(_offer(CHOICES))])
+    loop, _, _ = _loop(tmp_path, backend)
+    run_id = await _start(loop)
+    await _step(loop, run_id)
+
+    if end == "takeover":
+        await loop.take_over(run_id)
+    else:
+        await loop.resume_run(run_id)
+
+    record = await loop.run_store.get_run(run_id)
+    assert record.model_question is None and record.model_choices == []
+
+
+def test_other_choices_make_another_question_and_none_keeps_the_id() -> None:
+    state = AgentState(run_id="r", intent="i", status=RunStatus.RUNNING, pause_reason="Which?", model_question="Which?")
+    plain = state.question_id()
+    old = hashlib.sha256(json.dumps(["r", "Which?", None], sort_keys=True).encode("ascii")).hexdigest()[:16]
+    assert plain == old
+    state.model_choices = CHOICES
+    offered = state.question_id()
+    state.model_choices = ["The work one", "Neither"]
+    assert len({plain, offered, state.question_id()}) == 3
+
+
+def test_a_state_saved_before_choices_loads() -> None:
+    saved = AgentState(run_id="r", intent="i", status=RunStatus.RUNNING, model_question="Which?").model_dump(mode="json")
+    del saved["model_choices"]
+    assert AgentState.model_validate(saved).model_choices == []
+
+
+async def test_a_restart_keeps_the_choices(tmp_path: Path, on) -> None:
+    backend, _ = _browser([_reply(_offer(CHOICES))])
+    loop, run_store, _ = _loop(tmp_path, backend)
+    run_id = await _start(loop)
+    record = await _step(loop, run_id)
+    _flag(record)  # what a restart does to a run that was waiting
+    await run_store.save_state(record)
+
+    backend, _ = _browser([])
+    loop, _, _ = _loop(tmp_path, backend)
+    await loop.resume_interrupted(run_id)
+
+    assert (await loop.run_store.get_run(run_id)).model_choices == CHOICES
+
+
+async def test_a_secret_in_a_choice_offers_no_buttons_and_is_saved_nowhere(tmp_path, on, monkeypatch) -> None:
+    value = "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", value)
+    backend, _ = _browser([_reply(_offer([f"Use {value}", "Another one"]))])
+    loop, _, _ = _loop(tmp_path, backend)
+
+    record = await _step(loop, await _start(loop))
+    await bg_writer.flush()
+
+    assert record.status is RunStatus.WAITING_FOR_USER and record.model_choices == []
+    assert _waiting(loop, record).get("choices") is None
+    saved = [p for p in (tmp_path / "runs").rglob("*") if p.is_file()]
+    saved += [p for p in (tmp_path / "frames").rglob("*") if p.is_file() and p.suffix != ".png"]
+    assert any(p.name == "run.jsonl" for p in saved)
+    for path in saved:
+        assert value.encode() not in path.read_bytes(), path

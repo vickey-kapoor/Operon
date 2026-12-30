@@ -852,6 +852,14 @@ def _question_shown(action: AgentAction) -> str:
     return _show_hidden(_masked_or_withheld(action.text or ""), keep="\n\t")
 
 
+def _question_choices(action: AgentAction) -> list[str]:
+    """The model's ready-made answers as they may be offered (KAN-633): all of them as written, or none when masking
+    or showing hidden characters would change one, so a button never holds a secret or other words than the model's."""
+    choices = action.choices or []
+    shown = [_show_hidden(_masked_or_withheld(choice)) for choice in choices]
+    return list(choices) if shown == choices else []
+
+
 def _plan_pause_reason(state: AgentState) -> str:
     """What the person is asked at a plan pause (KAN-393). Fixed words only: the plan has its own field,
     which every view masks."""
@@ -2106,11 +2114,12 @@ class AgentLoop:
         # words_only_streak and pause_reason too, which this path used to leave: a run that waited
         # resumes into resume_interrupted, which sets its own pause_reason next, and every other
         # origin goes on through resume_run, which cleared them both anyway.
-        asked, held = record.model_question, record.pause_action
+        asked, choices, held = record.model_question, record.model_choices, record.pause_action
         record.reopen()
         if origin is RunStatus.WAITING_FOR_USER:
             record.pause_action = held  # KAN-584: the same pause still holds the same action
             record.model_question = asked  # KAN-575: still unanswered; the resume that answers it clears it
+            record.model_choices = choices
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
                 self.executor.set_current_run_id(run_id)
@@ -5090,6 +5099,7 @@ class AgentLoop:
         state.pause_action = held_words  # KAN-584: every pause sets it, so none outlives its pause
         # KAN-575: every pause sets it, so only the pause that asks keeps a question.
         state.model_question = state.pause_reason if decision.action.tool == ASK_USER else None
+        state.model_choices = _question_choices(decision.action)
 
         if log_step:
             executed_action = ExecutedAction(

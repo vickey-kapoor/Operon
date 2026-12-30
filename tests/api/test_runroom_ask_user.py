@@ -12,7 +12,7 @@ from operon import cli
 
 JS = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom" / "runroom.js"
 
-DRIVER = r"""
+_PAGE = r"""
 const fs = require("fs");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[2], "utf8");
@@ -47,13 +47,16 @@ vm.runInContext(between("  var CATEGORY_WORDS", "  function refreshNow()")
 if (!ctx.isWide) ctx.isWide = () => true;
 if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
 for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
-const run = { run_id: "r", status: "waiting_for_user", step_count: 1,
-  waiting: { kind: "question", reason: "<b>Which?</b>", question: "q1" } };
 const nodes = () => all(ctx.stepLog.tail);
 const find = (pred) => nodes().find(pred);
 const box = $("message-input");
 const send = () => ctx.sendMessage({ preventDefault() {} });
 const show = (r) => { ctx.lastRun = r; ctx.renderTail(r, []); ctx.setComposer(r); };
+"""
+
+DRIVER = _PAGE + r"""
+const run = { run_id: "r", status: "waiting_for_user", step_count: 1,
+  waiting: { kind: "question", reason: "<b>Which?</b>", question: "q1" } };
 show(run);
 const card = ctx.stepLog.tail.firstChild;
 if (box.placeholder !== "Or type an answer") throw new Error("the box does not say it answers");
@@ -87,10 +90,77 @@ if (JSON.stringify(sent) !== want) throw new Error(JSON.stringify(sent));
 """
 
 
+CHOICES_DRIVER = _PAGE + r"""
+const said = [], alerts = [];
+let polls = 0, refusal = null;
+ctx.say = (runId, text) => said.push([runId, text]);
+ctx.window.alert = (words) => alerts.push(words);
+ctx.refreshNow = () => { polls++; };
+ctx.api = (path, opts) => {
+  sent.push([path.split("/").pop(), opts.body]);
+  return refusal ? Promise.reject(refusal) : Promise.resolve({});
+};
+const choices = ["<img src=x onerror=alert(1)>", "See https://example.test", "Neither"];
+const asked = (question, extra) => ({ run_id: "r", status: "waiting_for_user", step_count: 1,
+  waiting: Object.assign({ kind: "question", reason: "Which?", question: question }, extra) });
+const buttons = () => nodes().filter((n) => n.tag === "button");
+const labels = () => JSON.stringify(buttons().map((n) => n.textContent));
+const fresh = () => { ctx.stepLog.approvalSig = ""; vm.runInContext("answered = null", ctx); };
+const settle = () => new Promise((done) => setTimeout(done, 0));
+(async () => {
+  show(asked("q1", { choices }));
+  if (labels() !== JSON.stringify(choices.concat("Skip"))) throw new Error(labels());
+  // One look for every choice; markup and links are only ever words.
+  const picks = buttons().slice(0, 3);
+  if (picks.some((n) => n.className !== "btn-choice" || n.type !== "button" || n.children.length)) throw new Error("choice");
+  box.value = "half typed";
+  const card = ctx.stepLog.tail.firstChild;
+  show(asked("q1", { choices }));
+  if (ctx.stepLog.tail.firstChild !== card) throw new Error("a poll redrew the card");
+  picks[0].on.click();
+  picks[0].on.click();
+  picks[1].on.click();
+  buttons()[3].on.click();
+  await settle();
+  const want = JSON.stringify([["answer", { text: choices[0], question: "q1" }]]);
+  if (JSON.stringify(sent) !== want) throw new Error(JSON.stringify(sent));
+  if (JSON.stringify(said) !== JSON.stringify([["r", choices[0]]])) throw new Error(JSON.stringify(said));
+  if (box.value !== "half typed") throw new Error("the draft is gone");
+  if (ctx.stepLog.tail.firstChild.textContent !== "You answered. Continuing\u2026") throw new Error("no line");
+
+  // A refused click: the reason is told, nothing is quoted as typed, and the run's new question is drawn.
+  fresh();
+  show(asked("q2", { choices }));
+  refusal = { status: 409, detail: "The question changed" };
+  const before = polls;
+  ctx.currentRunId = "r";
+  buttons()[2].on.click();
+  await settle();
+  if (polls !== before + 1 || JSON.stringify(alerts) !== '["The question changed"]') throw new Error(JSON.stringify(alerts));
+  if (said.length !== 1) throw new Error("a refused answer is shown as said");
+  // The same, after the person opened another task.
+  refusal = { status: 409, detail: "The question changed" };
+  buttons()[2].on.click();
+  ctx.currentRunId = "other";
+  await settle();
+  if (alerts[1] !== "About the task you left: The question changed") throw new Error(alerts[1]);
+  ctx.currentRunId = "r";
+  show(asked("q3", { choices: ["New one", "New two"] }));
+  if (labels() !== '["New one","New two","Skip"]') throw new Error(labels());
+
+  // No choices: the card is as it was.
+  fresh();
+  show(asked("q4", {}));
+  if (labels() !== '["Skip"]') throw new Error(labels());
+})().catch((e) => { console.error(e.stack || e); process.exit(1); });
+"""
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
-def test_the_question_card(tmp_path: Path) -> None:
+@pytest.mark.parametrize("script", [DRIVER, CHOICES_DRIVER], ids=["words", "choices"])
+def test_the_question_card(tmp_path: Path, script: str) -> None:
     driver = tmp_path / "driver.js"
-    driver.write_text(DRIVER, encoding="utf-8")
+    driver.write_text(script, encoding="utf-8")
     done = subprocess.run(["node", str(driver), str(JS)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 

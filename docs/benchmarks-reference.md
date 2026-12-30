@@ -1,6 +1,8 @@
 # Benchmarks and eval tools
 
-Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
+Benchmarks cost real credits: run only when asked. A paid workflow run cannot be re-run, nor can a cell of a batch
+(it would spend a new cap, KAN-534): start a new run. A dry run can be re-run, except the OSWorld full list's.
+Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
 all five on Gemini (gemini-3.5-flash-lite) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), Claude Haiku 5.5 and GPT-6 Luna too, and Gemini 3.6 Flash, 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
@@ -78,7 +80,6 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # later tasks; a killed or incomplete run or uncounted calls add 0.25 once for that model. The table's total stays the
 # recorded cost and says the real cost may be higher.
 # A model whose every task broke down fails its step (KAN-515, evals.failure_cause.no_score); the other models still run.
-# A paid run cannot be re-run (it would spend a new cap): start a new one. A dry run can be re-run.
 .venv\Scripts\python -m evals.sanity --list    # free
 # Its free check (scripted right and wrong answers on the real desktop and the real app; workflow sanity-free.yml):
 #   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]   (KVM, Docker)
@@ -308,7 +309,6 @@ built page.
   so it is never imported; upstream's public repository already lists the passwords. `webgames-site` (the built page, kept
   1 day, for the next job) holds upstream's task file with every password too.
 - The dashboard imports `webgames-report` only (Environment "WebGames"; score is solved or not).
-- A paid run cannot be re-run, nor can a WebGames cell of a batch (it would spend a new cap): start a new one. A dry run can.
 - Its cost record is the same as Mind2Web's and WebArena's (KAN-521, "Cost records" below): `usage` per puzzle, `prices`
   in the report, and a puzzle cut off by Ctrl+C keeps a row with what it spent, outside every count, rate and mean.
 - Cost is not measured yet. The first run should be 5 puzzles with a low cap, asked for by cell:
@@ -389,7 +389,10 @@ export and Azure's Cost Management, and saves them in `cloud_costs` (cost before
 A day it gets is replaced; a stored day it does not get is kept. Only projects in the secret `GCP_BILLING_PROJECTS`
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
 in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
-when a month's records start after day 1, its typed items stay and their note gives the start date.
+a month's typed items stay, with a note saying why, until that provider's records hold every UTC day from the 1st through
+the month's last day, or through 3 days before today if that is earlier (the export fills in late and can leave holes,
+and a stopped daily job must not make a part of a month pass). A month with nothing typed shows the billed item at once,
+with "Not all days are in yet." while its records are not complete by the same rule.
 `cloud_run_costs` holds each run's billed share of the Google VM, only while all of it is known: the export reaches a day
 past the run and has the core and RAM rows of every hour it was on, `run_costs` knows its VM time, and no other run of
 unknown VM time may have shared an hour. Otherwise the figure is removed and the site shows the estimate. An hour's whole VM bill is split among its recorded runs,

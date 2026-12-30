@@ -40,6 +40,7 @@ from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
+from operon.api.answer_text import shown_answer
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.plan_view import plan_field
@@ -60,8 +61,10 @@ from operon.core.secret_text import (
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
 from operon.environments.base import EnvironmentUnavailableError
+from operon.models import task_model
 from operon.models.common import (
     MAX_INTENT_CHARS,
+    MAX_MODEL_CHARS,
     RunResponse,
     RunStatus,
     RunTaskRequest,
@@ -101,6 +104,8 @@ class FrontDoorTask(StrictModel):
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     # KAN-554: an ended run this task follows up on ("now also do this").
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # KAN-625: the Gemini model for this task, from ``/app/api/defaults``.
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
 
 
 class FrontDoorError(Exception):
@@ -212,6 +217,7 @@ async def start_task(
         files=task.files,
         work_folder=task.work_folder,
         follow_up_of=task.follow_up_of,
+        model=task.model,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -264,6 +270,32 @@ async def check_follow_up(task: RunTaskRequest | FrontDoorTask, environment: str
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
 
 
+async def check_model(task: RunTaskRequest | FrontDoorTask, environment: str) -> str | None:
+    """The model the new run is to use (KAN-625), refused before anything is started. None for a model service
+    that gives no choice. ``begin_run`` calls it; a route that brings up a browser first calls it itself too."""
+    from_phone = bool(getattr(task, "from_phone", False))
+    if task.model:
+        refused = (
+            "A task from a phone uses the default model." if from_phone
+            else task_model.refusal(environment, task.model)
+        )
+        if refused:
+            raise FrontDoorError(refused, 400)
+        return task.model
+    default = task_model.default_model(environment)
+    if default is None or from_phone or not task.follow_up_of:
+        return default
+    try:
+        earlier = await asyncio.to_thread(follow_up.load_ended, task.follow_up_of, environment, runs_root())
+    except follow_up.FollowUpError as exc:
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
+    if not earlier.model:
+        return default
+    if refused := task_model.refusal(environment, earlier.model):
+        raise FrontDoorError(f"The earlier task's model cannot be used. {refused}", 400)
+    return earlier.model
+
+
 async def begin_run(
     request: RunTaskRequest,
     environment: str,
@@ -307,6 +339,7 @@ async def _begin_run(
     if not files_checked:
         await check_task_files(request, environment)
     await check_follow_up(request, environment)
+    request = request.model_copy(update={"model": await check_model(request, environment)})
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):
@@ -624,6 +657,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "start_url": mask_for_api(getattr(record, "start_url", None)),
         "review_plan": getattr(record, "plan_review", None) is not None,
         "follow_up": bool(getattr(record, "follow_up_of", None)),
+        "model": task_model.view(environment, getattr(record, "model", None)),
     }
 
 
@@ -1076,7 +1110,8 @@ def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool =
 
 
 def _final_message(steps: list[dict[str, Any]], record) -> str | None:
-    """The model's own last word: its STOP text or rationale, else the last pause reason."""
+    """The model's own last word: its STOP text or rationale, else the last pause reason. None for a
+    stop with no words from the model (KAN-622), except one that handed over to the person."""
     # A subtask report to the planner model (KAN-396) and a done that was sent back (KAN-442) are not
     # the run's final answer.
     steps = [s for s in steps if s.get("label") not in (REPORTED_LABEL, step_feed.SENT_BACK_LABEL)]
@@ -1087,7 +1122,9 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
             joined = with_plan_answer(said, step.get("plan_answer"))  # KAN-388: the plan's ANSWER line, once
             if joined:
                 return joined
-            return said or step["detail"]
+            if said and said.strip():
+                return said
+            return step["detail"] if step.get("label") == step_feed.WAITING_LABEL else None
     pause = mask_for_api(getattr(record, "pause_reason", None) or record.hitl_message)
     if steps:
         last = steps[-1]
@@ -1234,6 +1271,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "run_id": run_id,
         "intent": mask_for_api(record.intent),
         "environment": feed.environment,
+        "model": task_model.view(feed.environment, getattr(record, "model", None)),
         "status": status.value,
         "outcome": outcome,
         "done_checked": done_checked(record),
@@ -1276,8 +1314,10 @@ def format_report(report: dict[str, Any]) -> str:
         report["summary"],
     ]
     if report.get("final_message"):
-        lines.append(f"Last word: {report['final_message']}")
+        lines.append(f"Last word: {shown_answer(report['final_message'])}")
     facts = [f"mode {report['permission_mode']}"]
+    if report.get("model"):
+        facts.append(f"model {report['model']['name']}")
     if report.get("failed_steps"):
         facts.append(f"{report['failed_steps']} step(s) failed")
     rows = [step for step in report.get("timeline") or [] if step.get("checked_by") != "retried"]
@@ -1304,6 +1344,6 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append("Plan:")
         lines.extend(f"  {marks.get(s['status'], '[ ]')} {s['text']}" for s in plan["steps"])
         if plan.get("answer"):
-            lines.append(f"  Answer: {plan['answer']}")
+            lines.append(f"  Answer: {shown_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
     return "\n".join(lines)

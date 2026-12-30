@@ -63,6 +63,8 @@ from evals.bench_runner import (
     run_usage,
     run_usage_gaps,
     task_timing,
+    total_cost_text,
+    unpriced_summary,
     utc_text,
     write_atomically,
     write_task_log,
@@ -518,7 +520,8 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             "mean_seconds": round(sum(r["seconds"] for r in finished) / n, 2) if n else None if results else 0.0,
             "steps_without_usage": sum(r["steps_without_usage"] for r in results),
-            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results), **lost_summary(results)}
+            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results), **lost_summary(results),
+            **unpriced_summary(results)}
 
 
 def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dict[str, Any]]:
@@ -595,7 +598,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 stopped = True
                 lost = lost_stop(results)
                 known = sum(_amount(r.get("cost_usd")) or 0.0 for r in results)
-                print(f"::warning::cost cap ${cap:.2f} reached after ${known:.2f}{lost_words(lost)}; "
+                print(f"::warning::cost cap ${cap:.2f} reached after {total_cost_text(results, known, 2)}{lost_words(lost)}; "
                       f"stopping before task {task['task_id']}")
                 break
             with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):

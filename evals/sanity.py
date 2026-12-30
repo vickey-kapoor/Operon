@@ -586,8 +586,13 @@ def before(folder: Path) -> tuple[float, int]:
 
 def lost_before(folder: Path) -> dict[str, Any]:
     """``bench_runner.lost_stop`` of the rows of the reports already in ``folder`` (read by ``spent_before``)."""
-    return bench_runner.lost_stop([row for path in folder.rglob("sanity-*.json")
-                                   for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []])
+    return bench_runner.lost_stop(rows_before(folder))
+
+
+def rows_before(folder: Path) -> list[dict[str, Any]]:
+    """The task rows of the reports already in ``folder`` (read by ``spent_before``)."""
+    return [row for path in folder.rglob("sanity-*.json")
+            for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []]
 
 
 def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
@@ -678,7 +683,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         lost = lost_before(folder)
         known = total_before - lost.get("lost_call_max_usd", 0.0)
         lost.update(reserved(count))
-        print(f"::warning::{name}: ${known:.3f}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
+        print(f"::warning::{name}: {bench_runner.total_cost_text(rows_before(folder), known, 3)}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
               "nothing started")
         write_stopped_report(folder / arm, args, tasks, total, known, lost)
         return 0
@@ -742,7 +747,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             return False
         known = sum(row["cost_usd"] for row in results)
         lost = {**bench_runner.lost_stop(results), **reserved(sum(cut_off(row) for row in results))}
-        print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{bench_runner.lost_words(lost)}; "
+        print(f"cost cap ${args.max_cost_usd} reached after {bench_runner.total_cost_text(results, known, 2)}{bench_runner.lost_words(lost)}; "
               f"stopping before {task['id']}")
         stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(known, 6), "tasks_run": len(results),
                    "tasks_planned": len(tasks), **lost}
@@ -988,12 +993,12 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "",
         lines.append(f"{len(every) - len(reports)} report(s) of the other arm (planner or not) are not in this table.")
     if notes:
         lines += ["", *notes]
-    lines += ["", f"Total cost: ${total:.3f}"]
+    rows = [row for report in every for row in report["results"]]
+    lines += ["", f"Total cost: {bench_runner.total_cost_text(rows, total, 3)}"]
     if uncounted:
         lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
     elif bad or killed_runs(folder) or any(may_cost_more(r) for r in every):
         lines.append("A run or task was cut off, so some calls may not be counted and the real cost may be higher.")
-    rows = [row for report in every for row in report["results"]]
     if count := bench_runner.lost_summary(rows).get("lost_calls"):
         most = bench_runner.lost_stop(rows).get("lost_call_max_usd")
         lines.append(f"{count} model call(s) may have been billed and returned no usage, so the real cost may be higher"

@@ -104,6 +104,16 @@ jobs:
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
+
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so start-vm and osworld_v2 refuse
+      # it in their `if`.
+      - name: Refuse to run again
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
       # An empty task list (or an --only that matches nothing) stops here, before the VM starts and bills.
       - name: Check there is an OSWorld 2.0 task to run
         run: |
@@ -139,6 +149,9 @@ jobs:
   start-vm:
     name: Start the Google Cloud VM
     needs: check
+    # A re-run would spend a whole new cap, so it is refused (KAN-534).
+    # No status function, so success() of check still holds.
+    if: ${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}
     permissions:
       contents: read
       id-token: write
@@ -161,7 +174,7 @@ jobs:
   osworld_v2:
     name: Run the OSWorld 2.0 tasks
     needs: [check, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' }}
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && github.run_attempt == 1 }}
     runs-on: ${{ needs.start-vm.outputs.runner_label }}
     # evals.osworld_v2's 30 min + 130 min a task, plus 90 (check sizes it); the fallback is the 25-task worst case.
     timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '3370') }}
@@ -228,7 +241,8 @@ jobs:
   stop-vm:
     name: Stop the Google Cloud VM
     needs: [start-vm, osworld_v2]
-    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    # A re-run skips start-vm, and must still stop a VM the first attempt left up.
+    if: ${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}
     permissions:
       contents: read
       id-token: write

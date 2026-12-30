@@ -141,6 +141,19 @@ def cu_click_then_done() -> Scenario:
     )
 
 
+def cu_answer_in_plan() -> Scenario:
+    scenario = cu_click_then_done()
+    scenario.name = "cu_answer_in_plan"
+    scenario.description = (
+        "OPERON_RUNNING_PLAN on: after the click the reply is only the plan, its answer stuck to the last step; "
+        "that ends the run (KAN-627)."
+    )
+    reply = "PLAN:\n[x] Open the Products page\n[>] Report itANSWER: The Products page is open."
+    scenario.model = {**scenario.model, "pricing": cu_text(reply)}
+    scenario.env = {"OPERON_RUNNING_PLAN": "on"}
+    return scenario
+
+
 # ── Computer Use scenarios ────────────────────────────────────────────────
 # The default browser backend. The model grounds its own clicks, so screens
 # need no element list; replies are function calls on the 0-999 grid.
@@ -384,6 +397,7 @@ SCENARIOS = [
     trust_gate_declined,
     intent_check_pauses_a_steered_click,
     cu_click_then_done,
+    cu_answer_in_plan,
     cu_scroll_document,
     cu_scroll_at,
     cu_scroll_twice,

@@ -22,11 +22,12 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function setText(", "  // ---- the API key")
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function ApiError", "  function detailText")
   + between("  function setComposer(run)", "  function stopRun()")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};
-["message-input", "message-send", "message-note", "message-label", "composer", "mode-select", "follow-hint"]
+["message-input", "message-send", "message-note", "message-label", "composer", "mode-select", "follow-hint", "follow-model-row"]
   .forEach((id) => { els[id] = { value: "", disabled: false, hidden: false, textContent: "", placeholder: "" }; });
 const calls = [], went = [];
 const ctx = {

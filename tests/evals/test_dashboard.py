@@ -450,6 +450,22 @@ def test_check_alerts_reports_a_budget_stop_without_comparing() -> None:
     assert conn.queries == [] and len(sent) == 1
 
 
+@pytest.mark.parametrize(("rows", "summary", "said"), [
+    ([{"cost_usd": 5.1}, {"cost_usd": 0.0, "unpriced_calls": 1}], {"unpriced_calls": 1},
+     "$5.10 known, 1 task's cost not recorded"),
+    ([], {"unpriced_calls": 2}, "$5.10 known, 2 samples' cost not recorded"),  # grounding keeps no rows
+    ([{"cost_usd": 5.1, "unpriced_calls": 1, "judge_unpriced_calls": 1}], {"unpriced_calls": 1}, "$5.10"),
+])
+def test_kan_513_a_budget_stop_alert_says_which_costs_are_missing(rows, summary, said) -> None:
+    stop = {"limit_usd": 5.0, "spent_usd": 5.1, "tasks_run": 12, "tasks_planned": 44}
+    report = {"budget_stop": stop, "summary": summary, "results": rows, "config": {}, "mode": "browser",
+              "suite": "full", "started_at": "20261229T000000Z"}
+
+    (problem,) = check_alerts(_OneRowConn(None), report, lambda text: None)
+
+    assert problem == f"Stopped at the $5 cost cap after 12 of 44 tasks (spent {said})."
+
+
 def test_a_budget_stop_alert_links_the_workflow_run() -> None:
     stop = {"limit_usd": 3.0, "spent_usd": 3.2, "tasks_run": 4, "tasks_planned": 10}
     sent = []

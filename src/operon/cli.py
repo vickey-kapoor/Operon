@@ -359,7 +359,12 @@ async def drive(
         for step in status.get("recent_steps", []):
             if step["step"] > printed:
                 mark = "" if step["ok"] else "  (failed)"
-                out(f"  {step['step']:>3}. {step['action']}{mark}")
+                line = step["action"]
+                if step.get("action_type") == "stop" and step.get("text"):
+                    from operon.api.answer_text import shown_answer
+
+                    line = f'stop "{shown_answer(step["text"])[:80]}"'  # KAN-622: marks off, then the cut
+                out(f"  {step['step']:>3}. {line}{mark}")
                 printed = step["step"]
         if status["done"]:
             break
@@ -580,6 +585,8 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
         payload["review_plan"] = True
     if getattr(args, "after", None):
         payload["follow_up_of"] = args.after
+    if getattr(args, "model", None):
+        payload["model"] = args.model
     return payload
 
 
@@ -893,6 +900,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api-key-file", default=None, help="file holding the API key for --request (used when --api-key is not given)")
     run.add_argument("--after", metavar="RUN_ID", default=None,
                      help="follow up on this ended run: Operon is told what it did, then does the new task")
+    run.add_argument("--model", metavar="ID", default=None,
+                     help="Gemini model for this task, from /app/api/defaults (default: the configured one, "
+                          "or with --after the earlier run's)")
     run.add_argument("--desktop", action="store_true", help="run on the desktop instead of in the browser")
     run.add_argument("--env", default=None, help="desktop run environment (default $OPERON_ENVIRONMENT, else live; see `operon envs`)")
     run.add_argument("--url", default=None, help="page to open first (browser)")

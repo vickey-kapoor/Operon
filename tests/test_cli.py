@@ -16,6 +16,7 @@ from operon import cli
 from operon.api import ws_stream
 from operon.api.runtime import loops
 from operon.api.server import app
+from operon.models.common import RunStatus
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 
@@ -75,6 +76,47 @@ async def test_a_follow_up_runs_where_the_earlier_run_did(monkeypatch) -> None:
 
     assert await cli._run(args) == 0
     assert sent[0]["environment"] == "desktop" and sent[0]["follow_up_of"] == "run-1"
+
+
+async def test_model_is_sent_only_when_given() -> None:
+    bodies: list[dict] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(202, json={"run_id": "r"})
+
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(answer))
+    try:
+        for extra in (["--model", "gemini-4-carbon"], []):
+            await client.start(cli._payload(cli.build_parser().parse_args(["run", "x", "--request", *extra])))
+    finally:
+        await client.close()
+
+    assert bodies[0]["model"] == "gemini-4-carbon" and "model" not in bodies[1]
+
+
+@pytest.mark.parametrize("where", ["here", "--request"])
+async def test_a_named_model_wins_over_the_followed_runs_retired_one(monkeypatch, tmp_path, where) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    earlier = loop.run_store.create_run("Save the form", model="gemini-3-flash-preview").run_id  # not offered
+    await loop.run_store.set_status(earlier, RunStatus.SUCCEEDED)
+    client = (
+        cli.LocalClient() if where == "here"
+        else cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.ASGITransport(app=app))
+    )
+
+    def payload(*extra: str) -> dict:
+        return cli._payload(cli.build_parser().parse_args(["run", "again", "--after", earlier, *extra]))
+
+    try:
+        with pytest.raises(Exception, match="Choose another model"):
+            await client.start(payload())
+        status = await client.start(payload("--model", "gemini-4-carbon"))
+    finally:
+        await client.close()
+
+    assert status["model"]["id"] == "gemini-4-carbon"
 
 
 def test_parser_rejects_an_unknown_mode() -> None:
@@ -1319,3 +1361,28 @@ def test_a_local_run_sweep_keeps_run_folders_and_unfinished_runs(monkeypatch, tm
     assert all((folder / "state.json").exists() and (folder / "files" / "mine.txt").exists() for folder in (ended, paused, unowned))
     assert not (ended / "step_1" / "after.png").exists()
     assert (paused / "step_1" / "after.png").exists() and (unowned / "step_1" / "after.png").exists()
+
+
+async def test_the_live_step_line_shows_a_stops_answer_without_marks() -> None:
+    """KAN-622: the marks come off before the cut; every other step's line is the step's own."""
+    long = "**" + "word " * 20 + "end**"  # its closing marks are past the 80 characters
+    steps = [
+        {"step": 1, "action": 'type "**x**"', "action_type": "type", "text": "**x**", "ok": True},
+        {"step": 2, "action": 'stop "The **title**"', "action_type": "stop", "text": "The **title**", "ok": True},
+        {"step": 3, "action": f'stop "{long[:80]}"', "action_type": "stop", "text": long, "ok": True},
+        {"step": 4, "action": "stop", "action_type": "stop", "text": None, "ok": False},
+    ]
+
+    class Client(_FakeClient):
+        async def start(self, payload):
+            status = await super().start(payload)
+            return {**status, "recent_steps": steps, "done": True, "waiting": None}
+
+    lines: list[str] = []
+    await cli.drive(Client(), {"intent": "x"}, ask=lambda _: "n", out=lines.append, interactive=False, poll_s=0.01)
+    assert [line for line in lines if line.startswith("  ")] == [
+        '    1. type "**x**"',
+        '    2. stop "The title"',
+        f'    3. stop "{("word " * 20)[:80]}"',
+        "    4. stop  (failed)",
+    ]

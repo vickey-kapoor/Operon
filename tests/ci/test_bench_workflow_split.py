@@ -173,9 +173,10 @@ def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     assert jobs["start-vm"]["needs"] == "check"
-    # Only the full list refuses a re-run there; no other condition, so a failed check still stops it.
+    # A re-run is refused there (the full list also for a dry run); no status function, so a failed check stops it.
     # KAN-579: it also starts no VM when the full list runs on several free machines.
-    assert jobs["start-vm"].get("if") == ("github.run_attempt == 1 && inputs.machines == '1'" if file == FULL else None)
+    assert jobs["start-vm"].get("if") == ("github.run_attempt == 1 && inputs.machines == '1'" if file == FULL else
+                                          "${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}")
     # A dry run runs the free checks too, and inputs reach bash only through env.
     assert all("dry_run" not in str(s.get("if", "")) for s in check["steps"])
     assert all("${{" not in s.get("run", "") for s in check["steps"])
@@ -221,6 +222,7 @@ def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, 
     assert spec["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
     assert spec["environment"] == "paid-runs" and spec["permissions"] == {"contents": "read"}
     assert "!cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true'" in spec["if"]
+    assert "&& github.run_attempt == 1" in spec["if"]
     assert spec["timeout-minutes"].startswith("${{ fromJSON(needs.check.outputs.minutes || '")
     assert spec["steps"][0]["with"] == {"ref": "${{ github.event.repository.default_branch }}",
                                         "persist-credentials": False}
@@ -237,10 +239,8 @@ def test_the_stop_is_shared_and_waits_for_every_job_on_the_vm(file: str) -> None
     assert stop["needs"] == ["start-vm", *ALL[file]]
     # always(): a failed or cancelled job on the VM still reaches the stop.
     # Also in a dry run: it proves that Google trusts the stop file, and an untrusted stop leaves the VM billing.
-    ran = "needs.start-vm.result != 'skipped'"
-    if file == FULL:  # a re-run skips start-vm, and must still stop a VM the first attempt left up
-        ran = f"({ran} || github.run_attempt > 1)"
-    assert stop["if"] == f"${{{{ always() && {ran} }}}}"
+    # A re-run skips start-vm, and must still stop a VM the first attempt left up.
+    assert stop["if"] == "${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}"
     assert stop["with"]["dry_run"] == "${{ inputs.dry_run }}"
     assert set(stop["with"]) <= set(_wf(STOP)[True]["workflow_call"]["inputs"])
     assert stop["permissions"] == {"contents": "read", "id-token": "write"}

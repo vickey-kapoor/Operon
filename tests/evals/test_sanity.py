@@ -393,6 +393,14 @@ def test_a_table_of_passes_exits_zero(tmp_path: Path, capsys) -> None:
     assert "may be higher" not in out
 
 
+def test_kan_513_the_tables_total_says_the_gap(tmp_path: Path, capsys) -> None:
+    rows = [row(t["id"]) for t in s.TASKS]
+    rows[0] = {**rows[0], "cost_usd": 0.0, "unpriced_calls": 1}
+    write_report(tmp_path / "gemini", "", rows)
+    assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 0
+    assert "Total cost: $0.140 known, 1 task's cost not recorded" in capsys.readouterr().out
+
+
 def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-not-to-be-shown")
     write_report(tmp_path / "gemini", "", [row("typing"), failed("button", cause="max_steps"),
@@ -501,6 +509,13 @@ def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypat
     # 0.5 of 1 is spent: a task of 0.4 starts, then the 0.25 reserve no longer fits.
     assert len(calls) == 1
     assert s.spent_before(tmp_path / "out") == pytest.approx(0.9)
+
+
+def test_kan_513_the_spent_cap_warning_says_the_gap(tmp_path: Path, quick: None, capsys) -> None:
+    write_report(tmp_path / "out" / "claude", "claude-haiku-5-5",
+                 [row("typing", cost_usd=0.9), row("button", cost_usd=0.0, unpriced_calls=1)])
+    s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=operon()[0])
+    assert "$0.900 known, 1 task's cost not recorded of the $1.0 cap is spent" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("gap", [{"complete": False}, {"gap": "steps_without_usage"},

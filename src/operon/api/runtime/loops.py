@@ -26,6 +26,7 @@ from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.environments import EnvironmentProvider, get_provider
 from operon.models.common import RunStatus
+from operon.models.task_model import check_saved_model
 from operon.store.memory import FileBackedMemoryStore
 from operon.store.private_screens import delete_private_screens
 from operon.store.run_store import FileBackedRunStore
@@ -241,10 +242,15 @@ def check_saved_run_environment(record: Any) -> None:
     The same rule as ``AgentLoop.check_resume_environment`` (``store.checkpoints.check_resume_environment``),
     read from the saved run so it holds without a built loop: ``ensure_desktop_provider()`` would
     otherwise boot this process's (billed) machine and only then have the loop refuse. The live desktop
-    starts nothing, so it is left to the loop's own check. Raises ValueError. Never used for a stop."""
+    starts nothing, so it is left to the loop's own check. A run whose saved model cannot be used any more
+    is refused the same way (KAN-625), unless this process's loop created it. Raises ValueError. Never used
+    for a stop."""
     from operon.environments import DEFAULT_ENVIRONMENT, environment_name
     from operon.store.checkpoints import check_resume_environment
 
+    model = getattr(record, "model", None)
+    if model and record.run_id not in getattr(current_runtime().desktop_loop, "_created_runs", ()):
+        check_saved_model("desktop", model)
     if environment_name() == DEFAULT_ENVIRONMENT:
         return
     root = getattr(desktop_read_view().run_store, "root_dir", None)

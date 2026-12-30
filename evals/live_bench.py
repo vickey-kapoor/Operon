@@ -111,12 +111,15 @@ from evals.bench_runner import (
     current_gemini_model,
     final_answer,
     is_unpriced,
+    known_cost_text,
     lost_stop,
     lost_summary,
     lost_words,
     read_steps,
+    require_price,
     run_error_at,
     task_timing,
+    total_cost_text,
     utc_text,
 )
 from evals.categories import (
@@ -1062,11 +1065,14 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
     )
     if "cost_usd" in summary:
         per_success = summary["cost_per_success_usd"]
+        missing = sum(is_unpriced(vars(r)) for r in results)
+        known = " known" if missing else ""
         judge = (COST_NOT_RECORDED if any(r.judge_cost_unknown or r.judge_unpriced_calls for r in results)
                  else f"${summary['judge_cost_usd']:.4f}")
         lines.append(
-            f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_task_usd']:.4f} per task, "
-            + (f"${per_success:.4f} per success" if per_success is not None else "no successes")
+            f"cost {known_cost_text(summary['cost_usd'], missing)} "
+            f"(${summary['cost_per_task_usd']:.4f}{known} per task, "
+            + (f"${per_success:.4f}{known} per success" if per_success is not None else "no successes")
             + f") · judge {judge} · tokens in {summary['input_tokens']}, "
             f"cache read {summary['cache_read_tokens']}, cache write {summary['cache_write_tokens']}, "
             f"out {summary['output_tokens']}"
@@ -1343,6 +1349,11 @@ def report_name(args: argparse.Namespace, started_at: str) -> str:
     return f"{mode_suite(args.mode, args.suite)}-{started_at}.json"
 
 
+def uses_judge(task: LiveTask, mode: str) -> bool:
+    """Whether ``run_task`` asks the judge model about ``task``: every other task is graded from the site or machine."""
+    return not (isinstance(task, (HybridTask, *LOCAL_TASKS)) or (mode == "desktop" and task.name in desktop_state.CHECKS))
+
+
 async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     season_run = season_for(args)
     profile = resolve_model_profile(getattr(args, "model", None), args.mode)
@@ -1350,6 +1361,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     if not tasks:
         print("No tasks match.", file=sys.stderr)
         return 2
+    if any(uses_judge(task, args.mode) for task in tasks):
+        require_price(args.judge_model, "judge model")  # its cost counts against the cap (KAN-513)
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     results: list[TaskResult] = []
     stopped = None
@@ -1435,7 +1448,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 stopped = budget_stop(results, len(planned), max_cost_usd)
                 if stopped:
                     print(
-                        f"Stopping: spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
+                        f"Stopping: spent {total_cost_text(map(vars, results), stopped['spent_usd'], 2)}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
                         f"(--max-cost-usd / MAX_RUN_COST_USD, times --repeat), after {len(results)} of {len(planned)} tasks.",
                         file=sys.stderr, flush=True,
                     )

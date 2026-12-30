@@ -41,6 +41,7 @@ from operon.agent.follow_up import earlier_task_note
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
+    plan_ends_task,
     plan_prompt_text,
     plan_reminder,
     strip_plan_block,
@@ -358,9 +359,14 @@ class BrowserComputerUseBackend(AgentBackend):
         return self._stronger_calls.pop(run_id, None)
 
     async def perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
+        # KAN-625: every call of the step goes to the run's own model; the stuck model's calls override it inside.
+        with use_model(state.model):
+            return await self._perceive(screenshot, state)
+
+    async def _perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
         # A step that fails before this ends must not report the previous step's files.
         self._last_debug_artifacts = None
-        self._step_model = None
+        self._step_model = state.model
         self._last_frames[state.run_id] = screenshot
         step_dir = Path(screenshot.artifact_path).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
@@ -428,7 +434,7 @@ class BrowserComputerUseBackend(AgentBackend):
             ):
                 with use_model(self._stronger.get(state.run_id)):
                     response_payload, zoom_usage = await self._zoom_first_click(response_payload, screenshot, state)
-            self._step_model = self._stronger.get(state.run_id)
+            self._step_model = self._stronger.get(state.run_id) or state.model
             function_calls = response_payload.get("function_calls") or []
             conversation = self._conversations[state.run_id]
             conversation.last_calls = list(function_calls)
@@ -994,7 +1000,7 @@ class BrowserComputerUseBackend(AgentBackend):
         model_content = response_payload.get("model_content")
         if isinstance(model_content, dict):
             conversation.contents.append({"role": "model", "parts": model_content.get("parts", [])})
-            if current_model_override():
+            if current_model_override() not in (None, state.model):  # the stronger model's turn (KAN-574)
                 conversation.strong_turns.append(conversation.contents[-1])
         if response_payload.get("function_calls"):
             conversation.pending_function_names = [
@@ -1090,13 +1096,13 @@ class BrowserComputerUseBackend(AgentBackend):
         filter is not a "done". It stays a wait, and the model gets another turn on a
         fresh screenshot. The reply's wording is never judged (thin harness,
         KAN-183), with one structural exception: with ``OPERON_RUNNING_PLAN`` on, a reply that is only the model's
-        PLAN block is not read as done (KAN-388)."""
+        PLAN block is not read as done (KAN-388), unless the plan is finished and holds the answer (KAN-627)."""
         if not BrowserComputerUseBackend._is_clean_text_only(response_payload):
             return False
         if running_plan_on():
             # KAN-388: a reply that is only the model's PLAN block says nothing about being done.
             words = BrowserComputerUseBackend._all_words_of(response_payload)
-            if words and not strip_plan_block(words):
+            if words and not strip_plan_block(words) and not plan_ends_task(words):
                 return False
         return any(
             executed.success and executed.action.action_type not in {ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER}

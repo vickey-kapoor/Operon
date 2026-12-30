@@ -656,7 +656,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             return False
         known = sum(row["cost_usd"] for row in results)
         lost = {**bench_runner.lost_stop(results), **sanity.reserved(sum(sanity.cut_off(row) for row in results))}
-        print(f"cost cap ${cap} reached after ${known:.2f}{bench_runner.lost_words(lost)}; stopping before {task['id']}")
+        print(f"cost cap ${cap} reached after {bench_runner.total_cost_text(results, known, 2)}{bench_runner.lost_words(lost)}; stopping before {task['id']}")
         stopped = {"limit_usd": cap, "spent_usd": round(known, 6), "tasks_run": len(results),
                    "tasks_planned": len(tasks), **lost}
         return True

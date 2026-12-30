@@ -138,7 +138,23 @@ const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Se
 const cents = (usd) => Math.round(usd * 100) / 100;
 const dayName = (day) => `${MONTH_NAMES[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
 
-function billedItem(provider, rows, left) {
+// The export fills in over days, and can leave holes. A month's records are complete when they hold every day from
+// the 1st through its last day, or through 3 days (the normal lag) before today, whichever is earlier. Today, not the
+// newest fetch: a daily job that stops must not leave a part of a month passing as complete.
+const DAY_MS = 86_400_000;
+const LAG_DAYS = 3;
+
+function complete(month, rows) {
+  const [year, number] = month.split("-").map(Number);
+  const end = Math.min(Date.UTC(year, number, 0), Date.now() - LAG_DAYS * DAY_MS);
+  let day = Date.UTC(year, number - 1, 1);
+  if (end < day) return false; // too early to show anything complete
+  const days = new Set(rows.flatMap((r) => r.days));
+  for (; day <= end; day += DAY_MS) if (!days.has(new Date(day).toISOString().slice(0, 10))) return false;
+  return true;
+}
+
+function billedItem(provider, rows, left, whole) {
   const { name, records } = PROVIDERS[provider];
   const counted = rows.filter((r) => !(provider === "google" && GEMINI.has(r.service)));
   const lines = counted.filter((r) => cents(r.usd) !== 0).map((r) => ({ name: r.service || "Other", usd: cents(r.usd) }));
@@ -148,6 +164,7 @@ function billedItem(provider, rows, left) {
     `From ${records}, ${dayName(first)} to ${dayName(last)}.`,
     "Use paid by credit is counted in full.",
     left ? `${left} other project${left === 1 ? "" : "s"} not counted.` : "",
+    whole ? "" : "Not all days are in yet.",
   ].filter(Boolean).join(" ");
   return {
     group: "Cloud", item: name, usd: cents(counted.reduce((n, r) => n + r.usd, 0)), basis: "billed", counted: true, note,
@@ -155,9 +172,10 @@ function billedItem(provider, rows, left) {
   };
 }
 
-// The typed bill with each provider's typed Cloud items replaced, in the months its billed records start on day 1, by
-// one item. A month with nothing typed for that provider shows the billed item whenever its records start.
-// `rows` are {month, provider, service, usd, first_day, last_day, fetched_at}; `others` {month, provider, projects}.
+// The typed bill with each provider's typed Cloud items replaced, in the months its billed records are complete, by
+// one item. A month with nothing typed for that provider shows the billed item whatever its records hold, and says so
+// when they are not complete. `updated_at` moves only for a billed item, not for a note on a typed one.
+// `rows` are {month, provider, service, usd, first_day, last_day, days, fetched_at}; `others` {month, provider, projects}.
 export function withCloud(bill, rows, others = []) {
   if (!rows.length) return bill;
   const months = new Map(bill.months.map((m) => [m.month, m]));
@@ -166,26 +184,30 @@ export function withCloud(bill, rows, others = []) {
     const fetched = mine.map((r) => r.fetched_at).sort().at(-1);
     const month = months.get(key) ?? { month: key, updated_at: fetched, cap_usd: CLOUD_ONLY_CAP_USD, items: [] };
     let items = month.items;
+    let billed = false;
     for (const provider of Object.keys(PROVIDERS)) {
       const records = mine.filter((r) => r.provider === provider);
       // Nothing but Gemini (listed under Model APIs) is no record of the cloud cost: what was typed stays.
       if (!records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) continue;
       const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
       const at = items.findIndex(typed);
-      // Records that start part-way through the month are only a part of it: a typed amount stays.
-      const start = records.map((r) => r.first_day).sort()[0];
-      if (at >= 0 && start > `${key}-01`) {
-        const said = `${PROVIDERS[provider].records} start ${dayName(start)}, so the typed amount stays.`;
+      // Records with days missing are only a part of the month: a typed amount stays.
+      const whole = complete(key, records);
+      if (at >= 0 && !whole) {
+        const start = records.map((r) => r.first_day).sort()[0];
+        const why = start > `${key}-01` ? `start ${dayName(start)}` : "are not complete yet";
+        const said = `${PROVIDERS[provider].records} ${why}, so the typed amount stays.`;
         items = items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
         continue;
       }
       const left = others.find((o) => o.month === key && o.provider === provider)?.projects;
       const kept = items.filter((i) => !typed(i));
-      kept.splice(at < 0 ? kept.length : at, 0, billedItem(provider, records, left));
+      kept.splice(at < 0 ? kept.length : at, 0, billedItem(provider, records, left, whole));
       items = kept;
+      billed = true;
     }
     if (items === month.items) continue;
-    const newer = Date.parse(fetched) > Date.parse(month.updated_at) ? fetched : month.updated_at;
+    const newer = billed && Date.parse(fetched) > Date.parse(month.updated_at) ? fetched : month.updated_at;
     months.set(key, { ...month, updated_at: newer, items });
   }
   return { ...bill, months: [...months.values()].sort((a, b) => b.month.localeCompare(a.month)) };

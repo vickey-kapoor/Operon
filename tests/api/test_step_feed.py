@@ -208,7 +208,7 @@ def test_a_stop_is_named_by_whether_it_gave_an_answer(run: Path) -> None:
     # KAN-609: the executor's own detail is not the model giving an answer.
     assert [s["label"] for s in steps] == ["Gave the answer", "Ended the task", "Gave the answer", "Gave the answer"]
     assert [s["answer"] for s in steps] == [
-        "The code is [secret].", "Acknowledged stop", "The tower is 330 metres.", "330 metres.",
+        "The code is [secret].", "", "The tower is 330 metres.", "330 metres.",
     ]
 
 
@@ -216,7 +216,7 @@ def test_existing_step_keys_are_unchanged(run: Path) -> None:
     _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
     step = _steps(run)[0]
     old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot", "plan_answer"}
-    new = {"label", "channel", "thought", "answer", "tools", "screenshot_url", "screen_before", "environment_block"}
+    new = {"label", "channel", "thought", "answer", "gave_up", "tools", "screenshot_url", "screen_before", "environment_block"}
     assert set(step) == old | new
     assert step["action"] == "click" and step["screenshot"].endswith("after.png")
 

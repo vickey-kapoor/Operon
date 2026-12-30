@@ -379,7 +379,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
             # Not "summary" and "results": the dashboard import must not read this file, or the cost counts twice.
             "totals": {"listed": len(listed), "scored": len(scored), "passed": sum(bool(r["passed"]) for r in scored),
                        "cost_usd": round(cost, 4), "complete": len(scored) == len(listed),
-                       **bench_runner.lost_summary(counted)},
+                       **bench_runner.lost_summary(counted), **bench_runner.unpriced_summary(counted)},
             "by_domain": tally("domain"), "by_group": tally("group"), "rows": chosen}
 
 
@@ -395,7 +395,8 @@ def merge_command(args: argparse.Namespace) -> int:
     print("by domain:", json.dumps(merged["by_domain"]))
     print("by group:", json.dumps(merged["by_group"]))
     lost = f", and {totals['lost_calls']} lost call(s) whose cost is not logged" if totals.get("lost_calls") else ""
-    print(f"cost of all runs: ${totals['cost_usd']:.2f}{lost}")
+    cost = bench_runner.known_cost_text(totals["cost_usd"], totals.get("tasks_without_cost", 0), 2)
+    print(f"cost of all runs: {cost}{lost}")
     if args.out:
         Path(args.out).write_text(json.dumps(merged, indent=1), encoding="utf-8")
         print(f"merged: {args.out}")

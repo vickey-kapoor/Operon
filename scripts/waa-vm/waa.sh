@@ -368,7 +368,7 @@ take_shots() {
       # on to its 170-minute limit, so the marker is taken back, that limit's own message stays true, and the loop goes on
       # taking screenshots until then. Whether it is still there decides, not rm's exit status: rm can fail ("removal
       # already in progress") while it is being killed.
-      docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1 || true
+      docker rm -f -v "$BUILD_CONTAINER" >>"$log" 2>&1 || true
       if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
         sleep "$REMOVE_RECHECK" || true
         if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
@@ -520,7 +520,7 @@ PY
   # Build into golden.new and swap it in only once it is done, so a failed build never touches a good image.
   as_root "$DATA:/data" rm -rf /data/golden.new
   mkdir -p "$DATA/golden.new"
-  docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f -v "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   # WAA's scripts/run.sh --prepare-image true, with six differences: no published ports, no /shared or /client
   # mounts from the repo (those are run.sh's dev-mode mounts; this pinned image is an azure-mode build that carries
   # WAA's setup in /oem and the client in /client, Dockerfile-WinArena at the pinned commit), /shots for screenshots
@@ -543,7 +543,7 @@ PY
     -c './entry.sh --prepare-image true --start-client false' || status=$?
   kill "$shots_pid" 2>/dev/null || true
   wait "$shots_pid" 2>/dev/null || true
-  docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f -v "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   # QEMU wrote the screenshots as root; make them readable for the workflow's upload step.
   as_root "$DATA:/data" chmod -R a+rX /data/build-shots || true
   echo "image build container ended with status $status; golden.new holds:"
@@ -603,7 +603,7 @@ start() {
   [ "$age_days" -le 85 ] || die "the golden image is $age_days days old and Windows' 90-day evaluation ends soon: build the WAA image again ($HOW_TO_BUILD)"
   need_space "$NEED_GB_RUN" "this run's copy of the golden image"
   as_root "$DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
   # As WAA's scripts/run.sh --start-client false: boot Windows, wait for the server, then keep the container up.
   docker run -d --name "$CONTAINER" --platform linux/amd64 --device=/dev/kvm \
     -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" -v "$DATA/run:/storage" -v "$DATA/run-shots:/shots" \
@@ -652,7 +652,7 @@ run() {
 }
 
 cleanup() {
-  docker rm -f "$CONTAINER" "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f -v "$CONTAINER" "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
     as_root "$WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
     # This run's disk copy, and what a failed or stopped image build leaves (about 38 GB together).

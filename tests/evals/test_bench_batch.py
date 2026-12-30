@@ -381,7 +381,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
         "RUNNER_ADMIN_TOKEN",
     }
     bench = wf["jobs"]["bench"]
-    env = bench["env"]
+    env = {**bench["env"], **next(s for s in bench["steps"] if s.get("name") == "Run the tasks")["env"]}
     assert env["ANTHROPIC_API_KEY"] == (  # KAN-516: or a planner model
         "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}")
     # KAN-361: the new OpenAI profiles start with gpt-, and still get the key; no other model does.
@@ -727,7 +727,8 @@ def test_the_osworld_workflow_passes_the_running_plan_and_planner_through() -> N
         assert jobs[job]["env"]["PLANNER"] == "${{ inputs.planner }}"
     run = next(s["run"] for s in jobs["bench"]["steps"] if s.get("name") == "Run the tasks")
     assert '--running-plan "$RUNNING_PLAN"' in run and 'if [ -n "$PLANNER" ]; then args+=(--planner "$PLANNER"); fi' in run
-    assert jobs["bench"]["env"]["ANTHROPIC_API_KEY"] == (
+    keys = next(s for s in jobs["bench"]["steps"] if s.get("name") == "Run the tasks")["env"]
+    assert keys["ANTHROPIC_API_KEY"] == (
         "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}")
     assert jobs["start-vm"]["with"]["planner"] == "${{ inputs.planner }}"
     passed = _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]
@@ -1089,3 +1090,11 @@ def test_kan_510_an_old_name_passed_in_code_sets_the_new_one(kind) -> None:
     for old, new in bench_runner.GEMINI_ALIASES.items():
         env = bench_runner.benchmark_env(kind, extra={}, runs_root=None, model="", gemini_model=old, done_check=False)
         assert env["GEMINI_MODEL"] == env[f"OPERON_{kind.upper()}_MODEL"] == new
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-1"])
+def test_kan_507_a_batch_cap_that_would_not_cap_is_refused(monkeypatch, capsys, value: str) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("osworld cap=8"))
+    with pytest.raises(SystemExit) as refused:
+        bench_batch.main(["--max-total-usd", value, "--github-output", "", "--summary", ""])
+    assert refused.value.code == 2 and "0 or a number above 0" in capsys.readouterr().err

@@ -39,7 +39,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -52,6 +51,7 @@ from urllib.parse import unquote, urlsplit
 from evals import bench_runner
 from evals import osworld_v2_tasks as tasks_tool
 from evals.bench_runner import (
+    COST_POLL_S,
     DEFAULT_GEMINI_MODEL,
     GEMINI_LABELS,
     GEMINI_MODELS,
@@ -66,9 +66,11 @@ from evals.bench_runner import (
     clean_usage,
     cost_text,
     desktop_env,
+    kill_until_gone,
     merge_usage,
     read_model_id,
     run_cost,
+    run_in_group,
     run_lost,
     run_prices,
     run_suite,
@@ -104,7 +106,6 @@ MANIFEST = "manifest.json"
 WORK_FOLDERS = ("raw", "cache", "tmp", "cwd", "operon", "config")  # made new for every run
 DEMO_LOG_LINES = 400
 EVALUATE_SETTLE_S = 20.0
-COST_POLL_S = 5.0
 SPEC = BenchSpec(prog="osworld_v2", benchmark="osworld-v2.1-subset", title="OSWorld 2.0", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
                  hybrid=False, none_reset_is_error=False)
@@ -309,43 +310,6 @@ def task_spend(runs_root: Path) -> float:
     return sum(run_cost(p.name, runs_root) for p in runs_root.iterdir() if p.is_dir())
 
 
-def _running(field: int, value: int) -> list[int]:
-    """The live processes whose ``/proc/<pid>/stat`` holds ``value``: field 2 is the process group, 3 the session."""
-    found = []
-    for entry in Path("/proc").glob("[0-9]*"):
-        try:
-            fields = (entry / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
-        except (OSError, IndexError):
-            continue
-        if fields[0] != "Z" and int(fields[field]) == value and int(entry.name) != os.getpid():
-            found.append(int(entry.name))
-    return found
-
-
-def _kill_until_gone(field: int, value: int) -> None:
-    """SIGKILL them until none is left: a kill takes a moment, and the end state is scored right after."""
-    if sys.platform == "win32":
-        return
-    for _attempt in range(500):
-        members = _running(field, value)
-        if not members:
-            return
-        for pid in members:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.01)
-
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    """Stop ``proc`` and everything it started (it leads its own process group)."""
-    if sys.platform != "win32":
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-    proc.kill()
-    proc.wait()
-    _kill_until_gone(2, proc.pid)
-
-
 def _start_time(pid: int) -> str | None:
     """When the process started, in clock ticks since boot; None when there is no such process."""
     try:
@@ -378,7 +342,7 @@ def kill_recorded_worker(private: Path) -> None:
         return
     if session <= 1 or boot != _boot_id() or _start_time(session) not in (None, start):
         return
-    _kill_until_gone(3, session)
+    kill_until_gone(3, session)
 
 
 def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool], demo_recording: str = "",
@@ -391,34 +355,13 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
         if demo_recording:
             cmd = [operon_python, "-m", "evals.replay", "play", demo_recording, "--osworld-url",
                    (env or {})[SPEC.url_var], "--json"]
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    process_group=None if sys.platform == "win32" else 0)
-            deadline = time.monotonic() + (timeout if timeout is not None else math.inf)
-            timed_out = False
-            try:
-                while True:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        timed_out = True
-                        break
-                    try:
-                        proc.wait(min(poll_s, left))
-                        break
-                    except subprocess.TimeoutExpired:
-                        if task_spend(runs_root) + (task_lost(runs_root).get("lost_call_max_usd") or 0.0) >= cap_usd:
-                            capped.append(True)
-                            break
-            finally:
-                _kill_group(proc)  # after a normal exit too: nothing it started may outlive the task
+        def over() -> bool:
+            if task_spend(runs_root) + (task_lost(runs_root).get("lost_call_max_usd") or 0.0) < cap_usd:
+                return False
+            capped.append(True)
+            return True
 
-            def text(handle: Any) -> str:
-                handle.seek(0)
-                return handle.read().decode("utf-8", "replace")
-
-            if timed_out:
-                raise subprocess.TimeoutExpired(cmd, timeout or 0, output=text(out), stderr=text(err))
-            return subprocess.CompletedProcess(cmd, proc.returncode, text(out), text(err))
+        return run_in_group(cmd, env=env, timeout=timeout, stop_when=over, poll_s=poll_s)
 
     return run
 
@@ -788,7 +731,7 @@ def kill_session(proc: subprocess.Popen, grace_s: float = 60.0) -> None:
     if sys.platform != "win32":
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        _kill_until_gone(3, proc.pid)
+        kill_until_gone(3, proc.pid)
     proc.kill()
     proc.wait()
 
@@ -1047,8 +990,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--vm-image", default="", help="the unpacked OSWorld V2 Ubuntu image (.qcow2)")
     add_run_flags(parser, SPEC, limit_help="run only the first N tasks",
                   job_minutes_help="print a job timeout in minutes for the chosen tasks and exit (free)")
-    parser.set_defaults(max_steps=150, task_timeout=5400.0, max_cost_usd=10.0)
-    parser.add_argument("--max-task-cost-usd", type=float, default=2.0, help="stop a task's operon at this spend")
+    parser.set_defaults(max_steps=150, task_timeout=5400.0, max_cost_usd=10.0, max_task_cost_usd=2.0)
     parser.add_argument("--setup-timeout", type=float, default=900.0, help="seconds for one task's setup")
     parser.add_argument("--evaluate-timeout", type=float, default=900.0, help="seconds for one task's evaluator")
     parser.add_argument("--fetch", action="store_true", help="download and check the task files (needs HF_TOKEN)")

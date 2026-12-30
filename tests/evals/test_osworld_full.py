@@ -654,3 +654,12 @@ def test_split_refuses_another_kind_of_run_and_a_finished_list(tmp_path, capsys)
     _refused(capsys, lambda: osworld_full.main([*split, str(other)]), "max_steps")
     done = _write(tmp_path, "b", [(i, "passed") for i in range(360)])
     _refused(capsys, lambda: osworld_full.main([*split, str(done)]), "already has a score")
+
+
+def test_kan_507_each_task_is_given_its_cost_cap(repo, tmp_path, monkeypatch) -> None:
+    caps: list[float] = []
+    monkeypatch.setattr(bench_runner, "task_runner", lambda run, root, cap, hit: caps.append(cap) or run)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    _run(repo, tmp_path / "out", "--limit", "1", "--max-task-cost-usd", "0.5")
+    assert caps == [0.5]

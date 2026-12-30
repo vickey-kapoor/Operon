@@ -373,3 +373,10 @@ def test_kan_515_every_load_check_names_the_same_operon_modules(repo, tmp_path) 
         assert re.findall(r'-c "(import operon[^"]*)"', text) == [bench_runner.OPERON_IMPORTS], name
     _, calls, _ = go(["--limit", "1"], repo, tmp_path)
     assert calls["preflight"] == 1  # go() counts only a probe that loads exactly these modules
+
+
+def test_kan_507_each_task_is_given_its_cost_cap(repo, tmp_path, monkeypatch) -> None:
+    caps: list[float] = []
+    monkeypatch.setattr(bench_runner, "task_runner", lambda run, root, cap, hit: caps.append(cap) or run)
+    go(["--limit", "1", "--max-task-cost-usd", "0.5"], repo, tmp_path)
+    assert caps == [0.5]

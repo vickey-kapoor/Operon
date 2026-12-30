@@ -12,7 +12,9 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from evals import bench_runner
 from evals import webgames as w
+from tests.evals.fake_operon_process import fake_operon_python, gone
 
 WORD_A = "alpha-Word-123"
 WORD_B = "bravo-Word-456"
@@ -620,3 +622,14 @@ def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(site_dir: Path, tasks_
     assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (0.1, 1, 0.25)
     assert report["budget_stop"] is True and report["tasks_planned"] == 2
     assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == 0.1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="process groups, /proc and a script as the Python")
+def test_kan_507_a_task_is_stopped_at_its_cost_cap(site_dir: Path, tasks_file: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(bench_runner, "COST_POLL_S", 0.05)
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", subprocess.run, "--only", "one", "--task-timeout", "8",
+                      "--operon-python", fake_operon_python(tmp_path, 1.0), "--max-task-cost-usd", "0.5")
+    row = report["results"][0]
+    assert (row["cost_capped"], row["failure_cause"], row["status"]) == (True, "cost_limit", "failed")
+    assert row["error"] == "stopped at the task's cost cap" and row["lost_calls"] == 1
+    assert gone(int((tmp_path / "child.pid").read_text()))

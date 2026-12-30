@@ -78,6 +78,18 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   - Run status and report carry `model` (`id`, `name`, `offered`, and `add_key` when its key is gone), null when not
     recorded. After a restart, a run whose model is no longer offered, or whose key is gone, cannot be resumed (409);
     it can still be stopped.
+- **Abilities per task (KAN-639).** `POST /app/api/runs`, `POST /app/api/schedules`, `/run-task` and
+  `/desktop/run-task` take an optional `abilities`: `{"<id>": true|false}`, only what the task wants different from
+  the server. Without it the server's settings apply. The ids and their current state are in `abilities` of
+  `GET /app/api/defaults` (`?model=` and `?permission_mode=` judge them for that model and "Ask me"), per
+  environment, each `{id, group, name, says, on, available, why_not, note, costs_extra, locked}`: `on` is the
+  server's setting, `available` whether a task can change it (`why_not` says why not). A change that is not available
+  is refused (400) before anything starts, as is an unknown id. A task cannot turn off "Double-check risky steps",
+  "Look again before clicking" or "Check the right window is open" where the server has it on, cannot turn "Stay signed in" on where it is off, and turns "Run commands" on only with
+  the trust gate on and "Ask me" not Never or "Double-check risky steps" on. A desktop task on another machine can
+  only switch things off. A run keeps its choice through resume and restart, a follow-up and a schedule keep it too
+  and are checked again. A phone and a benchmark take no choice. Run status and report of such a run carry
+  `abilities`, the names it had on.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
@@ -189,13 +201,13 @@ GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the 
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of, model}
-GET  /app/api/defaults                 # {permission_mode, desktop, models, model_choice: {browser, desktop}}: each {default, options} or null (KAN-581, KAN-625)
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of, model, abilities}
+GET  /app/api/defaults                 # {permission_mode, desktop, models, model_choice: {browser, desktop}, abilities: {browser, desktop}} (KAN-581, KAN-625, KAN-639)
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
-GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
+GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off, unless for_task=true and a task may switch it on
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/schedules                # KAN-556: scheduled tasks, next time and last result
-POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd, model}
+POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd, model, abilities}
 DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step

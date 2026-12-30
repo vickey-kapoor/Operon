@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 class StrictModel(BaseModel):
@@ -226,6 +226,8 @@ class RunTaskRequest(StrictModel):
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
     # KAN-557: started from a paired phone. It only ever takes powers away (agent/phone_limits.py).
     from_phone: bool = False
+    # KAN-639: abilities this task switches on or off (agent/abilities.py); None: the server's settings.
+    abilities: dict[str, StrictBool] | None = Field(default=None, max_length=64)
 
     @field_validator("intent", mode="before")
     @classmethod

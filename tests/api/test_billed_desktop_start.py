@@ -507,6 +507,8 @@ def _off_count(fake) -> int:
 
 
 async def test_a_replacement_whose_start_fails_after_the_owed_stop_is_cleaned_up_too(monkeypatch, tmp_path):
+    from operon.environments.azure_vm import AzureVmError
+
     first, fake = _guest_failed_and_stop_failed(monkeypatch, tmp_path)
     built = []
 
@@ -523,7 +525,7 @@ async def test_a_replacement_whose_start_fails_after_the_owed_stop_is_cleaned_up
     assert current_runtime().desktop_starting is first
 
     fake.deallocate_rc = 0  # Azure recovers: the next request stops it for real, then builds a new one
-    with pytest.raises(Exception):
+    with pytest.raises(AzureVmError, match="could not start the guest over ssh"):
         await loops.ensure_desktop_provider()
     assert _off_count(fake) == 4 and len(built) == 2  # 3rd stopped the old one; 4th cleans the new failed start
 

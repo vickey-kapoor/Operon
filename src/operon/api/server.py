@@ -106,7 +106,8 @@ async def _lifespan(app: FastAPI):
 
 
 def _starts_at_boot() -> bool:
-    """Whether the run environment is started at API boot. A billed one (an Azure VM) is not: it starts on the first desktop run (``desktop_provider()`` starts it then),
+    """Whether the run environment is started at API boot. A billed one (an Azure VM)
+    is not: it starts on the first desktop run (``desktop_provider()`` starts it then),
     so a server that only serves browser tasks never bills for a machine."""
     from operon.environments import environment_name, get_provider
 

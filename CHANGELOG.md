@@ -15,8 +15,11 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   note sent with each step (`OPERON_TASK_NOTE`), the expected-change check (`OPERON_EXPECT_CHECK`), the Windows 365
   environment (`OPERON_ENVIRONMENT=windows365`) and the revisit progress rule (`OPERON_PROGRESS_REVISIT`). Their
   settings are now ignored (`windows365` is refused as an unknown environment); runs saved before still load,
-  and their costs still count. If you saved `W365_GRAPH_TOKEN` or `W365_GUEST_TOKEN`, delete them from your `.env` or
-  credential store yourself: Operon no longer masks or manages them.
+  and their costs still count. If you saved `W365_GRAPH_TOKEN` or `W365_GUEST_TOKEN`, delete them yourself: Operon no
+  longer masks or manages them, and `operon keys` no longer knows the names. Remove them from your `.env`, and delete
+  any saved in the OS credential store (service `operon`) with Windows Credential Manager or Keychain. New runs record
+  a different `prompt_fingerprint` although the default prompts did not change. `OPERON_TASK_NOTE_MAX_ITEMS` is gone
+  (the limit is always 8).
 
 ### Changed
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the

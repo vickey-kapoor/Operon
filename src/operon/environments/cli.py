@@ -2,7 +2,8 @@
 
 ``operon envs --try NAME`` is a smoke test: start that environment, take one screenshot
 through its executor, close it. No model is called. It is free for a local sandbox or
-container, but a billed provider (``provider.billed``: an Azure VM) starts a machine that costs money, so it prints that and runs only with ``--yes``.
+container, but a billed provider (``provider.billed``: an Azure VM) starts a machine that costs
+money, so it prints that and runs only with ``--yes``.
 """
 
 from __future__ import annotations

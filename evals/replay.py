@@ -107,10 +107,10 @@ class RecordingError(ValueError):
     """The run folder cannot be turned into a recording that replays."""
 
 
-# Settings that make the loop call a model outside the backend's own turn (
-# the done checker at each done, the intent check before a risky auto-approved action, the planner model, the lesson after a failed run). A recording holds only the backend's answers, so a replay with one on
-# would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
-# and ``AnthropicHttpClient``
+# Settings that make the loop call a model outside the backend's own turn (the done checker at each done,
+# the intent check before a risky auto-approved action, the planner model, the lesson after a failed run).
+# A recording holds only the backend's answers, so a replay with one on would build a real Gemini client and
+# make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient`` and ``AnthropicHttpClient``
 # in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
 _UNRECORDED_MODEL_CALLS = {
     "OPERON_DONE_CHECK": "the done check",

@@ -16,7 +16,7 @@ thinking tokens (which Gemini bills as output). A step's zoom turns and retries 
 holds their `request_count`.
 
 Claude and GPT computer use also record `lost_calls`: calls that may have been billed and returned no usage (a
-timeout, a broken connection; for Claude also a cancel or a reply that cannot be read). Their cost is not in any total these files give (the dashboard can add it from the provider's usage report, [dashboard/README.md](../dashboard/README.md#lost-model-calls)); spending caps count the most it can have been (for Claude computer use, which lets Anthropic pass a declined request on to a second model, that is a try of the model asked plus one of the dearest model it may pass to), and a cap's stop
+timeout, a broken connection; for Claude also a cancel or a reply that cannot be read). Their cost is not in any total these files give (for a GPT run the dashboard can add it from the provider's usage report, [dashboard/README.md](../dashboard/README.md#lost-model-calls); for a Claude run it shows "cost not logged"); spending caps count the most it can have been (for Claude computer use, which lets Anthropic pass a declined request on to a second model, that is a try of the model asked plus one of the dearest model it may pass to), and a cap's stop
 says so beside the known spend. Every attempt that gave no answer is in the step's `model_retries.json`
 (`computer_use_retries.json` for Claude).
 

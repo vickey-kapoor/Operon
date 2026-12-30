@@ -630,3 +630,23 @@ def test_a_header_value_of_mostly_spaces_does_not_mask_its_one_letter(monkeypatc
     monkeypatch.setenv("OPERON_BROWSER_EXTRA_HEADERS", json.dumps({"x-team": "  a   "}))
 
     assert secret_text.default_masker().mask("a banana") == "a banana"
+
+
+async def test_an_answering_entry_that_names_no_model_is_priced_as_the_model_that_replied() -> None:
+    entry = {"type": "message", "input_tokens": 1000, "output_tokens": 100}
+    usage = {"input_tokens": 1000, "output_tokens": 100, "iterations": [entry]}
+    client = _client(Script(_reply(model="claude-fable-5-2", usage=usage)))  # asked: Sonnet 5.5
+
+    await client.generate_turn(system="s", messages=[])
+
+    assert client.latest_usage().estimated_cost_usd == pytest.approx((1000 * 8 + 100 * 40) / 1_000_000)
+
+
+async def test_a_request_with_no_token_limit_still_raises_its_own_error() -> None:
+    script = Script(httpx.ReadTimeout("slow"))
+    client = AnthropicHttpClient(api_key="fake", model=MODEL, transport=script.transport, max_retries=0)
+
+    with pytest.raises(AnthropicClientError, match="timed out"):
+        await client._post_json({"model": MODEL, "messages": []}, request_kind="policy")
+
+    assert client.latest_usage().lost_calls == 1

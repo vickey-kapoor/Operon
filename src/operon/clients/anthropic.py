@@ -170,6 +170,8 @@ class AnthropicHttpClient:
             raise AnthropicClientError("ANTHROPIC_API_KEY is not configured.")
 
         payload_bytes = json.dumps(payload).encode("utf-8")
+        # Read here so the ``finally`` below cannot raise over a real error. Anthropic refuses a request without it.
+        max_output_tokens = payload.get("max_tokens", 0)
         client = await self._get_client()
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
         last_error: AnthropicClientError | None = None
@@ -267,16 +269,18 @@ class AnthropicHttpClient:
                     raise
 
                 if before_retry is not None:
-                    self._last_usage = self._spent(billed, payload, request_kind)
+                    self._last_usage = self._spent(billed, payload, request_kind, max_output_tokens)
                     try:
                         await before_retry()
                     except Exception:  # keeping the record must never break the model call
                         logger.warning("what the Anthropic call has spent so far could not be saved", exc_info=True)
                 await pause(delay)
         finally:
-            self._last_usage = self._spent(billed, payload, request_kind)
+            self._last_usage = self._spent(billed, payload, request_kind, max_output_tokens)
 
-    def _spent(self, billed: ModelUsage | None, payload: dict[str, Any], request_kind: str) -> ModelUsage | None:
+    def _spent(
+        self, billed: ModelUsage | None, payload: dict[str, Any], request_kind: str, max_output_tokens: int
+    ) -> ModelUsage | None:
         """One record of the reported usage and the lost calls; None when nothing was served."""
         # A "lost" attempt has no record in ``billed``; a "no usage" one has, so its request is counted already.
         unrecorded = sum(a["outcome"] == "lost" for a in self._attempts)
@@ -302,7 +306,7 @@ class AnthropicHttpClient:
             for model in tries:
                 prices = catalog().price("anthropic", model, price_date(), input_tokens)
                 assert prices is not None  # both helpers name priced models only
-                most += worst_case_usd(lost, input_tokens=input_tokens, max_output_tokens=payload["max_tokens"],
+                most += worst_case_usd(lost, input_tokens=input_tokens, max_output_tokens=max_output_tokens,
                                        input_per_mtok=prices[0],
                                        cache_write_per_mtok=prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER,
                                        output_per_mtok=prices[1])
@@ -394,7 +398,8 @@ def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) ->
         for name, value in own.items():
             if value is not None:
                 counts[name] = (counts[name] or 0) + value
-        asked = model if entry.get("type") == "message" else answered
+        # An earlier "message" entry is the model asked declining; the last one made the reply.
+        asked = model if entry.get("type") == "message" and entry is not entries[-1] else answered
         by = entry.get("model") if entries else answered
         priced = estimate_usage_cost(
             provider="anthropic",

@@ -5,7 +5,8 @@
 # tasks and the cost cap. It runs OSWorld only: OSWorld 2.0 and Windows Agent Arena have their own workflows,
 # osworld-v2-bench.yml and waa-bench.yml (KAN-511); one part of OSWorld's full list has osworld-full-bench.yml (KAN-524).
 #
-# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then bench, then stop-vm.
+# Jobs: `check` (free, no secret, checks every setting before any click, and picks the runner's label), then start-vm
+# and bench, then stop-vm.
 # start-vm starts the Google Cloud VM operon-osworld (KAN-224, made by infra/gcp) and bench runs
 # `python -m evals.osworld` on it (a self-hosted runner; setup is in docs/osworld-runner.md) and uploads the report.
 # start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml. The runner
@@ -18,8 +19,9 @@
 # read+write: it mints and deletes runners; only start-vm reads it, so it waits for Vickey's Approve like the model keys; KAN-289)
 # and the repo variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT (Terraform outputs of infra/gcp).
 # The model keys GEMINI_API_KEY, ANTHROPIC_API_KEY and OPENAI_API_KEY are secrets of the `paid-runs` environment (KAN-282):
-# start-vm and bench each wait for Vickey's Approve, so a run needs two Approve clicks. After the first click the VM is up
-# and bills (about $0.20 an hour) until the second: press it right away, or Reject to stop the VM.
+# start-vm and bench wait for Vickey's Approve at the same time, so one click approves both (KAN-471): the VM bills
+# (about $0.20 an hour) from the click, and bench starts as soon as start-vm's runner is online. If the start fails, the
+# VM is stopped and the run cancels itself (not a benchmark.yml batch: cancel that by hand).
 # Cost: Gemini 3.5 Flash-Lite (the default) is not measured here. For scale, a full 25-task run on 3.5 Flash was saved
 # at $3.11, and 3.6 Flash is estimated at about $0.06 a task until 2026-12-31. Claude or GPT about $0.12-0.24 a task,
 # more for the newest tiers (claude-fable-5-2 $8/$40 and gpt-6.3-astra $8/$40 per million tokens in/out, about 4x the
@@ -151,6 +153,7 @@ jobs:
       RUNNING_PLAN: ${{ inputs.running_plan }}
       PLANNER: ${{ inputs.planner }}
     outputs:
+      runner_label: ${{ steps.label.outputs.label }}
       minutes: ${{ steps.minutes.outputs.minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -204,8 +207,14 @@ jobs:
           minutes="$(python3 -m evals.osworld "${args[@]}")"
           echo "bench job timeout: $minutes minutes"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      # A label only this run's one-job runner has (KAN-471: picked here, so the job on the VM can wait for it while
+      # start-vm still runs). run_id and run_attempt belong to the caller when this is a batch cell, so several cells
+      # share them and the id is public: the random part keeps cells apart and unguessable.
+      - name: Pick this run's runner label
+        id: label
+        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
 
-  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  # Shared (osworld-vm-start.yml): waits for Vickey's Approve, then starts the VM, which bills from then on.
   start-vm:
     name: Start the Google Cloud VM
     needs: check
@@ -217,6 +226,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/osworld-vm-start.yml
     with:
+      runner_label: ${{ needs.check.outputs.runner_label }}
       model: ${{ inputs.model }}
       planner: ${{ inputs.planner }}
       dry_run: ${{ inputs.dry_run }}
@@ -228,10 +238,10 @@ jobs:
 
   bench:
     name: Run the OSWorld tasks
-    needs: [check, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    needs: check
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     # The one-job runner start-vm put on operon-osworld (docs/osworld-runner.md), under this run's own label.
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    runs-on: ${{ needs.check.outputs.runner_label }}
     # 30 min setup + 35 min a task (check sizes it); the fallback is the 25-task worst case.
     timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '905') }}
     # Never more than read, even when a caller grants more (benchmark.yml grants write for the video release).
@@ -321,6 +331,27 @@ jobs:
       - name: Close any task machine left running
         if: always()
         run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f -v
+
+  # KAN-471: the job on the VM is approved by the same click as start-vm and queues for start-vm's runner. When the
+  # start fails, no runner comes, so the run cancels itself. Only when this file was started directly: a
+  # benchmark.yml batch has other paid cells running, which a cancel would end too.
+  cancel-if-start-failed:
+    name: Cancel the run when the VM did not start
+    needs: [check, start-vm]
+    if: >-
+      ${{ !cancelled() && needs.start-vm.result != 'success' && needs.start-vm.result != 'skipped' &&
+      inputs.dry_run != 'true' && contains(github.workflow_ref, '/osworld-bench.yml@') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "The VM did not start (a failed start or a rejected Approve), so this run is cancelled: the waiting job would never get a runner." >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
   # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that

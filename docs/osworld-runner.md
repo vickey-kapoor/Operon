@@ -8,7 +8,7 @@ OSWorld's full list, `osworld-full-bench.yml` (sections below). The sanity test 
 desktop) with three models, started by hand after Vickey's OK. The five easy tasks are the stop sign before a paid
 benchmark; a failed medium or hard one is information about the model. Never a public score. With all three models it is
 estimated, never measured, at $1 to $2 of model credits (cap $2 at most) plus about $0.50 to $1 of machine time, and it
-needs two Approve clicks.
+needs one Approve click.
 It is manual only: it spends Gemini credits (on gemini-3.6-flash about $0.06 a task until 2026-12-31 and twice that from 2027, estimated as half of the last full 25-task run's saved $3.11, which used the old 3.5 Flash price; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
 pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol and gpt-6.1-sol $2.50 per million, per OpenAI's model pages), and the cost cap counts them at that price. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.5-flash-lite by default, whatever `gemini_model` the run uses.
@@ -18,10 +18,11 @@ It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubis
 `needs-vickey`, KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
 
 ```
-check      free, no secret and no VM: checks the settings and sizes the bench job's timeout
+check      free, no secret and no VM: checks the settings, sizes the bench job's timeout and picks the runner's label
 start-vm   (osworld-vm-start.yml) check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start
            the VM (gcloud compute instances start operon-osworld, Google Cloud OIDC sign-in), mint the one-job runner
-bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
+bench      approved by the same click as start-vm, then waits for that runner on operon-osworld:
+           scripts/osworld-vm/setup.sh, then python -m evals.osworld
 stop-vm    (osworld-vm-stop.yml) gcloud compute instances stop operon-osworld (always, even when the run fails); the
            next run's start-vm tries to remove a leftover runner
 ```
@@ -32,7 +33,7 @@ gets the reports of earlier runs and runs no code of this repository. All four s
 and so does `sanity.yml` (jobs `check-inputs`, `start-vm`, `run`, `stop-vm`).
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
-under a label unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts
+under a label the `check` job made unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts
 it on the VM's metadata key `operon-jit-script` (`gcloud compute instances add-metadata --metadata-from-file`, so
 the config is never in a command line). The VM's `operon-jit-watch` service runs that script once; the runner
 takes that one job and is gone. As soon as the runner is online, or when it never comes online, `start-vm` takes
@@ -144,11 +145,11 @@ pairs from their reports, and note each run's commit from its Actions run.
 4. The model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are secrets of the `paid-runs`
    GitHub environment (KAN-282), not repo secrets. `benchmark.yml` passes each key to the called workflow by name (a
    reusable workflow gets an empty value otherwise); the value comes from the environment of the called job. The job `start-vm` and the job on the VM
-   (`bench`, `osworld_v2`, `waa` or `waa_image`) each wait for Vickey's Approve
-   on that environment, so a run needs two Approve clicks: machine start, then the run. After the first click the
-   VM is up and its runner is registered, so the 20-minute idle power-off in `infra/gcp/startup.sh` does not fire:
-   it bills about $0.20 an hour until the second click (worst case the VM's 17 h `max_run_duration`, about $3.40).
-   Press the second Approve right away, or Reject to stop the VM. A key reaches the run
+   (`bench`, `osworld_v2`, `waa` or `waa_image`) wait for Vickey's Approve
+   on that environment at the same time, so one click approves both (KAN-471). The VM bills about $0.20 an hour from the
+   click, and the job on the VM starts as soon as the runner is online. If the start fails, the machine is stopped and
+   the run cancels itself; in a `benchmark.yml` batch the waiting job is not cancelled, so cancel the run by hand (GitHub
+   gives up after 24 hours). A key reaches the run
    as an environment variable of the job; it is not written to the VM's disk by the workflow.
    A `model` run uses `ANTHROPIC_API_KEY` (Claude) or `OPENAI_API_KEY` (GPT); each reaches
    only a run of that provider's model, never a Gemini or grounding run.
@@ -207,7 +208,7 @@ merge, then step 7.
    - The main-only rule on `paid-runs` itself (real mode runs on main, so it never meets the rule).
    - The admin-bypass and self-review settings.
    - The `benchmark.yml` path.
-   - OSWorld's second Approve (`bench`): a dry run skips that job.
+   - OSWorld's `bench` job: a dry run skips it.
    - That the VM can be started or stopped: a dry run only reads its status.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
    - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
@@ -227,7 +228,7 @@ and confirm the "Check the secrets" step passes, which shows the keys arrive. A 
 up to 30 days, so Reject the runs you do not want.
 
 A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `sanity.yml` or `run-room-live.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
-a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs two Approve clicks per OSWorld cell,
+a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs one Approve click per OSWorld cell,
 and its cells run one after another.
 
 ## One part of OSWorld's full list on the same VM (KAN-524)
@@ -248,7 +249,7 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
   model: "Re-run all jobs" is refused by the `earlier` job, and `start-vm` and `bench` are skipped in every attempt
   after the first (`stop-vm` still runs, in case the VM was left up). This also holds for a failed `start-vm`: start a
   new run, and put the old run's id in `resume_run_ids` only if it ran tasks.
-- **A late second Approve.** Google stops the VM 1020 minutes after it starts (`max_run_duration` in
+- **A late start of `bench`.** Google stops the VM 1020 minutes after it starts (`max_run_duration` in
   `infra/gcp/main.tf`). Just before the first model call the `bench` job lowers `max_minutes` to 1020 - 90 - the VM's
   uptime in minutes when that is less, with a notice; under 45 minutes left it stops with an error and no task is run.
 - **Cost.** The cap is checked between tasks, so a run can pass it by the task in progress: type a lower number than
@@ -274,7 +275,7 @@ spends model credits, so it needs Vickey's OK for that run and its cost. It runs
 - **Task list.** `evals/osworld_v2_subset.json` names the tasks by number and sha256. It holds the first five of the 17
   tasks that can run on our setup (Actions run 51591832900, 2026-12-24), picked by the written rule. An empty list
   (or an `only` that matches nothing) stops the run before the VM starts.
-- **Approve.** Two clicks, as for OSWorld: the VM start, then the task job. The VM bills between them.
+- **Approve.** One click, as for OSWorld: it approves the VM start and the task job together.
 - **Inputs.** `limit`, `only` (a task number, or the start of one), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
   (default 2) and `max_steps` (150; OSWorld and WAA keep 50). Vision only: there is no hybrid. In this workflow and in
   `waa-bench.yml`, `model` is `gemini` for Gemini (the default); in `osworld-bench.yml` it is empty.

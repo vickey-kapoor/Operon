@@ -15,13 +15,19 @@ from typing import Any
 import httpx
 
 from operon.clients.errors import ModelClientError, google_error_code, shown_text
+from operon.clients.lost_calls import TIMEOUT_STATUSES, never_sent, spent_record
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
 from operon.core.text_parts import join_text_parts
-from operon.models.usage import ModelUsage, estimate_usage_cost
+from operon.models.catalog import catalog
+from operon.models.usage import ModelUsage, estimate_usage_cost, price_date
 
 logger = logging.getLogger(__name__)
+
+# The request sets no maxOutputTokens, so a lost call can have billed the model's whole output limit (thoughts included).
+# 65,536 is Gemini 3.6 Flash's: https://ai.google.dev/gemini-api/docs/models/gemini-3.6-flash
+_MAX_OUTPUT_TOKENS = 65_536
 
 # KAN-574: the model the calls of this context go to, in place of the client's own. Context-local, so runs that
 # share one client are not affected.
@@ -161,9 +167,33 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         return await self.generate_turn(contents=contents)
 
     async def generate_turn(self, *, contents: list[dict[str, Any]]) -> dict[str, Any]:
+        # A failed request must not leave the previous call's usage to be counted again.
+        self._last_usage = None
         payload = self._build_payload(contents=contents)
-        response_payload = await self._post_payload(payload)
-        self._last_usage = _extract_usage(payload=response_payload, model=self.model)
+        lost: list[None] = []  # one entry an attempt that may be billed and got no reply
+        billed: ModelUsage | None = None
+        no_usage = False
+        try:
+            response_payload = await self._post_payload(payload, lost)
+            billed = _extract_usage(payload=response_payload, model=self.model)
+            # Gemini leaves out a count of zero, so a total stands in for a missing output count.
+            no_usage = billed is None or billed.input_tokens is None or (
+                billed.output_tokens is None and billed.total_tokens is None
+            )
+            if billed is None:
+                billed = ModelUsage(provider="gemini", model=self.model, request_kind="computer_use")
+        finally:
+            self._last_usage = spent_record(
+                billed,
+                unrecorded=len(lost),
+                lost=len(lost) + no_usage,
+                provider="gemini",
+                model=self.model,
+                request_kind="computer_use",
+                payload=payload,
+                max_output_tokens=_MAX_OUTPUT_TOKENS,
+                prices=self._prices,
+            )
         answer = self._normalize_response(response_payload)
         # Every answer of the current step, retries and zoom included: the backend saves
         # them with the step so the run can be replayed (KAN-167, evals/replay.py).
@@ -172,6 +202,10 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
 
     def latest_usage(self) -> ModelUsage | None:
         return self._last_usage
+
+    def _prices(self, input_tokens: int) -> tuple[float, float] | None:
+        prices = catalog().price("gemini", self.model.strip().lower(), price_date(), input_tokens)
+        return None if prices is None else (prices[0], prices[1])
 
     def _build_payload(self, *, contents: list[dict[str, Any]]) -> dict[str, Any]:
         tool: dict[str, Any] = {
@@ -255,7 +289,9 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
             ],
         }
 
-    async def _post_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post_payload(self, payload: dict[str, Any], lost: list[None] | None = None) -> dict[str, Any]:
+        """``lost`` gets an entry for every attempt that may have been billed and returned no reply."""
+        lost = [] if lost is None else lost
         api_key = self.api_key or get_settings().gemini_api_key
         if not api_key:
             raise GeminiComputerUseError("GEMINI_API_KEY is not configured.")
@@ -271,6 +307,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         while True:
             attempt += 1
             call = ModelCallAttempt("gemini", self.model, attempt)
+            answered = False  # a reply came back, whatever it says
             try:
                 # Hard timeout: a slow-drip response never trips httpx's per-read timeout.
                 response = await asyncio.wait_for(
@@ -281,6 +318,9 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     ),
                     timeout=self.timeout_seconds + 30.0,
                 )
+                answered = True
+                if response.status_code in TIMEOUT_STATUSES:
+                    lost.append(None)
                 if response.status_code != 200:
                     detail = response.text
                     retryable = response.status_code == 408 or response.status_code == 429 or 500 <= response.status_code < 600
@@ -311,6 +351,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                         body = response.json()
                     except ValueError as exc:
                         call.record("unusable", status=200)
+                        lost.append(None)
                         raise GeminiComputerUseError(
                             f"Gemini Computer Use returned a response that is not JSON: {exc}",
                             status=200,
@@ -324,6 +365,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                 )
                 delay = schedule.next_delay()
                 call.record("timeout", wait_s=delay)
+                if not never_sent(exc):
+                    lost.append(None)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Gemini Computer Use request after timeout in %.1fs.", delay)
@@ -335,11 +378,15 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                 )
                 delay = schedule.next_delay()
                 call.record("connection", wait_s=delay)
+                if not never_sent(exc):
+                    lost.append(None)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Gemini Computer Use request after connection error in %.1fs.", delay)
             except BaseException as exc:  # a cancel, or an error nothing above names
                 call.failed(exc)
+                if not answered and not (isinstance(exc, Exception) and never_sent(exc)):
+                    lost.append(None)
                 raise
             await pause(delay)
 
@@ -355,6 +402,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
 
     @staticmethod
     def _normalize_response(payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise GeminiComputerUseError("Gemini Computer Use reply is not an object.", status=200)
         candidates = payload.get("candidates")
         if not isinstance(candidates, list) or not candidates:
             feedback = payload.get("promptFeedback") or payload.get("prompt_feedback")
@@ -434,7 +483,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
 
 
 def _extract_usage(*, payload: dict[str, Any], model: str) -> ModelUsage | None:
-    usage = payload.get("usageMetadata")
+    usage = payload.get("usageMetadata") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
         return None
     input_tokens = _as_int(usage.get("promptTokenCount"))

@@ -227,8 +227,11 @@ def _box_view(
         ]
     models = [option["id"] for option in choices["options"]] if choices else [model]
     limit = get_settings().max_task_usd
-    # The models alone; the page adds the switches as they stand (a row's ``unpriced``).
-    no_limit = [m for m in models if not limit or scheduler.unpriced_model(environment, m, helpers=())]
+    # The models, and the helpers the run has on with no switch to turn them off (a guard such as the double check).
+    # The page adds the switches as they stand (a row's ``unpriced``).
+    switches = {row["id"] for row in rows if row["available"] and not row["locked"]}
+    fixed = [flag for flag in HELPER_MODELS if kept.get(flag, now[flag]) and flag not in switches]
+    no_limit = [m for m in models if not limit or scheduler.unpriced_model(environment, m, helpers=fixed)]
     return {
         "model": first_model, "permission_mode": first.mode, "models": choices, "rows": rows,
         "cannot_repeat": [row["name"] for row in abilities.named(lost)],

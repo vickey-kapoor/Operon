@@ -452,3 +452,16 @@ async def test_a_switch_with_an_unpriced_model_says_no_dollar_limit_works(runs, 
     rows = {row["id"]: row for row in box["rows"]}
     assert (rows["done_check"]["on"], rows["done_check"]["unpriced"], rows["batch_hint"]["unpriced"]) == (False, True, False)
     assert box["model"] not in box["no_limit"]  # off, as in the first run: the limit holds until it is switched on
+
+
+@pytest.mark.parametrize("model", [None, "claude-sonnet-5-5", "gpt-6.1-sol"])
+async def test_an_unpriced_check_that_cannot_be_switched_off_leaves_no_dollar_limit(
+    runs, company_keys, monkeypatch, model: str | None,
+) -> None:
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "true")
+    monkeypatch.setenv("OPERON_INTENT_CHECK_MODEL", "gemini-with-no-price")
+    first = await runs.make([_done()])
+
+    box = (await _get(f"/app/api/runs/{first}/again" + (f"?model={model}" if model else ""))).json()
+
+    assert set(box["no_limit"]) == {option["id"] for option in box["models"]["options"]}

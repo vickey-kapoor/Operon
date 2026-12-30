@@ -134,6 +134,11 @@ def function_declarations(names: tuple[str, ...]) -> list[dict[str, Any]]:
     return [_DECLARATIONS[name] for name in names]
 
 
+def argument_names(name: str) -> tuple[str, ...]:
+    """The arguments the tool ``name`` declares to the model; empty for no tool of Operon's."""
+    return tuple(_DECLARATIONS.get(name, {}).get("parameters", {}).get("properties", {}))
+
+
 def skill_text(names: tuple[str, ...]) -> str:
     """The skill notes for ``names``, as a block to add to the prompt ('' for none)."""
     if not names:

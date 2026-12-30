@@ -64,41 +64,39 @@ def _flagged_steps(root) -> int:
 
 
 async def test_the_thin_harness_flags_a_runaway_loop_but_never_stops_it(tmp_path) -> None:
-    """The model's action is never replaced or reset: the runaway runs to the step budget.
-    With OPERON_PROGRESS_REVISIT the progress trace still records the loop."""
-    from evals.scenarios import cu_relaunch_runaway, cu_relaunch_runaway_revisit
+    """The model's action is never replaced or reset: the runaway runs to the step budget, and the progress
+    trace still records the loop when the screen does not change."""
+    from evals.scenarios import cu_relaunch_runaway
 
-    plain = await run_scenario(cu_relaunch_runaway(), root=tmp_path / "plain")
-    revisit = await run_scenario(cu_relaunch_runaway_revisit(), root=tmp_path / "revisit")
+    stuck = dataclasses.replace(cu_relaunch_runaway(), transitions=[])  # every launch leaves the screen as it was
 
-    assert plain.outcome == revisit.outcome == "incomplete"
-    assert plain.steps == revisit.steps == 12
-    assert _flagged_steps(tmp_path / "plain") == 0
-    assert _flagged_steps(tmp_path / "revisit") > 0
+    result = await run_scenario(stuck, root=tmp_path)
+
+    assert result.outcome == "incomplete" and result.steps == 12
+    assert _flagged_steps(tmp_path) > 0
 
 
-async def test_an_offline_scenario_never_inherits_the_done_check_or_the_planner(monkeypatch) -> None:
-    """Both call a real model, so only the scenario itself may turn them on."""
+async def test_an_offline_scenario_never_inherits_the_done_check(monkeypatch) -> None:
+    """It calls a real model, so only the scenario itself may turn it on."""
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("a real Gemini client was built in an offline eval")
 
-    seen: list[tuple[bool, bool]] = []
+    seen: list[bool] = []
     original = harness._build_loop
 
     def build(*args):
-        seen.append((get_settings().done_check, get_settings().planner))
+        seen.append(get_settings().done_check)
         return original(*args)
 
     monkeypatch.setenv("OPERON_DONE_CHECK", "on")
-    monkeypatch.setenv("OPERON_PLANNER", "on")
     monkeypatch.setattr("operon.clients.gemini.GeminiHttpClient", boom)
     monkeypatch.setattr(harness, "_build_loop", build)
 
     await run_scenario(cu_click_then_done())
     await run_scenario(dataclasses.replace(cu_click_then_done(), env={"OPERON_DONE_CHECK": "on"}))
 
-    assert seen == [(False, False), (True, False)]
+    assert seen == [False, True]
 
 
 async def test_an_offline_scenario_does_not_take_the_shells_stronger_model(monkeypatch) -> None:

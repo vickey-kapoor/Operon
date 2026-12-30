@@ -32,7 +32,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function renderPlan(", "  function toolCard(")
   + between("  // KAN-558: not answer()", "  function renderTail(")
   + between("  function renderTail(", "  function refreshNow()")
-  + between("  function setComposer(", "  function stopRun()")
+  + between("  // ---- the message box", "  function stopRun()")
   + between("  // A new run that is told what the ended one did", "  // The open run may not be the one followed")
   + between("  // ---- finished run", "  function loadReportOnce(")
   + between("  // ---- which model a task uses", "  // ---- options of a new task")
@@ -65,7 +65,7 @@ const ctx = {
   setTimeout: () => 1, clearTimeout() {},
   fetch: (path) => { fetched.push(path); return Promise.resolve({ ok: true, blob: () => Promise.resolve({}) }); },
   api: () => new Promise(() => {}),
-  getKey: () => "k",
+  getKey: () => "k", renderLargeHow() {},
   live: { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null },
   control: { was: false, busy: false, picture: null },
   currentRunId: "r1", lastRun: null, recentRuns: [], answered: null, settings: { maxSteps: 25, mode: "" },
@@ -77,6 +77,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((done) => setTimeout(done, 0));
 const STATES = {
   working: "Working", needs_you: "Needs you", finished: "Finished", couldnt_finish: "Couldn't finish",
@@ -113,15 +118,15 @@ function finish(state, card) {
 const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
 
 (async () => {
-  const out = { list: {}, row: {}, pill: {}, counter: {} };
+  const out = { list: {}, row: {}, pill: {}, steps: {} };
   for (const state of Object.keys(STATES)) {
-    const shown = run(state);
-    out.list[state] = ctx.statusLine(shown).text;
-    out.row[state] = ctx.statusLine(Object.assign({ cost_usd: 0.5 }, shown)).text;
-    ctx.renderRun(shown);
+    const one = run(state);
+    out.list[state] = ctx.statusLine(one).text;
+    out.row[state] = ctx.statusLine(Object.assign({ cost_usd: 0.5 }, one)).text;
+    ctx.renderRun(one);
     await tick();
     out.pill[state] = [$("status-pill").textContent, $("status-pill").className];
-    out.counter[state] = $("step-counter").textContent;
+    out.steps[state] = shown("steps-fold");
   }
   out.no_step = ctx.stateText(run("working", { step_count: 0 }));
   out.one_step = ctx.stateText(run("stopped", { step_count: 1 }));
@@ -151,7 +156,7 @@ const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
   out.above = {};
   for (const state of ["finished", "couldnt_finish", "stopped"]) {
     ctx.renderRun(run(state, { recent_steps: [{ step: 3, answer: state === "finished" ? "All done" : "I could not" }] }));
-    out.above[state] = [shown("headline-text"), shown("ended-line"), shown("ended-answer")];
+    out.above[state] = [shown("run-live"), shown("ended-title"), shown("ended-line"), shown("ended-answer")];
   }
 
   // An abandoned run, then the same run working after all.
@@ -162,7 +167,8 @@ const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
   ctx.renderTail(ctx.lastRun, []);
   const snapshot = () => ({
     stop: $("stop-run").hidden, control: $("control-btn").hidden, composer: $("message-input").disabled,
-    send: $("message-send").disabled, line: shown("ended-line"), headline: $("headline-text").textContent,
+    send: $("message-send").disabled, line: shown("ended-line"), said: $("run-live").textContent,
+    headline: $("headline-text").textContent,
     report: !$("finish").hidden, again: !$("again-btn").hidden, tail: ctx.stepLog.tail.textContent,
   });
   out.abandoned = snapshot();
@@ -170,14 +176,14 @@ const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
   out.back = snapshot();
 
   // Each over state, then a poll that says it is working after all.
-  const header = () => [$("status-pill").textContent, $("step-counter").textContent, $("stop-run").hidden,
+  const header = () => [$("status-pill").textContent, shown("steps-fold"), $("stop-run").hidden,
     !!$("finish").hidden, shown("ended-line"), $("message-input").placeholder];
   out.revived = {};
   for (const state of ["couldnt_finish", "never_started"]) {
     $("message-input").value = "typed while it ran";
     ctx.renderRun(run("working"));
     ctx.renderRun(run(state, { done: false }));
-    const ended = [header(), $("message-send").textContent, !!$("message-note").hidden];
+    const ended = [header(), !!$("message-note").hidden];
     ctx.renderRun(run("working"));
     out.revived[state] = [ended, header(), !!$("message-note").hidden];
   }
@@ -192,7 +198,7 @@ const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
     waiting: { kind: "interrupted", reason: "Operon restarted" } });
   ctx.renderRun(cut);
   ctx.renderTail(cut, []);
-  out.cut = [$("status-pill").textContent, $("step-counter").textContent, $("stop-run").hidden,
+  out.cut = [$("status-pill").textContent, shown("steps-fold"), $("stop-run").hidden,
     shown("ended-line"), $("message-input").disabled, $("live-note").textContent,
     all(ctx.stepLog.tail).filter((n) => n.tag === "button").map((n) => n.textContent), ctx.statusLine(cut).text];
   ctx.renderRun(run("working"));
@@ -206,7 +212,7 @@ const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
     ctx.renderRun(run("couldnt_finish", { state_note: limit.note }));
     $("report").textContent = "";
     ctx.renderFinish(Object.assign(report("couldnt_finish", { why: limit.why }), { state_note: limit.note }));
-    out.limits[name] = [$("headline-text").textContent, shown("ended-line"), $("report").textContent].join("\n");
+    out.limits[name] = [shown("ended-why"), shown("ended-line"), $("report").textContent].join("\n");
   }
   out.tables = ["finished", "couldnt_finish"].map((state) => {
     $("report").textContent = "";
@@ -294,15 +300,15 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
         "finished": ["Finished", "pill ok"], "couldnt_finish": ["Couldn't finish", "pill bad"],
         "stopped": ["Stopped", "pill"], "never_started": ["Never started", "pill"],
     }
-    assert out["takeover"] == "Needs you"
-    assert out["counter"]["working"] == dot + "step 3" and out["counter"]["stopped"] == dot + "3 steps"
+    assert out["takeover"] == "Your turn"
+    assert out["steps"]["working"] == "" and out["steps"]["stopped"] == "Show 3 steps"
     assert out["synced"] == ["needs_you", 3, 1]
 
     finished, failed, same, stopped = (out[k] for k in ("finished", "failed", "same", "stopped"))
     assert out["above"] == {
-        "finished": ["All done", "Text finished", ""],
-        "couldnt_finish": ["Title couldnt_finish", "Text couldnt_finish", ""],
-        "stopped": ["Title stopped", "Text stopped", ""],
+        "finished": ["All done", "", "Text finished", "All done"],
+        "couldnt_finish": ["Title couldnt_finish", "I couldn't finish.", "Text couldnt_finish", ""],
+        "stopped": ["Title stopped", "Title stopped", "Text stopped", ""],
     }
     assert finished["details"] == [] and "All done" not in finished["text"]  # the answer is not repeated
     assert "How it was checked\nNothing was checked." in finished["text"]
@@ -317,20 +323,20 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
 
     assert out["abandoned"] == {
         "stop": True, "control": True, "composer": True, "send": True, "line": "Text never_started",
-        "headline": "Title never_started", "report": True, "again": True, "tail": "",
+        "said": "Title never_started", "headline": "", "report": True, "again": True, "tail": "",
     }
     assert out["back"] == {"stop": False, "control": False, "composer": False, "send": False, "line": "",
-                           "headline": "Getting started", "report": False, "again": False, "tail": ""}
+                           "said": "Working", "headline": "Getting started", "report": False, "again": False, "tail": ""}
     for state, label in (("couldnt_finish", "Couldn't finish"), ("never_started", "Never started")):
-        (ended, button, note_hidden), back, back_note_hidden = out["revived"][state]
-        assert ended[0] == label and ended[1] == " \u00b7 3 steps" and ended[2] is True and ended[3] is False
+        (ended, note_hidden), back, back_note_hidden = out["revived"][state]
+        assert ended[0] == label and ended[1] == "Show 3 steps" and ended[2] is True and ended[3] is False
         assert ended[5] == "This task has ended. Start a new one from the home page."
-        assert button == "Send" and note_hidden  # no "Press Start follow-up again" on a box that cannot
-        assert back[:4] == ["Working", " \u00b7 step 3", False, True] and back[4] == ""
-        assert back[5] == "For example: use metres" and back_note_hidden
+        assert note_hidden  # no "Press Send again" on a box that cannot send
+        assert back[:4] == ["Working", "", False, True] and back[4] == ""
+        assert back[5] == "Message Operon" and back_note_hidden
     assert out["interrupted"] == ["Needs you", False, "", False]
     assert out["cut"] == [
-        "Never started", " \u00b7 0 steps", False, "Press Resume to start it.", False,
+        "Never started", "", False, "Press Resume to start it.", False,
         "There is no picture for this task.", ["Resume"], "Never started \u00b7 you can resume it"]
     assert out["cut_back"] == ["", "Working"]
     assert "This task reached its dollar limit" in out["limits"]["cost"]
@@ -346,7 +352,7 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     assert "THE END" in other and len(out["other_start"]["details"]) == 1  # the words do not hold all of the error
     assert "What Operon said last\nI saw a timeout" in inside and len(out["inside"]["details"]) == 1
     assert out["captions"] == ["", "On screen now", "The screen after step 3", "The screen after step 3"]
-    assert out["off"] == ["Show picture", "false", "The picture is hidden.", ""]
+    assert out["off"] == ["Show picture", "false", "The picture is hidden. Operon keeps working.", ""]
     assert out["on"] == "Hide picture"
     assert out["never"] == ["There is no picture for this task.", ""]
 

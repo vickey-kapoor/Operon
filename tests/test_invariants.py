@@ -903,7 +903,6 @@ _REDACT_CALLERS = {
     "operon/executor/desktop.py",
     "operon/environments/osworld.py",
     "operon/environments/remote.py",
-    "operon/environments/windows365.py",
 }
 _MASK_MODULES = {"operon/core/secret_text.py", "operon/core/vault.py"}
 

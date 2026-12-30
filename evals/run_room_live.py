@@ -331,7 +331,7 @@ def drive(task: str, model: str, folder: Path, *, urls: dict[str, str], site: An
 def calls_may_be_missing(run: Path) -> bool:
     """Whether a model call of this run may have been billed and is not in its usage files, a retried attempt too."""
     from operon.core.model_calls import MODEL_CALLS_FILE_NAME
-    from operon.models.usage import NO_MODEL_CALL, ModelUsage, step_missing_usage
+    from operon.models.usage import NO_MODEL_CALL, ModelUsage
 
     try:
         lines = (run / MODEL_CALLS_FILE_NAME).read_text(encoding="utf-8").splitlines()
@@ -347,8 +347,6 @@ def calls_may_be_missing(run: Path) -> bool:
             return True
         if outcome in UNANSWERED or (outcome == "refused" and status == 200):
             return True
-    if step_missing_usage(run):  # the start plan's sent call that left no usage, in no step folder (KAN-443)
-        return True
     for prompt in run.glob("step_*/*_prompt.*"):
         name = prompt.name.rsplit("_prompt.", 1)[0]
         if (prompt.parent / f"{name}_usage.json").exists():

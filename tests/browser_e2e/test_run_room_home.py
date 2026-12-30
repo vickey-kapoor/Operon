@@ -77,6 +77,8 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
 
             # keyboard: from the task box to Options, open, tick, and start
             page.fill("#task-input", LONG)
+            page.keyboard.press("Tab")  # the "+" button sits before Options in the box
+            expect(page.locator("#add-btn")).to_be_focused()
             page.keyboard.press("Tab")
             expect(options).to_be_focused()
             page.keyboard.press("Enter")
@@ -93,7 +95,9 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             page.locator("#send").press("Enter")
             page.wait_for_url("**/app/runs/*")
             expect(page.locator("#status-pill")).to_be_visible(timeout=30_000)
+            page.locator("#history-btn").click()
             expect(page.locator("#recent a[aria-current='page']")).to_be_visible(timeout=30_000)
+            page.keyboard.press("Escape")
             _fits(page, "run")
 
             # a phone: the top bar's button swaps the page for the list, and Escape gives the focus back
@@ -126,6 +130,8 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
 
             # Settings takes the focus and gives it back
             _resize(page, 1280, 800)
+            history = page.locator("#history-btn")
+            history.click()
             settings = page.locator("#settings-btn")
             expect(settings).to_be_visible()
             settings.press("Enter")
@@ -137,10 +143,11 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             _fits(page, "settings")
             page.keyboard.press("Escape")
             expect(page.locator("#settings-panel")).to_be_hidden()
-            expect(settings).to_be_focused()
+            expect(history).to_be_focused()  # the list closed with Settings, so its button has the keyboard
             expect(page.locator("#run")).to_be_visible()
 
             # the browser's Back returns from Settings too
+            history.click()
             settings.press("Enter")
             page.go_back()
             expect(page.locator("#settings-panel")).to_be_hidden()

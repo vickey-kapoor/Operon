@@ -15,31 +15,56 @@
     <button id="sidebar-toggle" class="btn-white tasks-btn" type="button" aria-controls="sidebar" aria-expanded="false"><span id="toggle-text">Your tasks</span> <span id="waiting-count" class="waiting-count" hidden></span></button>
   </header>
 
+  <nav id="rail" class="rail" aria-label="Operon">
+    <svg class="logo" width="28" height="28" viewBox="10 10 82 82" fill="none" aria-hidden="true" focusable="false"><path d="M76 46 A30 30 0 1 0 46 76" stroke="currentColor" stroke-width="11" stroke-linecap="round"/><path d="M52 52 L86 64 L71 70 L64 86 Z" fill="currentColor"/></svg>
+    <button id="rail-new" class="icon-btn rail-new" type="button" aria-label="New task" title="New task"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5H7a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3v-5"/><path d="M10 14l.6-3L18.5 3.2a1.7 1.7 0 0 1 2.4 2.4L13 13.4z"/></svg></button>
+    <button id="history-btn" class="icon-btn" type="button" aria-label="Task history" title="Task history" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg><span id="history-dot" class="history-dot" aria-hidden="true" hidden></span></button>
+  </nav>
+
+  <div id="scrim" class="scrim" hidden></div>
+
   <aside id="sidebar" class="sidebar" aria-label="Tasks" hidden>
     <div class="side-head">
-      <p class="wordmark">Operon</p>
+      <svg class="logo" width="28" height="28" viewBox="10 10 82 82" fill="none" aria-hidden="true" focusable="false"><path d="M76 46 A30 30 0 1 0 46 76" stroke="currentColor" stroke-width="11" stroke-linecap="round"/><path d="M52 52 L86 64 L71 70 L64 86 Z" fill="currentColor"/></svg>
+      <p class="wordmark">operon</p>
+      <button id="side-close" class="side-row side-close" type="button" hidden>Close</button>
     </div>
-    <button id="new-run" class="btn-primary side-new" type="button">New task</button>
+    <button id="new-run" class="side-row side-new" type="button"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5H7a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3v-5"/><path d="M10 14l.6-3L18.5 3.2a1.7 1.7 0 0 1 2.4 2.4L13 13.4z"/></svg>New task</button>
     <nav id="recent" class="recent" aria-label="Your tasks"></nav>
-    <button id="settings-btn" class="btn-text side-settings" type="button" aria-controls="settings-panel" aria-expanded="false">Settings</button>
+    <button id="settings-btn" class="side-row side-settings" type="button" aria-controls="settings-panel" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="6.8"/><path d="M12 2.5v2.7M12 18.8v2.7M2.5 12h2.7M18.8 12h2.7M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/></svg>Settings</button>
   </aside>
 
   <div id="work" class="work">
 
     <main id="main" class="main">
       <section id="home" class="home" hidden>
-        <div id="waiting" class="waiting-bar" role="status" hidden>
-          <span id="waiting-text" class="waiting-text"></span>
-          <button id="waiting-open" class="btn-white" type="button">Take a look</button>
-        </div>
-        <h1 class="headline">What should Operon do?</h1>
+        <h1 class="headline">What should I do?</h1>
         <form id="task-form" class="card" novalidate>
           <label for="task-input" class="sr-only">Task</label>
-          <textarea id="task-input" rows="3" maxlength="4000" placeholder="For example: find the opening hours of the Field Museum"></textarea>
+          <textarea id="task-input" rows="2" maxlength="4000" placeholder="Describe a task"></textarea>
+          <ul id="file-chips" class="file-chips" aria-label="Attached to this task" aria-live="polite" hidden></ul>
           <p id="again-note" class="schedule-line" role="status" hidden></p>
           <div class="start-row">
-            <button id="options-btn" class="btn-text options-btn" type="button" aria-controls="options" aria-expanded="false">Options</button>
-            <button id="send" class="btn-primary btn-send" type="submit">Start</button>
+            <div id="task-files" class="add-files" hidden>
+              <button id="add-btn" class="add-btn" type="button" aria-label="Add files or a folder" title="Add files or a folder" aria-controls="add-menu" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
+              <div id="add-menu" class="add-menu" hidden>
+                <button id="upload-btn" class="menu-item" type="button">Add files</button>
+                <button id="folder-btn" class="menu-item" type="button">Use a folder</button>
+              </div>
+              <input id="file-input" type="file" multiple hidden>
+            </div>
+            <div class="options-wrap">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+              <button id="options-btn" class="options-btn" type="button" aria-controls="options" aria-expanded="false">Options</button>
+            </div>
+            <div class="send-group">
+              <div id="model-opt" class="model-opt" hidden>
+                <label for="model-select" class="sr-only">Model</label>
+                <span id="model-name" class="model-name" aria-hidden="true"></span>
+                <select id="model-select" class="model-pick"></select>
+              </div>
+              <button id="send" class="send-btn start-arrow" type="submit" title="Start">Start</button>
+            </div>
           </div>
           <p id="schedule-line" class="schedule-line" role="status" hidden></p>
           <p id="schedule-note" class="schedule-line" role="status" hidden></p>
@@ -60,28 +85,17 @@
               </select>
               <p id="mode-hint" class="hint" hidden>Blocked actions still stop, and the intent check, if on, can still ask.</p>
             </div>
-            <div id="model-opt" class="opt" hidden>
-              <label for="model-select" class="field-label">Model</label>
-              <select id="model-select" class="mode-select wide"></select>
-            </div>
-            <div class="opt">
-              <label class="check"><input type="checkbox" id="review-plan"> Show me the plan first</label>
-              <label class="check"><input type="checkbox" id="schedule-on"> Run it later</label>
-            </div>
-            <div id="schedule-fields" class="opt" hidden>
+            <div class="opt"><label class="check"><input type="checkbox" id="review-plan"> Show me the plan first</label></div>
+            <div class="opt"><label class="check"><input type="checkbox" id="schedule-on"> Run it later</label></div>
+            <div id="schedule-fields" class="opt schedule-fields" hidden>
               <label for="schedule-at" class="field-label">Date and time</label>
               <input id="schedule-at" class="text-input" type="datetime-local">
               <label class="check"><input type="checkbox" id="schedule-weekly"> Every week</label>
               <p class="hint">Runs only while Operon is running. Files and folders cannot be scheduled.</p>
             </div>
-            <div id="task-files" class="opt task-files" hidden>
-              <ul id="file-chips" class="file-chips" aria-label="Attached to this task" aria-live="polite" hidden></ul>
-              <button id="upload-btn" class="btn-text" type="button">Add files</button>
-              <input id="file-input" type="file" multiple hidden>
-              <button id="folder-btn" class="btn-text" type="button">Use a folder</button>
-            </div>
           </div>
         </form>
+        <div id="samples" class="samples" role="group" aria-label="Suggestions"></div>
         <section id="interrupted" class="cut-off" aria-labelledby="interrupted-title" hidden>
           <h2 id="interrupted-title" class="try-label">Cut off by a restart</h2>
           <p id="interrupted-error" class="error-line" role="alert" hidden></p>
@@ -92,96 +106,113 @@
           <p id="scheduled-error" class="error-line" role="alert" hidden></p>
           <ul id="scheduled-list" class="cut-off-list"></ul>
         </section>
-        <h2 class="try-label">Try one</h2>
-        <div id="samples" class="samples"></div>
+        <template id="sample-icon-0"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l4 4"/></svg></template>
+        <template id="sample-icon-1"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5zM9 9h6M9 13h6"/></svg></template>
+        <template id="sample-icon-2"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg></template>
       </section>
 
       <section id="run" class="run" hidden>
-        <header class="run-head">
-          <div class="run-heading">
-            <p id="run-title" class="run-title" hidden></p>
-            <h1 id="run-headline" class="run-headline"><span id="spinner" class="spinner" aria-hidden="true" hidden></span><span id="headline-text" class="headline-text" aria-live="polite"></span></h1>
-            <p class="run-state"><span id="status-pill" class="pill" hidden></span><span id="step-counter" class="step-counter" hidden></span><span id="run-model" class="step-counter" hidden></span></p>
-          </div>
-          <div class="run-actions">
-            <button id="control-btn" class="btn-control" type="button" hidden>Take control</button>
-            <button id="stop-run" class="btn-stop" type="button" hidden>Stop</button>
-            <button id="again-btn" class="btn-soft" type="button" hidden>Run again</button>
-          </div>
-        </header>
-        <div id="control-banner" class="control-banner" role="status" aria-live="polite" hidden>
-          <strong aria-hidden="true">You have control</strong>
-          <span id="control-hint"></span>
-          <span id="control-escape" class="control-escape">Press Ctrl+Escape to leave the picture.</span>
-          <span id="control-error" class="control-error"></span>
-        </div>
-        <div id="ended" class="ended" hidden>
-          <p id="ended-answer" class="ended-answer" hidden></p>
-          <p id="ended-line" class="ended-line" hidden></p>
-          <div id="ended-files" class="ended-files" hidden></div>
-        </div>
-        <div id="run-ask" class="run-ask step-tail"></div>
-        <ul id="run-files" class="file-chips run-files" aria-label="Given to this task" hidden></ul>
-        <div class="run-parts">
-          <div class="run-picture">
-            <div id="frame" class="frame">
-              <p id="site-address" class="site-address" hidden></p>
-              <div id="stage" class="stage">
-                <div id="live-box" class="live-box">
-                  <img id="live-img" class="live-img" alt="Live view of the run" tabindex="-1" hidden>
-                  <textarea id="live-keys" class="live-keys" tabindex="-1" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type into the live view"></textarea>
-                  <p id="live-note" class="live-note"></p>
-                </div>
-                <div id="step-box" class="live-box" hidden>
-                  <img id="step-img" class="live-img" alt="The screen at the picked step" hidden>
-                  <p id="step-note" class="live-note" role="status" hidden></p>
-                </div>
-                <div id="pointer" class="pointer" aria-hidden="true" hidden>
-                  <svg viewBox="0 0 16 22" width="18" height="25"><path d="M1 1v17l4.500-4 3 7 3.500-1.500-3-6.500h6z" fill="#2F6FED" stroke="#fff" stroke-width="1.500" stroke-linejoin="round"/></svg>
-                  <span id="pointer-label" class="pointer-label">Operon</span>
-                </div>
-              </div>
-            </div>
-            <div class="live-row">
-              <span id="live-caption" class="live-caption"></span>
-              <span id="step-caption" class="live-caption" role="status" hidden></span>
-              <span class="spacer"></span>
-              <button id="live-back" class="btn-text" type="button" hidden>Back to live picture</button>
-              <button id="live-toggle" class="live-toggle" type="button" aria-pressed="true"><span id="live-text">Hide picture</span></button>
-              <button id="expand" class="icon-btn" type="button" aria-label="Expand live view" aria-pressed="false">
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-            </div>
-          </div>
-          <div class="run-steps">
-            <div class="steps-head">
-              <h2 class="steps-title">Steps</h2>
-              <button id="replay-btn" class="btn-text replay-btn" type="button" aria-controls="replay-panel" hidden>Replay</button>
-            </div>
+        <p id="run-live" class="sr-only" role="status" aria-live="polite"></p>
+        <section id="chat" class="chat" aria-label="Conversation">
+          <div id="talk" class="talk">
+            <h1 id="run-title" class="run-title" hidden></h1>
+            <ul id="run-files" class="file-chips run-files" aria-label="Given to this task" hidden></ul>
+            <p id="run-model" class="run-model" hidden></p>
+            <details id="run-plan" class="run-plan" hidden>
+              <summary id="plan-count">Plan</summary>
+              <div id="plan-box" class="plan-box"></div>
+            </details>
+            <button id="steps-fold" class="steps-fold" type="button" aria-expanded="false" aria-controls="steps" hidden></button>
             <section id="steps" class="steps" aria-label="Steps"></section>
-            <p id="working-row" class="working-row" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> Working on the next step</p>
+            <p id="working-row" class="working-row" hidden><span class="now-dot" aria-hidden="true"></span><span id="headline-text"></span></p>
+            <div id="ended" class="end-card" role="group" aria-label="Answer" hidden>
+              <h2 id="ended-title" class="ended-title" hidden></h2>
+              <p id="ended-why" class="ended-why" hidden></p>
+              <p id="ended-line" class="ended-line" hidden></p>
+              <p id="ended-answer" class="ended-answer" hidden></p>
+              <p id="ended-site" class="ended-site" hidden></p>
+              <div id="ended-files" class="ended-files" hidden></div>
+            </div>
+            <div id="report" class="report" hidden></div>
+          </div>
+          <div class="dock">
+            <div id="run-ask" class="run-ask step-tail"></div>
+            <div id="control-banner" class="control-card" hidden>
+              <h2 class="ask-title">You're in control</h2>
+              <p id="control-hint"></p>
+              <p id="control-escape" class="control-escape">Press Ctrl+Escape to leave the picture.</p>
+              <p id="control-error" class="control-error" role="status"></p>
+            </div>
+            <div id="finish" class="finish" role="group" aria-label="Report" hidden>
+              <button id="report-download" class="pill-btn" type="button">Download report</button>
+              <button id="again-btn" class="pill-btn" type="button" hidden>Run again</button>
+              <button id="report-btn" class="pill-btn" type="button" aria-expanded="false" aria-controls="report">Show report</button>
+            </div>
             <form id="composer" class="composer" novalidate>
-              <label id="message-label" for="message-input" class="composer-label">Tell Operon something</label>
-              <p id="follow-hint" class="composer-note" hidden></p>
+              <label id="message-label" for="message-input" class="sr-only">Message Operon</label>
               <p id="message-note" class="composer-note" role="status" aria-live="polite" hidden></p>
+              <div class="composer-row">
+                <input id="message-input" class="composer-input" type="text" maxlength="1000" autocomplete="off" placeholder="Message Operon">
+                <button id="message-send" class="send-btn" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+              </div>
+              <p id="follow-hint" class="composer-note" hidden></p>
               <div id="follow-model-row" class="follow-model" hidden>
                 <p id="follow-model-note" class="composer-note"></p>
                 <label for="follow-model" class="field-label">Model</label>
-                <select id="follow-model" class="mode-select wide" aria-describedby="follow-model-note"></select>
-              </div>
-              <div class="composer-row">
-                <input id="message-input" class="composer-input" type="text" maxlength="1000" autocomplete="off" placeholder="For example: use metres">
-                <button id="message-send" class="btn-dark" type="submit">Send</button>
+                <select id="follow-model" class="mode-select" aria-describedby="follow-model-note"></select>
               </div>
             </form>
           </div>
-        </div>
-        <section id="finish" class="report-area" aria-label="Report" hidden>
-          <div class="report-actions">
-            <button id="report-btn" class="btn-soft" type="button" aria-expanded="false" aria-controls="report">Show report</button>
-            <button id="report-download" class="btn-soft" type="button">Download report</button>
+        </section>
+        <section class="screen" aria-labelledby="screen-title">
+          <div class="screen-head">
+            <h2 id="screen-title" class="screen-title" tabindex="-1">Operon's screen</h2>
+            <span class="spacer"></span>
+            <button id="live-toggle" class="live-toggle" type="button" aria-pressed="true"><span id="live-text">Hide picture</span></button>
+            <button id="expand" class="icon-btn" type="button" aria-label="Larger picture" title="Larger picture" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
+            <span id="status-pill" class="pill" hidden></span>
           </div>
-          <div id="report" class="report" hidden></div>
+          <p class="picture-line">
+            <span id="site-address" class="site-address" hidden></span>
+            <span id="live-caption" class="live-caption"></span>
+            <span id="step-caption" class="live-caption" role="status" hidden></span>
+          </p>
+          <div id="frame" class="frame">
+            <div id="stage" class="stage">
+              <div id="live-box" class="live-box">
+                <img id="live-img" class="live-img" alt="Live view of the run" tabindex="-1" hidden>
+                <textarea id="live-keys" class="live-keys" tabindex="-1" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type into the live view"></textarea>
+                <p id="live-note" class="live-note"></p>
+              </div>
+              <div id="step-box" class="live-box" hidden>
+                <img id="step-img" class="live-img" alt="The screen at the picked step" hidden>
+                <p id="step-note" class="live-note" role="status" hidden></p>
+              </div>
+              <div id="pointer" class="pointer" aria-hidden="true" hidden>
+                <svg viewBox="0 0 16 22" width="18" height="25"><path d="M1 1v17l4.500-4 3 7 3.500-1.500-3-6.500h6z" fill="#2A66E0" stroke="#fff" stroke-width="1.500" stroke-linejoin="round"/></svg>
+                <span id="pointer-label" class="pointer-label">Operon</span>
+              </div>
+              <button id="live-back" class="pill-btn black live-back" type="button" hidden>Back to live</button>
+            </div>
+          </div>
+          <div id="shots" class="shots" role="group" aria-label="Screens of each step"></div>
+          <div id="screen-actions" class="screen-actions">
+            <button id="control-btn" class="pill-btn" type="button" hidden>Take over</button>
+            <button id="stop-run" class="pill-btn" type="button" hidden>Stop</button>
+            <button id="replay-btn" class="pill-btn" type="button" hidden>Replay</button>
+            <div id="stop-ask" class="stop-ask" role="group" aria-labelledby="stop-words" hidden>
+              <p id="stop-words">Stop this task? You can't continue it later.</p>
+              <button id="stop-keep" class="pill-btn" type="button">Keep going</button>
+              <button id="stop-yes" class="pill-btn black" type="button">Stop task</button>
+            </div>
+            <div id="replay-bar" class="replay-bar" role="group" aria-label="Replay" hidden>
+              <p class="replay-words" aria-live="polite"><span id="replay-count"></span> <span id="replay-label"></span></p>
+              <button id="replay-back" class="pill-btn" type="button">Back</button>
+              <button id="replay-play" class="pill-btn black" type="button">Play</button>
+              <button id="replay-next" class="pill-btn" type="button">Next</button>
+              <button id="replay-done" class="pill-btn" type="button">Done</button>
+            </div>
+          </div>
         </section>
       </section>
 
@@ -249,23 +280,14 @@
     </div>
   </dialog>
 
-  <dialog id="replay-panel" class="replay-dialog" aria-labelledby="replay-title">
-    <div class="replay-card">
-      <h2 id="replay-title" class="panel-title">Replay</h2>
-      <div id="replay-picture" class="replay-picture"></div>
-      <p id="replay-before" class="replay-before" hidden>This is the screen before this step.</p>
-      <div aria-live="polite">
-        <p id="replay-count" class="section-label"></p>
-        <p id="replay-label" class="replay-label"></p>
-        <p id="replay-answer" class="replay-answer" hidden></p>
-      </div>
-      <div class="replay-actions">
-        <button id="replay-back" class="btn-text" type="button">Back</button>
-        <button id="replay-play" class="btn-primary" type="button">Play</button>
-        <button id="replay-next" class="btn-text" type="button">Next</button>
-        <button id="replay-close" class="btn-text" type="button">Close</button>
-      </div>
+  <dialog id="large" class="large" aria-labelledby="large-state">
+    <div class="large-head">
+      <p id="large-state" class="large-state" tabindex="-1"></p>
+      <button id="large-close" class="pill-btn" type="button">Close</button>
     </div>
+    <p id="large-how" class="large-how"></p>
+    <p id="large-error" class="control-error" role="status"></p>
+    <div id="large-body" class="frame large-body"></div>
   </dialog>
 
   <div id="connect" class="overlay" role="dialog" aria-modal="true" aria-labelledby="connect-title" hidden>

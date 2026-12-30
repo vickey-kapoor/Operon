@@ -131,7 +131,7 @@ def test_a_missing_waa_repo_runs_nothing(tmp_path, capsys, monkeypatch) -> None:
 
 def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
     for name, value in {"OPERON_DESKTOP_MODEL": "x1", "GEMINI_MODEL": "x2", "OPERON_DONE_CHECK_MODEL": "x3",
-                        "OPERON_PLANNER_MODEL": "x4", "OPERON_TOOLS": "all", "OPERON_ENVIRONMENT": "osworld",
+                        "OPERON_TOOLS": "all", "OPERON_ENVIRONMENT": "osworld",
                         "OPERON_STRUCTURE": "on", "OPERON_ALLOWED_FILE_ROOTS": "/etc", "OPERON_DONE_CHECK": "on",
                         "OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "gpt-6.2-sol",
                         "OPERON_DESKTOP_PLATFORM": "linux", "OPERON_INTENT_CHECK": "on",
@@ -140,7 +140,6 @@ def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
     env = waa.waa_env("http://1.2.3.4:5000", "/runs")
     assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == bench_runner.DEFAULT_GEMINI_MODEL
     assert env["OPERON_DONE_CHECK_MODEL"] == bench_runner.DONE_CHECK_MODEL
-    assert env["OPERON_PLANNER_MODEL"] == bench_runner.PLANNER_MODEL
     assert env["OPERON_INTENT_CHECK"] == "off"
     assert (env["OPERON_SUBTASK_PLANNER"], env["OPERON_SUBTASK_PLANNER_MODEL"]) == (
         "off", bench_runner.SUBTASK_PLANNER_MODEL)

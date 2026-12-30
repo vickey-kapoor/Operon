@@ -25,7 +25,8 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function setText(", "  // ---- the API key")
-  + between("  var NAMED_KEYS", "  // ---- wiring ----");
+  + between("  var NAMED_KEYS", "  // ---- wiring ----")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 const listeners = {};
 const keyListeners = {};
 const sent = [];
@@ -57,11 +58,17 @@ const ctx = {
   api(url, opts) { sent.push({ url, body: opts.body }); return Promise.resolve(); },
   encodeURIComponent,
   refreshNow() {},
+  document: { activeElement: null },
   setTimeout(fn, ms) { const id = nextTimer++; timers.push({ id, fn, ms, cleared: false }); return id; },
   clearTimeout(id) { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 vm.runInContext("initControl()", ctx);
 const tick = () => new Promise((r) => setImmediate(r));
 function fire(ms) {

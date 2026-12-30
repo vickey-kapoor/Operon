@@ -566,7 +566,12 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
     asked = getattr(record, "model_question", None)
     if asked:  # KAN-575: answered with words (``answer``), never approved
-        return {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
+        question = {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
+        choices = getattr(record, "model_choices", None)
+        # KAN-633: a choice masking would change is never put on a button.
+        if choices and [mask_for_api(choice) for choice in choices] == choices:
+            question["choices"] = list(choices)
+        return question
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)

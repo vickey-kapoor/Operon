@@ -47,6 +47,7 @@ from evals.bench_runner import (
     _amount,
     benchmark_env,
     capped_cost,
+    charge_cut_off,
     checkout_commit,
     checkout_version,
     cost_cap,
@@ -182,7 +183,7 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     never taken from the shell (KAN-401)."""
     return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=False,
                          gemini_base_url=gemini_base_url,
-                         extra={"OPERON_PLANNER": "off", "OPERON_BENCHMARK": "on"})
+                         extra={"OPERON_BENCHMARK": "on"})
 
 
 def _flatten(action: dict[str, Any], failed: int | None, inner: list[int] | None) -> list[dict[str, Any]]:
@@ -547,6 +548,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
                                  gemini_base_url=args.gemini_base_url, run=run)
+            charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work

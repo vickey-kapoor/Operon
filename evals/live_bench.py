@@ -106,6 +106,8 @@ from evals import (
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
     COST_NOT_RECORDED,
+    ENDED_BY_ITSELF,
+    add_cut_off_reserve,
     clean_lost,
     clean_retries,
     current_gemini_model,
@@ -350,12 +352,11 @@ def run_usage(run_id: str) -> dict:
     unreadable = 0
     steps_without_usage = 0
     lost: list[dict] = []
-    # The run folder itself holds the start plan's sent call that left no usage (KAN-443).
-    for step in [_run_dir(run_id), *sorted(_run_dir(run_id).glob("step_*"))]:
+    for step in sorted(_run_dir(run_id).glob("step_*")):
         if step_missing_usage(step):
             steps_without_usage += 1
     usage_files = sorted(_run_dir(run_id).glob("step_*/*_usage.json"))
-    planner_file = _run_dir(run_id) / "planner_usage.json"  # the one-shot planner's call (KAN-112)
+    planner_file = _run_dir(run_id) / "planner_usage.json"  # saved by the removed one-time planner (KAN-568)
     if planner_file.exists():
         usage_files.append(planner_file)
     for path in usage_files:
@@ -608,6 +609,7 @@ async def run_task(
     setup_s = operon_s = error_at = None
     mark = started  # when the running phase began
     judge_cost_unknown = False
+    cut_off_mid_call = False
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -670,6 +672,9 @@ async def run_task(
             if status in TERMINAL or status == "waiting_for_user":
                 break
         if status not in TERMINAL and status != "waiting_for_user":
+            # KAN-535: the browser's background loop is in a model call, which the stop cancels before its usage is
+            # saved. The desktop's time limit is checked between steps, so nothing is in flight there.
+            cut_off_mid_call = mode == "browser"
             await client.post(f"{prefix}/stop", json={"run_id": run_id})
     except _Skipped:
         status = "error"
@@ -772,6 +777,10 @@ async def run_task(
     usage = run_usage(run_id) if run_id else {"by_model": {}}
     judge_unpriced = [verdict.unpriced_model] if verdict.unpriced_model else []
     state = _run_state(run_id) if run_id else {}
+    lost = {k: usage[k] for k in LOST_FIELDS if k in usage}
+    # A run that ended between the last poll and the stop had no call to lose.
+    if cut_off_mid_call and state.get("status") not in ENDED_BY_ITSELF:
+        add_cut_off_reserve(lost)
     cause = bench_cause(
         passed=outcome == "success",
         bench_error=(status == "error" or outcome == "error") and not state.get("failure_cause"),
@@ -803,7 +812,7 @@ async def run_task(
         unpriced_models=sorted({*usage.get("unpriced_models", []), *judge_unpriced}),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
-        **{k: usage[k] for k in LOST_FIELDS if k in usage},
+        **lost,
         tags=tags_of(task),
         recovered_errors=_recovered_errors(run_id) if run_id else {},
         **_efficiency(run_id),

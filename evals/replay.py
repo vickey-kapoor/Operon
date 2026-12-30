@@ -85,7 +85,7 @@ _WORDING_ENVIRONMENTS = ("osworld", "waa")
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
-    "target_element_id", "selector", "proof_steps",
+    "target_element_id", "selector", "proof_steps", "choices",
 )
 # AgentAction fields left out of the comparison: ``actions`` is compared child by child in
 # ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.
@@ -107,14 +107,13 @@ class RecordingError(ValueError):
     """The run folder cannot be turned into a recording that replays."""
 
 
-# Settings that make the loop call a model outside the backend's own turn (the planner at the start,
-# the done checker at each done, the intent check before a risky auto-approved action, the planner model, the lesson after a failed run). A recording holds only the backend's answers, so a replay with one on
-# would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
-# and ``AnthropicHttpClient``
+# Settings that make the loop call a model outside the backend's own turn (the done checker at each done,
+# the intent check before a risky auto-approved action, the planner model, the lesson after a failed run).
+# A recording holds only the backend's answers, so a replay with one on would build a real Gemini client and
+# make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient`` and ``AnthropicHttpClient``
 # in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
 _UNRECORDED_MODEL_CALLS = {
     "OPERON_DONE_CHECK": "the done check",
-    "OPERON_PLANNER": "the planner",
     "OPERON_INTENT_CHECK": "the intent check",
     "OPERON_SUBTASK_PLANNER": "the planner model",
     "OPERON_LESSONS": "the lesson writer",

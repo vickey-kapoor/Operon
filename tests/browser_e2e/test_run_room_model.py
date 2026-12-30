@@ -52,7 +52,6 @@ def test_a_model_picked_in_options_runs_the_task_and_is_named(tmp_path: Path, mo
                 _fits(page, "options")
                 page.locator("#send").press("Enter")
                 page.wait_for_url("**/app/runs/*")
-                expect(page.locator("#run-model")).to_contain_text(name, timeout=30_000)
                 expect(page.locator("#report-btn")).to_be_visible(timeout=30_000)
                 page.locator("#report-btn").press("Enter")
                 expect(page.locator("#report .report-part", has_text="Model").get_by_text(name, exact=True)

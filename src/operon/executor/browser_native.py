@@ -159,6 +159,10 @@ _NEW_PAGE_POLL_S = 0.02
 _LATE_PAGE_WATCH_S = 5.0
 # One live-view frame gives up after this long (a frame is 0.02 to 0.3 s when measured; KAN-391).
 _VIEWER_SHOT_TIMEOUT_MS = 2000
+# Chromium's own words when it could not take one picture though the page is open (KAN-641: seen on a Mac, right
+# after a page that refused the connection), and how long capture() waits before its one second try.
+_NO_PICTURE = "Unable to capture screenshot"
+_NO_PICTURE_WAIT_S = 0.5
 # How long a shutdown waits for browser closes before it goes on (KAN-496): a stuck Chromium must not keep the
 # rest of the shutdown (which stops a billed desktop) from running. One deadline covers the run sessions and then
 # the persistent browser, which always gets at least _SHUTDOWN_STEP_LIMIT_S: aclose() takes at most 35 s.
@@ -442,7 +446,16 @@ class NativeBrowserExecutor(Executor):
             self._write_blank_png(filepath)
         else:
             page = await self._current_page(foreground=False)
-            await page.screenshot(path=str(filepath))
+            try:
+                await page.screenshot(path=str(filepath))
+            except Exception as exc:
+                if _NO_PICTURE not in str(exc):
+                    raise
+                # One failed picture must not end the whole task; a second one still does (KAN-641).
+                logger.warning("the browser could not take a screenshot; trying once more: %s", exc)
+                await asyncio.sleep(_NO_PICTURE_WAIT_S)
+                page = await self._current_page(foreground=False)  # the tab may have closed during the wait
+                await page.screenshot(path=str(filepath))
         return CaptureFrame(
             artifact_path=str(filepath),
             width=self._viewport_width,

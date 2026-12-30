@@ -117,6 +117,19 @@ async def test_status_and_report_hold_only_listed_fields(monkeypatch, tmp_path) 
     assert str(tmp_path) not in f"{status} {report} {listed}"
 
 
+@pytest.mark.parametrize("choices", [["Yes, today", "No"], None], ids=["choices", "none"])
+async def test_the_phone_is_told_the_possible_answers_only_when_there_are_some(monkeypatch, tmp_path, choices) -> None:
+    ask = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="When?", tool="ask_user", choices=choices)
+    loop, _ = _setup(monkeypatch, tmp_path, [ask])
+    async with client(pair_device()) as c:
+        run_id = await _start(c)
+        await _step(loop, run_id)
+        waiting = (await _status(c, run_id))["waiting"]
+
+    assert waiting["kind"] == "question" and waiting.get("choices") == choices
+    assert ("choices" in waiting) is bool(choices)
+
+
 async def test_yes_no_and_answer_need_the_question(monkeypatch, tmp_path) -> None:
     loop, executor = _setup(monkeypatch, tmp_path, [PURCHASE])
     async with client(pair_device()) as c:

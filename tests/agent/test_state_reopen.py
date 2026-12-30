@@ -22,6 +22,7 @@ ENDED_VALUES: dict[str, object] = {
     "pause_action": PauseAction(do="press “Send”", yes="press it", named=True),
     "interrupted_from": RunStatus.RUNNING,
     "model_question": "Which account?",
+    "model_choices": ["The work one", "The home one"],
     "stopped_by_person": True,
 }
 
@@ -53,6 +54,7 @@ EXPECTED_ENDING_FIELDS = {
     "pause_action",
     "interrupted_from",
     "model_question",
+    "model_choices",
     "stopped_by_person",
 }
 

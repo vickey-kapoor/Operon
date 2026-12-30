@@ -49,7 +49,7 @@ src/operon/
   clients/       Gemini, Claude and Gemini/Claude Computer Use HTTP clients
   core/          settings, process runtime, paths, URLs, secrets, launch env
   environments/  desktop machine providers (live, sandbox, containers,
-                 OSWorld, WAA, Azure VM, Windows 365) and the guest agent
+                 OSWorld, WAA, Azure VM) and the guest agent
   executor/      browser, Windows desktop, Linux desktop, tools wrapper,
                  structure backends, native upload macro
   models/        Pydantic schemas for state, perception, policy, execution, logs, memory
@@ -74,7 +74,7 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | 1b | `_consume_force_fresh_perception` | When the run record has `force_fresh_perception` set, waits for the UI to settle (1.0 s in a browser, 0.5 s on the desktop; `OPERON_SETTLE_DETECT` swaps the fixed sleep for settle detection), then clears the flag |
 | 2 | `_capture_stage` | `ScreenCaptureService.capture` (`agent/perception/capture.py`) asks the executor for a frame and moves it to `step_N/before.png` |
 | 2b | `_smart_capture_stage` | With `OPERON_SMART_CAPTURE` on, hands the backend, for this screenshot only, the small frames of the last action and a close-up of what changed (`agent/perception/smart_capture.py`), and saves them in the step folder; a failure never fails the step (KAN-571) |
-| 3 | `_consume_override_hint`, `_add_task_note`, `_add_secrets_hint` | Queue advisory text hints for the model: a user correction, `OPERON_TASK_NOTE`, secret names |
+| 3 | `_consume_override_hint`, `_add_secrets_hint` | Queue advisory text hints for the model: a user correction, secret names |
 | 3b | `_planner_stage` | With `OPERON_SUBTASK_PLANNER` on, asks the planner model when due and queues the current subtask as a note |
 | 4 | `_perceive_stage` | `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation. Computer-use backends make the model call here and cache the decision |
 | 5 | `_decide_stage` | `policy_service.choose_action` (computer-use backends return the decision cached in perceive); `_apply_monitor_origin` (monitor origin) |
@@ -155,7 +155,7 @@ Default backend: the Gemini computer-use desktop backend (`desktop_computer_use.
 Executor: `DesktopExecutor` on Windows, `LinuxDesktopExecutor` on an X11 Linux desktop.
 The machine comes from an environment provider (`OPERON_ENVIRONMENT`, default `live`;
 see [environments.md](environments.md)): `live`, `windows-sandbox`, `linux-container`,
-`osworld`, `waa`, `dockur-windows`, `azure-vm`, `windows365`. The loop only sees the executor.
+`osworld`, `waa`, `dockur-windows`, `azure-vm`. The loop only sees the executor.
 
 ### The harness
 
@@ -295,7 +295,7 @@ or edited. It is asked at the start, when the acting model says done, gives up o
 person's correction, message or decision, after 10 steps on one subtask, after two failed actions in a row, and
 after a restart. A done or give-up about a subtask does not end the run unless the planner agrees. While it is
 in charge the Run room shows its subtasks as the plan, the acting model is not asked for a plan of its own
-(`OPERON_RUNNING_PLAN`), `OPERON_PLANNER` is skipped, and the trust gate and intent check also read the current
+(`OPERON_RUNNING_PLAN`), and the trust gate and intent check also read the current
 subtask (it can only make the trust gate ask; the intent check reads it as the agent's own words). At most 40
 calls a run; after 3 failures in a row, or the 40th call, the planner is dropped and the acting model finishes
 the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
@@ -392,7 +392,6 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
   host.json              os, home, cwd (the replay contract)
   displays.json          Windows only: DPI awareness and per-monitor scale
   owner.json             pid, process creation time, host of the owning process
-  plan.json              when OPERON_PLANNER ran (never with OPERON_SUBTASK_PLANNER on)
   efficiency.json        step-efficiency score at the end of the run
   trust_gate_urls.jsonl  URLs the gate judged (only with a domain allowlist, or when typing a stored secret)
   step_N/
@@ -400,7 +399,6 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     computer_use_prompt.txt  computer_use_raw.json  computer_use_parsed.json
     computer_use_answers.json  computer_use_usage.json
     execution_trace.json  progress_trace.json  step_timing.json
-    task_note.txt   (when that feature is on)
     subtask_planner_<call>.json, _prompt.txt, _raw.txt, _usage.json
                      (when OPERON_SUBTASK_PLANNER asked the planner model at this step)
     lesson.json, lesson_prompt.txt, lesson_raw.txt, lesson_usage.json
@@ -495,7 +493,6 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |
 | `OPERON_CAPTURE_BACKEND` | `mss` | Windows: `dxgi` uses GPU Desktop Duplication for the burst screenshot and settle signature; falls back to `mss` (KAN-91) |
-| `OPERON_EXPECT_CHECK` | off | The model writes what it expects after the action; a mismatch is a note, never a retry (KAN-116) |
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_GIVE_UP_LINE` | off | One line telling the native Claude and GPT computer-use models how to give up in words; such a reply ends the run even before any action (KAN-524) |
 | `OPERON_ASK_USER` | off | The model may ask the person a question (`ask_user`); the run pauses (`waiting.kind` `question`) and the answer, never an approval, goes to the model (KAN-575) |
@@ -504,15 +501,12 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_STRUCTURE_READ` | off | `read_controls` alone, with no acting by name (KAN-562) |
-| `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-haiku-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
 | `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
 | `OPERON_LESSONS` / `OPERON_LESSON_MODEL` | off / `gemini-3.5-flash-lite` | A failed run leaves a short masked lesson; later runs that match are sent up to three as notes (KAN-572) |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
-| `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | on | Mark interrupted runs at startup; resume on request |
-| `OPERON_PROGRESS_REVISIT` | off | A repeated action counts as progress only if its after-screen is new; the thin harness only records the loop in `progress_trace.json` |
 | `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all seven | Named risk categories (payment, send, delete, account, install, login, irreversible_submit) need approval |
 | `OPERON_SECRETS` | off | Secrets vault placeholders |
 | `OPERON_AUTO_CONFIRM` | off | `operon run` answers the model's own confirmation (at most 10 per run) |

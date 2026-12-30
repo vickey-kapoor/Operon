@@ -10,7 +10,20 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Removed
+- Five features that were off by default and unused (KAN-568): the one-time plan (`OPERON_PLANNER`), the task
+  note sent with each step (`OPERON_TASK_NOTE`), the expected-change check (`OPERON_EXPECT_CHECK`), the Windows 365
+  environment (`OPERON_ENVIRONMENT=windows365`) and the revisit progress rule (`OPERON_PROGRESS_REVISIT`). Their
+  settings are now ignored (`windows365` is refused as an unknown environment); runs saved before still load,
+  and their costs still count. If you saved `W365_GRAPH_TOKEN` or `W365_GUEST_TOKEN`, delete them yourself: Operon no
+  longer masks or manages them, and `operon keys` no longer knows the names. Remove them from your `.env`, and delete
+  any saved in the OS credential store (service `operon`) with Windows Credential Manager or Keychain. New runs record
+  a different `prompt_fingerprint` although the default prompts did not change. `OPERON_TASK_NOTE_MAX_ITEMS` is gone
+  (the limit is always 8).
+
 ### Changed
+- Home in the Run room looks like a chat: one task box with "+" for files or a folder, Options and the model, three
+  suggestions under it, and your tasks listed by day (KAN-628).
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the
   other choices under Options and the server's real "Ask me" setting (KAN-581).
 - You stay signed in to websites between tasks: browser runs, the chat page and app window included, now use
@@ -19,6 +32,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   model's file tools cannot open the profile folder (KAN-573).
 
 ### Added
+- With `OPERON_ASK_USER=on`, Operon's question can come with 2 to 4 ready-made answers, one button each; you can
+  still type something else, and a picked answer approves no action (KAN-633).
 - A new switch, `OPERON_SMART_CAPTURE` (off by default), waits for a still screen and sends the model small
   frames of what moved and a sharp close-up of what changed (KAN-571).
 - Start and follow browser tasks from your phone, off by default (`OPERON_REMOTE`): a second loopback port for
@@ -31,7 +46,7 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 - CI runs the offline tests on macOS on every pull request, and the merge gate requires them.
 - A macOS test job that GitHub dropped because no Mac was free is re-run automatically, up to 3 times.
 - Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Add files" and "Use a
-  folder" under Options, the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
+  folder" under the "+" in the task box, the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
   files are left out of the cleaned run download. Off by default (KAN-397).
 - See and edit the model's plan before a run starts: the "Show me the plan first" box in the Run room,
   `operon run --review-plan`, or `review_plan` in the API. OKing a plan approves no action (KAN-393).

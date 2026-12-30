@@ -1548,3 +1548,21 @@ def test_kan_515_setup_stops_when_the_locks_opencv_is_another_version(tmp_path: 
     done = setup.run()
     assert done.returncode != 0 and "update OPENCV_VERSION and OPENCV_SHA256" in done.stderr, done.stdout + done.stderr
     assert not [c for c in setup.calls("uv") if " sync " in c or " pip " in c]
+
+
+@posix
+def test_kan_535_a_demo_that_times_out_counts_no_lost_call(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The demo replays a recording: no model call is made, so none can be lost."""
+    fake_docker(world.tmp, monkeypatch)
+    for name in (*runner.MODEL_KEYS, "HF_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    stub = world.tmp / "replay_python"
+    stub.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n", encoding="utf-8")
+    stub.chmod(0o755)
+    assert runner.main(["--demo", "--osworld-repo", str(world.repo), "--vm-image", str(world.tmp / "vm.qcow2"),
+                        "--out", str(world.tmp / "out"), "--work-dir", str(world.tmp / "work"), "--settle-s", "0",
+                        "--task-timeout", "3", "--operon-python", str(stub)]) == 1
+    report = world.report()[0]
+    [row] = report["results"]
+    assert row["status"] == "timed_out" or row["failure_cause"] == "timeout" or "time limit" in str(row.get("error"))
+    assert "lost_calls" not in row and "lost_calls" not in report["summary"]

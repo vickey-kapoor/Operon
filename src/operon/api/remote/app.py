@@ -200,6 +200,8 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     if waiting is not None:
         waiting = {key: waiting.get(key) for key in ("kind", "gate", "reason", "question", "category", "verdict")}
         waiting["pc_only"] = _pc_only(record) is not None
+        if choices := status["waiting"].get("choices"):  # KAN-633: shown as text, no buttons on the phone
+            waiting["choices"] = choices
     keys = (
         "run_id", "intent", "status", "outcome", "done", "over", "state", "state_label", "step_count",
         "max_steps", "permission_mode", "in_takeover",

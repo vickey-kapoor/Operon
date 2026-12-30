@@ -102,6 +102,9 @@ class AgentAction(StrictModel):
     actions: list["AgentAction"] | None = None
     tool: str | None = Field(default=None, min_length=1)
     tool_args: dict[str, Any] | None = None
+    # KAN-633: the model's ready-made answers to its own question. Left out of dumps when there are none, so every
+    # other action is saved and compared as before.
+    choices: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     target_context: TargetSelectionContext | None = None
     # STOP only (KAN-364, OPERON_DONE_PROOF): the steps the model says show its done, as data. The backend
     # cleans them (ints above 0, at most 50); the done-proof check reads them before parsing the prose.
@@ -127,6 +130,10 @@ class AgentAction(StrictModel):
             if (twice := held_key_duplicate(self.modifiers)) is not None:
                 # ["shift", "Shift_L"] is one key twice: it would be pressed twice and released once.
                 raise ValueError(f"modifiers name the same key twice: {twice!r}")
+        # KAN-575: the model's own question is the one wait that names a tool.
+        asks = self.action_type is ActionType.WAIT_FOR_USER and self.tool == "ask_user" and self.tool_args is None
+        if not asks and self.choices is not None:
+            raise ValueError("choices are only valid on the ask_user wait")
         if self.action_type is ActionType.TOOL:
             if self.tool is None:
                 raise ValueError("tool requires the tool's name")
@@ -139,8 +146,6 @@ class AgentAction(StrictModel):
             ):
                 raise ValueError("tool cannot include fields other than tool, tool_args, text and url")
             return self
-        # KAN-575: the model's own question is the one wait that names a tool.
-        asks = self.action_type is ActionType.WAIT_FOR_USER and self.tool == "ask_user" and self.tool_args is None
         if not asks and (self.tool is not None or self.tool_args is not None):
             raise ValueError("tool and tool_args are only valid on a tool action")
 

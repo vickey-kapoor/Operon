@@ -493,7 +493,7 @@ def test_a_run_sets_vision_only_and_reports_under_its_own_model_folder(tmp_path:
     assert code == 0
     env = envs[0]
     assert env["OPERON_ENVIRONMENT"] == "osworld" and env["OPERON_OSWORLD_URL"] == "http://localhost:5000"
-    assert env["OPERON_TOOLS"] == env["OPERON_STRUCTURE"] == env["OPERON_PLANNER"] == "off"
+    assert env["OPERON_TOOLS"] == env["OPERON_STRUCTURE"] == "off"
     assert env["GEMINI_API_BASE_URL"] == "http://127.0.0.1:9"
     assert calls[0][calls[0].index("--max-steps") + 1] == "15"
     report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
@@ -755,7 +755,7 @@ def test_a_planner_run_is_its_own_arm(tmp_path: Path, quick: None, monkeypatch: 
     code, _, envs = planner_run(tmp_path, monkeypatch)
     assert code == 0 and f"planner: {SONNET}" in capsys.readouterr().out
     assert (envs[0]["OPERON_SUBTASK_PLANNER"], envs[0]["OPERON_SUBTASK_PLANNER_MODEL"]) == ("on", SONNET)
-    assert envs[0]["OPERON_PLANNER"] == envs[0]["OPERON_RUNNING_PLAN"] == "off"
+    assert envs[0]["OPERON_RUNNING_PLAN"] == "off"
     [path] = (tmp_path / "out" / f"gemini-planner-{SONNET}").glob("sanity-*.json")
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["planner"] == SONNET and "planner Claude Sonnet 5.5" in report["label"]

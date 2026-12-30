@@ -65,10 +65,8 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
             _merge_usage(part(entry.step_index), usage)
     if not run_dir.exists():
         return parts
-    # The one-shot planner's call belongs to no step (KAN-112).
+    # Runs saved by the removed one-time planner (KAN-568): its call belongs to no step.
     add(None, run_dir / "planner_usage.json")
-    if step_missing_usage(run_dir):  # the planner's sent call that left no usage (KAN-443)
-        part(None).steps_without_usage += 1
     for step in sorted(run_dir.glob("step_*")):
         if step_missing_usage(step):
             part(_step_number(step)).steps_without_usage += 1

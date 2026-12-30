@@ -332,7 +332,7 @@ def test_a_passing_task_is_graded_and_leaves_no_network_log(tmp_path: Path, priv
     env = fake.operon_env
     assert json.loads(env["OPERON_BROWSER_EXTRA_HEADERS"]) == {"X-M2-Admin-Auto-Login": "admin:admin1234"}
     assert Path(env["OPERON_BROWSER_HAR_DIR"]).is_relative_to(private_tmp)
-    assert env["OPERON_PLANNER"] == "off" and env["OPERON_DONE_CHECK"] == "off"
+    assert env["OPERON_DONE_CHECK"] == "off"
     assert "GEMINI_API_KEY" not in fake.checker_env
     everything = "".join(p.read_text(encoding="utf-8", errors="replace")
                          for p in (tmp_path / "out").rglob("*") if p.is_file() and "runs" not in p.parts)
@@ -666,3 +666,13 @@ def test_a_lost_call_counts_against_the_cap(tmp_path: Path, private_tmp: Path) -
     report = json.loads(next(out.rglob("webarena-*.json")).read_text(encoding="utf-8"))
     assert report["budget_stop"] is True and len(report["results"]) == 1 and report["tasks_planned"] == 2
     assert report["results"][0]["cost_usd"] == pytest.approx(0.1) and report["results"][0]["lost_calls"] == 1
+
+
+def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(tmp_path: Path, private_tmp: Path) -> None:
+    """The first task's known $0.10 is under the $0.30 cap; with $0.25 for the call that left no usage it is not."""
+    fake = FakeRun(cost=0.1, timeout=True, state={"status": "running"})
+    _, report, _ = run_main(tmp_path, fake, None, "--limit", "2", "--max-cost-usd", "0.3")
+    assert fake.operon_calls == 1 and report["budget_stop"] is True and report["tasks_planned"] == 2
+    [row] = report["results"]
+    assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (0.1, 1, 0.25)
+    assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == pytest.approx(0.1)

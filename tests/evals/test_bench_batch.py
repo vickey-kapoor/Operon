@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import fnmatch
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +24,7 @@ from evals.bench_batch import (
 )
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+ROOT_EVALS = Path(__file__).resolve().parents[2] / "evals"
 
 
 def _workflow(name: str) -> dict:
@@ -283,7 +286,7 @@ def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
 
 def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
     jobs = _workflow("benchmark.yml")["jobs"]
-    assert jobs["publish-videos"]["needs"] == ["batch-osworld", "batch-mind2web", "batch-webarena"]
+    assert jobs["publish-videos"]["needs"] == ["batch-osworld", "batch-webarena"]
     assert jobs["batch-osworld"]["with"]["publish_videos"] == "false"
     # A caller must grant what the called workflow's jobs ask for.
     assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
@@ -291,8 +294,14 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
     assert osworld["jobs"]["bench"]["permissions"] == {"contents": "read"}
     assert "publish_videos != 'false'" in osworld["jobs"]["publish-videos"]["if"]
     text = (WORKFLOWS / "osworld-bench.yml").read_text(encoding="utf-8")
-    assert "name: run-videos-osworld${{ inputs.artifact_suffix }}\n" in text  # still matches 'run-videos-*'
-    assert "--pattern 'run-videos-*'" in (WORKFLOWS / "benchmark.yml").read_text(encoding="utf-8")
+    assert "name: run-videos-osworld${{ inputs.artifact_suffix }}\n" in text  # still matches 'run-videos-osworld*'
+    (script,) = [s["run"] for s in jobs["publish-videos"]["steps"]]
+    patterns = re.findall(r"--pattern '([^']+)'", script)
+    assert patterns == ["run-videos-osworld*", "run-videos-webarena*"]
+    # KAN-408: Mind2Web records live sites, so none of its artifacts may be picked up, with or without a cell suffix.
+    for artifact in ("run-videos-mind2web", "run-videos-mind2web-cell3", "mind2web-run", "mind2web-report-cell1"):
+        assert not any(fnmatch.fnmatchcase(artifact, p) for p in patterns), artifact
+    assert "batch-mind2web" not in json.dumps(jobs["publish-videos"])
 
 
 def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
@@ -460,8 +469,8 @@ def test_mind2web_workflow_models_match_the_registry_and_the_gemini_list() -> No
     from evals.bench_runner import GEMINI_ALIASES
     from evals.mind2web import GEMINI_MODELS, MODEL_LABELS
     text = (WORKFLOWS / "mind2web.yml").read_text(encoding="utf-8")
-    profiles = re.findall(r'case "\$MODEL" in \(([^)]*)\)', text)
-    gemini = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', text)
+    profiles = re.findall(r'case "\$MIND2WEB_MODEL" in \(([^)]*)\)', text)
+    gemini = re.findall(r'case "\$MIND2WEB_GEMINI_MODEL" in \(([^)]*)\)', text)
     assert profiles and gemini
     for allowed in profiles:
         assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(MODEL_LABELS)
@@ -824,13 +833,25 @@ def test_the_bench_workflow_passes_the_gemini_model_to_the_osworld_workflow() ->
 # ---------- KAN-263: the mind2web cell ----------
 
 
+def test_a_mind2web_only_takes_the_start_of_any_frozen_task_id() -> None:
+    ids = json.loads((ROOT_EVALS / "mind2web_tasks.json").read_text(encoding="utf-8"))["tasks"]
+    for task in ids:
+        prefix = task["task_id"][:32]
+        assert parse_line(f"mind2web only={prefix}", 1).only == prefix
+
+
+def test_the_module_docstrings_mind2web_example_names_a_task() -> None:
+    examples = [line.strip() for line in bench_batch.__doc__.splitlines() if line.strip().startswith("mind2web only=")]
+    assert examples and all(parse_line(line, 1).only for line in examples)
+
+
 def test_a_mind2web_cell_and_its_defaults() -> None:
     cell = parse_line("mind2web", 1)
     assert (cell.limit, cell.only, cell.steps, cell.cap) == (25, "", 30, 4.0)
     assert cell.label == "Gemini 3.5 Flash-Lite · Mind2Web · 25 tasks"
     assert parse_line("mind2web limit=5 steps=40 cap=1", 1).label == "Gemini 3.5 Flash-Lite · Mind2Web · 5 tasks · 40 steps"
     assert parse_line("mind2web limit=0", 1).limit == 25
-    assert parse_line("mind2web only=AB12 limit=5", 1).label == "Gemini 3.5 Flash-Lite · Mind2Web · task ab12"
+    assert parse_line("mind2web only=461AB limit=5", 1).label == "Gemini 3.5 Flash-Lite · Mind2Web · task 461ab"
     assert parse_line("mind2web steps=30", 1).label == "Gemini 3.5 Flash-Lite · Mind2Web · 25 tasks"
     assert parse_line("mind2web model=claude-sonnet-5-5", 1).model == "claude-sonnet-5-5"
     assert "Claude" in parse_line("mind2web model=claude-sonnet-5-5", 1).label
@@ -854,6 +875,10 @@ def test_a_mind2web_cell_runs_only_the_default_branch(line) -> None:
     ("mind2web donecheck", "donecheck is for osworld"),
     ("mind2web hybrid", "hybrid is for osworld"),
     ("mind2web only=xyz", "Mind2Web task id"),
+    ("mind2web only=6db4-a0", "1 to 32 hex"),
+    ("mind2web only=6db4a0e346976f2729ba9afcd32089410", "1 to 32 hex"),
+    ("mind2web only=0000", "starts no Mind2Web task id"),
+    ("mind2web only=b4a0", "starts no Mind2Web task id"),
     ("mind2web limit=26", "limit= needs"),
     ("mind2web steps=0", "steps= needs"),
     ("mind2web zoom", "unknown word"),
@@ -880,7 +905,7 @@ def test_the_mind2web_matrix_item_and_the_batch_caps() -> None:
     assert second["cap"] == "4" and second["steps"] == "30"
     assert matrices(parse_batch("grounding"))["mind2web"] == {"include": []}
     with pytest.raises(BatchError, match="add up to"):
-        parse_batch("mind2web\nmind2web only=ab\nmind2web only=cd", 10)
+        parse_batch("mind2web\nmind2web only=6db4\nmind2web only=461a", 10)
 
 
 def test_a_repeated_mind2web_cell_is_refused() -> None:
@@ -1042,8 +1067,12 @@ def test_kan_510_an_old_default_name_next_to_a_registry_model_is_refused(model, 
 _GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("osworld-v2-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
-                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 4), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
+                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 4), ("mind2web.yml", "MIND2WEB_GEMINI_MODEL", 1, 1),
                      ("webarena.yml", "GEMINI_MODEL_ID", 1, 1), ("webgames.yml", "GEMINI_MODEL_ID", 1, 1)]
+
+
+def _model_var(name: str) -> str:
+    return "MIND2WEB_MODEL" if name == "mind2web.yml" else "MODEL"  # KAN-408: Mind2Web's own name
 
 
 def _workflow_lines(name: str, *needles: str) -> list[str]:
@@ -1060,28 +1089,30 @@ def _bash(script: str, **env: str) -> subprocess.CompletedProcess[str]:
 
 @pytest.mark.parametrize(("name", "var", "checks", "runners"), _GEMINI_WORKFLOWS)
 def test_every_model_pair_check_takes_only_the_default_gemini_model(name, var, checks, runners) -> None:
-    lines = _workflow_lines(name, '[ -n "$MODEL" ]', "gemini_model is for Gemini runs")
+    model = _model_var(name)
+    lines = _workflow_lines(name, f'[ -n "${model}" ]', "gemini_model is for Gemini runs")
     assert len(lines) == checks
     for line in lines:
         for gemini_model in ("", bench_runner.DEFAULT_GEMINI_MODEL):
-            done = _bash(line, MODEL="claude-opus-5-5", **{var: gemini_model})
+            done = _bash(line, **{model: "claude-opus-5-5", var: gemini_model})
             assert done.returncode == 0, f"{gemini_model}: {done.stdout}{done.stderr}"
         for gemini_model in ("gemini-3.6-flash", *bench_runner.GEMINI_ALIASES, "gemini-4-carbon"):
-            assert _bash(line, MODEL="claude-opus-5-5", **{var: gemini_model}).returncode == 1, gemini_model
+            assert _bash(line, **{model: "claude-opus-5-5", var: gemini_model}).returncode == 1, gemini_model
 
 
 @pytest.mark.parametrize(("name", "var", "checks", "runners"), _GEMINI_WORKFLOWS)
 def test_kan_510_no_runner_step_passes_a_gemini_model_with_a_registry_model(name, var, checks, runners) -> None:
+    model = _model_var(name)
     lines = _workflow_lines(name, "args+=(--gemini-model")
     assert len(lines) == runners
     for line in lines:
         # OSWorld passes --model on its own line; Mind2Web, WebArena and WebGames use one if/elif line.
         if "args+=(--model" not in line:
-            line = 'if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi\n' + line
+            line = f'if [ -n "${model}" ]; then args+=(--model "${model}"); fi\n' + line
         script = f'args=()\n{line}\necho "${{args[*]}}"'
-        done = _bash(script, MODEL="claude-opus-5-5", **{var: "gemini-3.5-flash"})
+        done = _bash(script, **{model: "claude-opus-5-5", var: "gemini-3.5-flash"})
         assert done.returncode == 0 and done.stdout.strip() == "--model claude-opus-5-5", done.stdout + done.stderr
-        done = _bash(script, MODEL="", **{var: "gemini-3.5-flash"})
+        done = _bash(script, **{model: "", var: "gemini-3.5-flash"})
         assert done.returncode == 0 and done.stdout.strip() == "--gemini-model gemini-3.5-flash", done.stdout + done.stderr
 
 

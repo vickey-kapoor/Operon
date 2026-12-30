@@ -154,7 +154,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
-#       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
+#       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4; only= is 1 to 32 hex characters starting an id in evals/mind2web_tasks.json)
 #       webgames [limit=<0..52>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebGames puzzles, default branch only, no grader; default cap 2)
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web, webarena and webgames cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
@@ -230,7 +230,8 @@ With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); with
 
 - Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, `run-videos-mind2web`, `run-videos-webarena`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
 - GitHub prerelease `videos-<bench|osworld>-<run id>-<attempt>` (job "Keep the run videos"), kept
-  forever, asset names prefixed by the artifact name. A Mind2Web or WebArena run started by hand from its
+  forever, asset names prefixed by the artifact name. OSWorld and WebArena only: Mind2Web records live sites, so its
+  videos are never published to a release and last 14 days (KAN-408). A WebArena run started by hand from its
   own workflow makes no prerelease, so its videos last 14 days.
 - Loom, by hand: ask Claude to download the release asset and upload it with the Atlassian
   connector (`createLoomObjectUpload`, then `publishLoomObject`) into the Loom folder "Operon
@@ -269,6 +270,9 @@ pass rate, and keeps its spend.
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
 
 ## Online-Mind2Web subset (KAN-263)
+
+A hand-started workflow run or a batch cell takes `limit` 0 to 25 (empty or 0: all), `steps` 1 to 200 and `only` of 1 to 32
+hex characters that start a task id in `evals/mind2web_tasks.json`; anything else is refused before any Approve or spend.
 
 `evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
 made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL

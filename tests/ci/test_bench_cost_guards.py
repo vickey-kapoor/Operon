@@ -8,6 +8,7 @@ Offline: the workflows are read as text and single check steps run in bash with 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,6 +34,8 @@ KEY_STEPS = {
 }
 
 _BROWSER = {"MODEL": "", "GEMINI_MODEL_ID": "gemini-3.5-flash-lite", "LIMIT": "", "ONLY": "", "STEPS": "30"}
+_MIND2WEB = {"MIND2WEB_MODEL": "", "MIND2WEB_GEMINI_MODEL": "gemini-3.5-flash-lite", "MIND2WEB_LIMIT": "",
+             "MIND2WEB_ONLY": "", "MIND2WEB_STEPS": "30"}
 _VM = {"LIMIT": "5", "ONLY": "", "MAX_STEPS": "50", "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite",
        "DONE_CHECK": "off"}
 # workflow -> (the free job, its check step, the run cap's variable, the other settings)
@@ -40,7 +43,7 @@ CHECKS = {
     "osworld-bench.yml": ("check", "Check the inputs", "MAX_COST",
                           {**_VM, "HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": ""}),
     "waa-bench.yml": ("check", "Check the inputs", "MAX_COST", {**_VM, "TASK": "run"}),
-    "mind2web.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
+    "mind2web.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _MIND2WEB),
     "webarena.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
     "webgames.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
     "grounding.yml": ("pin-commit", "Check the cost cap", "MAX_COST", {}),
@@ -121,6 +124,69 @@ def test_the_task_cap_reaches_the_runner_only_when_typed(file: str) -> None:
     env = {**_wf(file)["jobs"][job].get("env", {}), **step.get("env", {})}
     assert env["MAX_TASK_COST"] == "${{ inputs.max_task_cost_usd }}"
     assert 'if [ -n "$MAX_TASK_COST" ]; then args+=(--max-task-cost-usd "$MAX_TASK_COST"); fi' in step["run"]
+
+
+_ID32 = "6db4a0e346976f2729ba9afcd3208941"
+
+
+@pytest.mark.parametrize(("var", "value", "error"), [
+    ("MIND2WEB_LIMIT", "", None), ("MIND2WEB_LIMIT", "0", None), ("MIND2WEB_LIMIT", "08", None),
+    ("MIND2WEB_LIMIT", "25", None),
+    *[("MIND2WEB_LIMIT", v, "limit must be a number from 0 to 25")
+      for v in ("26", "99", "100", "-1", "5x", "1\nx", "x\n1", "25\n")],
+    ("MIND2WEB_STEPS", "1", None), ("MIND2WEB_STEPS", "08", None), ("MIND2WEB_STEPS", "200", None),
+    *[("MIND2WEB_STEPS", v, "steps must be a number from 1 to 200")
+      for v in ("", "0", "201", "999", "1000", "30\nx", "x\n30")],
+    ("MIND2WEB_ONLY", "", None), ("MIND2WEB_ONLY", "6db4", None), ("MIND2WEB_ONLY", _ID32, None),
+    *[("MIND2WEB_ONLY", v, "1 to 32 hex characters")
+      for v in (_ID32 + "0", "6db4-a0", "-6db4", "6DB4", "6db4\nx", "x\n6db4", "6db4\n")],
+])
+def test_the_mind2web_settings_are_checked_as_whole_values(var: str, value: str, error: str | None) -> None:
+    done = _check("mind2web.yml", **{"MAX_RUN_COST_USD": "3", var: value})
+    if error is None:
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        assert done.returncode != 0 and "::error::" in done.stdout and error in done.stdout, (value, done.stdout, done.stderr)
+
+
+@pytest.mark.parametrize(("only", "served", "ok", "message"), [
+    ("", "fail", True, ""),
+    ("6db4", "list", True, ""),
+    (_ID32, "list", True, ""),
+    ("0000", "list", False, "only starts no task id"),
+    ("b4a0", "list", False, "only starts no task id"),  # inside an id, not its start
+    ("6db4", "fail", False, "Could not read the task list"),
+    ("6db4", "garbled", False, "Could not read the task list"),
+    ("6db4", "empty", False, "Could not read the task list"),
+])
+def test_an_only_that_names_no_task_is_refused_for_free(tmp_path: Path, only: str, served: str, ok: bool,
+                                                        message: str) -> None:
+    if sys.platform == "win32" or not shutil.which("bash") or not shutil.which("jq"):
+        pytest.skip("needs bash and jq")
+    steps = _wf("mind2web.yml")["jobs"]["check-inputs"]["steps"]
+    step = steps[1]
+    assert step["name"] == "Check that only= names a task"
+    assert step["env"] == {"MAIN_BRANCH": "${{ github.event.repository.default_branch }}"}
+    assert "${{" not in step["run"]
+    body = {"list": (ROOT / "evals" / "mind2web_tasks.json").read_text(encoding="utf-8"),
+            "garbled": "<html>busy</html>", "empty": "", "fail": ""}[served]
+    (tmp_path / "body").write_text(body, encoding="utf-8")
+    curl = tmp_path / "curl"
+    curl.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$HERE/args"\n'
+                    + ("exit 22\n" if served == "fail" else 'cat "$HERE/body"\n'), encoding="utf-8")
+    curl.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "HERE": str(tmp_path), "MIND2WEB_ONLY": only,
+           "MAIN_BRANCH": "main", "GITHUB_REPOSITORY": "o/r"}
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, cwd=tmp_path, capture_output=True, text=True,
+                          timeout=60, check=False)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert message in done.stdout
+    if only:
+        args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
+        assert args[-1] == "https://raw.githubusercontent.com/o/r/main/evals/mind2web_tasks.json"
+        assert "-fsSL" in args and args[args.index("--retry") + 1] == "3"
+    else:
+        assert not (tmp_path / "args").exists()
 
 
 def test_every_cleanup_removes_a_containers_volumes_too() -> None:

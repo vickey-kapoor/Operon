@@ -164,7 +164,8 @@ MODEL_WORKFLOWS = ("osworld-bench", "osworld-full-bench", "osworld-v2-bench", "m
 @pytest.mark.parametrize("name", MODEL_WORKFLOWS)
 def test_each_benchmark_workflow_offers_the_three(name: str) -> None:
     text = (REPO / ".github" / "workflows" / f"{name}.yml").read_text(encoding="utf-8")
-    allowed = [line for line in text.splitlines() if 'case "$MODEL" in' in line]
+    model = "MIND2WEB_MODEL" if name == "mind2web" else "MODEL"  # KAN-408: Mind2Web's own name
+    allowed = [line for line in text.splitlines() if f'case "${model}" in' in line]
     assert allowed and all(HAIKU in line and LUNA in line for line in allowed)
     gemini = [line for line in text.splitlines() if re.search(r'case "\$\w*GEMINI_MODEL\w*" in', line)]
     assert gemini and all(f"| {LITE} " in line or f"({LITE} " in line or f'"" | {LITE}' in line for line in gemini)

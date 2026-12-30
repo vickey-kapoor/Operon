@@ -209,6 +209,8 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     return {
         **{key: status[key] for key in keys},
         "waiting": waiting,
+        # KAN-635: what happened and what to do, sent only for a task that couldn't finish.
+        **({"state_note": status["state_note"]} if status["state"] == "couldnt_finish" else {}),
         "steps": [
             {
                 "step": step["step"],

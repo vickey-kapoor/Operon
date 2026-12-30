@@ -9,7 +9,13 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from operon.models.common import RunFailureCause, RunStatus, StopReason, StrictModel
+from operon.models.common import (
+    ModelErrorKind,
+    RunFailureCause,
+    RunStatus,
+    StopReason,
+    StrictModel,
+)
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
 from operon.models.plan import RunningPlan, SubtaskPlannerState
@@ -109,6 +115,8 @@ class AgentState(StrictModel):
     # runs that did not fail and on runs saved before the field existed.
     failure_cause: RunFailureCause | None = Field(default=None, json_schema_extra={"ending": True})
     failure_detail: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-635: the kind of model error behind an ``api_error``; None when unknown.
+    model_error_kind: ModelErrorKind | None = Field(default=None, json_schema_extra={"ending": True})
     hitl_message: str | None = Field(default=None, description="LLM-generated message shown to the human when a run pauses for intervention")
     force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by a hand-back after a takeover.")
     # Leftover from the full harness. Nothing reads it. Kept so a run saved before

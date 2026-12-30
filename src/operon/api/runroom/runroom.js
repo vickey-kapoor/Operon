@@ -1783,7 +1783,7 @@
   // Updates a row in place, so the keyboard stays on its button.
   function fillRow(row, s) {
     var failed = s.ok === false;
-    row.node.className = "step-row" + (failed ? " bad" : "");
+    row.node.className = "step-row" + (failed ? " bad" : "") + (s.gave_up ? " gave-up" : "");
     row.mark.textContent = failed ? "\u2717" : "\u2713";
     row.said.textContent = failed ? "Failed" : "Done";
     row.label.textContent = plainLabel(s.label);
@@ -3106,6 +3106,8 @@
     // The step row's "Final answer:" line goes only while the page shows those words elsewhere.
     if (answer || (ended && stepLog && stepLog.reportOpen && report)) $("run").setAttribute("data-final", "1");
     else $("run").removeAttribute("data-final");
+    if (failed && onTheCard(run, lastAnswer(rows))) $("run").setAttribute("data-said", "1");
+    else $("run").removeAttribute("data-said");
   }
 
   // The main button first: the report of a finished task, else another try. Moved only when that changes.
@@ -3172,6 +3174,7 @@
     $("run").classList.toggle("ended", false);
     $("run").classList.toggle("no-steps", false);
     $("run").removeAttribute("data-final");
+    $("run").removeAttribute("data-said");
     $("live-keys").hidden = false;
     if (stepLog) stepLog.drawn = null;
   }
@@ -3219,6 +3222,15 @@
     return String(text || "").replace(/\s+/g, " ").trim().replace(/\u2026$/, "").toLowerCase();
   }
 
+  // KAN-635: whether the card above already quotes all of a give-up's reason, so it is not said a second time.
+  function onTheCard(run, said) {
+    var note = run && run.state === "couldnt_finish" && run.state_note;
+    var given = /^\s*Model gave up:\s*/;
+    if (!note || !given.test(String(said || ""))) return false;
+    var reason = plainText(shownAnswer(String(said).replace(given, "")));
+    return !!reason && plainText(note.text).indexOf("\u201c" + reason + "\u201d") >= 0;
+  }
+
   // A run that did not finish: the raw error once, closed, and the model's last words if it does not hold them all.
   function unfinishedWords(sum, state, card) {
     var why = state === "couldnt_finish" ? plainText(card.why) : "";
@@ -3234,7 +3246,7 @@
       if (isCut(card.why, ERROR_CUT)) details.appendChild(el("p", "none", "This is only the start."));
       sum.appendChild(details);
     }
-    if (said && !shown) {
+    if (said && !shown && !onTheCard(lastRun, card.final_answer)) {
       sum.appendChild(el("h2", null, "What Operon said last"));
       sum.appendChild(el("p", "final-answer", shownAnswer(card.final_answer)));
       if (isCut(card.final_answer, ANSWER_CUT)) {

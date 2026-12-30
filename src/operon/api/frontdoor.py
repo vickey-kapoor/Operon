@@ -1318,6 +1318,9 @@ def format_report(report: dict[str, Any]) -> str:
         f"{report['outcome']}: {report['intent']}",
         report["summary"],
     ]
+    note = report.get("state_note")
+    if report.get("state") == run_state.RunState.COULDNT_FINISH.value and note:
+        lines += [note["title"], note["text"]]  # KAN-635: what happened and what to do, as the Run room says it
     if report.get("final_message"):
         lines.append(f"Last word: {shown_answer(report['final_message'])}")
     facts = [f"mode {report['permission_mode']}"]

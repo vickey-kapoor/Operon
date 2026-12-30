@@ -250,6 +250,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .detail-line { margin: 0; font-size: 13px; color: #5D5D5D; }
 .detail-answer { margin: 0; white-space: pre-wrap; }
 .run[data-final] .step-answer { display: none; }
+.run[data-said] .step-row.gave-up .step-answer { display: none; }
 .thought > summary { cursor: pointer; min-height: 32px; font-size: 13px; color: #5D5D5D; }
 .step-answer { margin: 0; font-size: 14px; white-space: pre-wrap; }
 .thought-text { margin: 6px 0 0; font-size: 13px; color: #5D5D5D; white-space: pre-wrap; }

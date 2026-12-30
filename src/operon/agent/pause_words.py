@@ -5,6 +5,7 @@ Display only: no gate, fingerprint, reason or log reads it. Words that cannot be
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 
 from operon.agent.ask_user import ASK_USER
@@ -30,6 +31,18 @@ _POINTED: dict[ActionType, tuple[str, str, str]] = {
 }
 
 Clean = Callable[[str], str]
+
+
+def show_hidden(text: str, *, keep: str = "") -> str:
+    """``text`` with control, invisible format and line or paragraph separator characters (Unicode Cc, Cf, Zl and
+    Zp) written as escapes, so ESC, backspace or a bidi override cannot erase or reorder what a person reads
+    (KAN-486). The characters in ``keep`` stay as they are."""
+    return "".join(
+        c.encode("unicode_escape").decode("ascii")
+        if c not in keep and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+        else c
+        for c in text
+    )
 
 
 def pause_words(leaves: list[AgentAction], controls: list[AgentAction], clean: Clean) -> PauseAction | None:

@@ -14,11 +14,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from operon.agent.failure_cause import cause_from_state
+from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.agent.failure_cause import DETAIL_LIMIT, cause_from_state
+from operon.agent.pause_words import show_hidden
+from operon.agent.running_plan import saved_words
+from operon.api.answer_text import shown_answer
+from operon.api.plan_view import plan_field
 from operon.core.paths import safe_run_dir
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import WITHHELD, mask_for_api, says_more_than_secrets
 from operon.core.settings import get_settings
-from operon.models.common import RunFailureCause, RunStatus
+from operon.models.common import ModelErrorKind, RunFailureCause, RunStatus
 from operon.models.policy import ActionType
 from operon.store import owner as run_owner
 from operon.store.checkpoints import is_interrupted
@@ -86,6 +92,23 @@ _FAILURES: dict[str, tuple[str, str]] = {
         "limit (setting OPERON_MAX_TASK_MINUTES or OPERON_MAX_STEP_SECONDS) or split the task into smaller ones."),
     RunFailureCause.INTERRUPTED.value: _CLOSED_EARLY,
 }
+# KAN-635: an api_error whose kind is known says it; an unknown kind keeps the API_ERROR words above.
+_MODEL_ERRORS: dict[str, tuple[str, str]] = {
+    ModelErrorKind.KEY_REFUSED.value: (
+        "The AI model refused the key", "Check the API key, then try again."),
+    ModelErrorKind.LIMIT_REACHED.value: (
+        "The AI model said there were too many requests, or a limit is used up",
+        "Wait a few minutes. If it happens again, check the limits of your AI account."),
+    ModelErrorKind.SERVICE_PROBLEM.value: (
+        "The AI model's service is not working right now", "Try again in a few minutes."),
+    ModelErrorKind.NOT_REACHED.value: (
+        "Operon couldn't reach the AI model", "Check the internet connection, then try again."),
+}
+# The model's own words on the card (its reason for giving up, the plan step it was on) are cut here.
+_QUOTE_LIMIT = 200
+_LIMIT_CAUSES = frozenset({
+    RunFailureCause.MAX_STEPS.value, RunFailureCause.TIME_LIMIT.value, RunFailureCause.COST_LIMIT.value})
+_GAVE_UP_SAID = "Operon gave up"  # the title when the card also says why
 # KAN-627: the word-only stop of a run that did act, so the title above would not be true.
 _TALKED_AFTER_ACTING = (
     "Operon stopped acting before the task was done",
@@ -93,7 +116,7 @@ _TALKED_AFTER_ACTING = (
 _NOT_ACTIONS = frozenset({ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER})
 # What the report below also holds, said only when the run saved its own words (``failure_detail``).
 _SEE_BELOW: dict[str, str] = {
-    RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the report below.",
+    RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the report below.",  # KAN-635: only when cut
     RunFailureCause.RUN_CRASHED.value: "The exact error is in the report below.",
     RunFailureCause.TIME_LIMIT.value: "The exact limit is in the report below.",
 }
@@ -190,6 +213,40 @@ def _took_no_action(record: Any) -> bool:
     return complete and not any(_is_real_action(getattr(done, "action", None)) for done in history)
 
 
+def _quoted(text: str) -> tuple[str, bool]:
+    """The model's words as the card may quote them, and whether they were cut: secrets masked, no markdown
+    marks, one line, hidden characters written out. Empty when nothing of them may be shown."""
+    plain = " ".join(shown_answer(mask_for_api(text)).split())
+    plain = show_hidden(mask_for_api(plain) or "")  # again: taking marks out can put a secret back together
+    if not says_more_than_secrets(plain):
+        return "", False
+    if len(plain) <= _QUOTE_LIMIT:
+        return plain, False
+    return plain[: _QUOTE_LIMIT - 1].rstrip() + "…", True
+
+
+def _gave_up_reason(detail: str) -> tuple[str, bool] | None:
+    """The quoted reason in a give-up's saved text (empty when there is none to show) and whether it was cut.
+    None when the text is not a give-up's, so it claims nothing."""
+    words = saved_words(detail).strip()
+    if not words.startswith(GAVE_UP_PREFIX.rstrip()):
+        return None
+    reason = words[len(GAVE_UP_PREFIX.rstrip()):].strip()
+    if reason.rstrip(".").casefold() == "no reason given" or WITHHELD in reason:
+        return "", False
+    said, cut = _quoted(reason)
+    if said and len(detail) >= DETAIL_LIMIT and not cut:  # the saved text itself was cut
+        return f"{said}…", True
+    return said, cut
+
+
+def _plan_step(record: Any) -> str:
+    """The step of the model's plan it was on, quoted like a reason; empty when there is none."""
+    plan = plan_field(record)
+    text = next((step["text"] for step in (plan or {}).get("steps", []) if step["status"] == "now"), "")
+    return _quoted(text)[0] if WITHHELD not in text else ""
+
+
 def _note(
     state: RunState, record: Any, evidence: Evidence, done_checked: bool | None, has_picture: bool,
 ) -> dict[str, str] | None:
@@ -232,14 +289,29 @@ def _note(
             title, text = _FAILURES.get(cause or "", _OTHER)
             if cause == RunFailureCause.MODEL_ONLY_TALKED.value and not _took_no_action(record):
                 title, text = _TALKED_AFTER_ACTING
+            kind = getattr(record, "model_error_kind", None)
+            if cause == RunFailureCause.API_ERROR.value and kind:
+                title, text = _MODEL_ERRORS[kind.value]
+            text = text.replace("{n}", str(record.max_steps))  # before the model's words are added
             detail = getattr(record, "failure_detail", None)
             if cause in _FAILURES:
                 below = _SEE_BELOW.get(cause) if detail else None
             else:  # the report also words a bare stop reason
                 below = _OTHER_DETAILS if detail or record.stop_reason else None
+            if cause == RunFailureCause.MODEL_GAVE_UP.value and detail:
+                reason = _gave_up_reason(detail)
+                if detail == WITHHELD:
+                    below = None
+                elif reason is not None:
+                    said, cut = reason
+                    if said:
+                        title, text = _GAVE_UP_SAID, f"It said: “{said}” {text}"
+                    below = below if cut else None
+            elif cause in _LIMIT_CAUSES and (step := _plan_step(record)):
+                text = f"{text} It was on: “{step}”"
             if below:
                 text = f"{text} {below}"
-        return {"title": title, "text": text.replace("{n}", str(record.max_steps))}
+        return {"title": title, "text": text}
     return None
 
 

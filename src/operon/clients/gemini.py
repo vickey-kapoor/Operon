@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from PIL import Image
 
+from operon.clients.errors import ModelClientError, google_error_code
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.model_calls import ModelCallAttempt, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
@@ -30,7 +31,7 @@ from operon.models.usage import ModelUsage, estimate_usage_cost
 logger = logging.getLogger(__name__)
 
 
-class GeminiClientError(RuntimeError):
+class GeminiClientError(ModelClientError):
     """Raised when Gemini requests or responses are invalid."""
 
 
@@ -213,7 +214,11 @@ class GeminiHttpClient(GeminiClient):
                 if response.status_code != 200:
                     detail = response.text
                     retryable = self._is_retryable_http_error(response.status_code)
-                    last_error = GeminiClientError(f"Gemini HTTP error {response.status_code}: {detail}")
+                    last_error = GeminiClientError(
+                        f"Gemini HTTP error {response.status_code}: {detail}",
+                        status=response.status_code,
+                        error_code=google_error_code(detail),
+                    )
                     delay = (
                         schedule.next_delay(
                             status=response.status_code,
@@ -231,7 +236,7 @@ class GeminiHttpClient(GeminiClient):
                     response_body = response.text
                     break
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
-                last_error = GeminiClientError(f"Gemini request timed out after {hard_timeout} seconds.")
+                last_error = GeminiClientError(f"Gemini request timed out after {hard_timeout} seconds.", timed_out=True)
                 delay = schedule.next_delay()
                 call.record("timeout", wait_s=delay)
                 if delay is None:
@@ -240,7 +245,7 @@ class GeminiHttpClient(GeminiClient):
             except httpx.TransportError as exc:
                 # Connect failures and dropped keep-alive connections (an HTTP/2
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
-                last_error = GeminiClientError(f"Gemini connection failed: {exc!r}")
+                last_error = GeminiClientError(f"Gemini connection failed: {exc!r}", not_connected=True)
                 delay = schedule.next_delay()
                 call.record("connection", wait_s=delay)
                 if delay is None:
@@ -258,7 +263,7 @@ class GeminiHttpClient(GeminiClient):
             response_payload = json.loads(response_body)
         except json.JSONDecodeError as exc:
             call.record("unusable", status=200)
-            raise GeminiClientError("Gemini response was not valid JSON.") from exc
+            raise GeminiClientError("Gemini response was not valid JSON.", status=200) from exc
         try:
             self._last_usage = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
             if self._last_usage is not None:
@@ -335,22 +340,22 @@ class GeminiHttpClient(GeminiClient):
         """Extract the first text part from a Gemini generateContent response."""
         candidates = payload.get("candidates")
         if not isinstance(candidates, list) or not candidates:
-            raise GeminiClientError("Gemini response did not include any candidates.")
+            raise GeminiClientError("Gemini response did not include any candidates.", status=200)
 
         first_candidate = candidates[0]
         content = first_candidate.get("content")
         if not isinstance(content, dict):
-            raise GeminiClientError("Gemini response candidate content was missing.")
+            raise GeminiClientError("Gemini response candidate content was missing.", status=200)
 
         parts = content.get("parts")
         if not isinstance(parts, list) or not parts:
-            raise GeminiClientError("Gemini response candidate parts were missing.")
+            raise GeminiClientError("Gemini response candidate parts were missing.", status=200)
 
         for part in parts:
             if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip():
                 return part["text"]
 
-        raise GeminiClientError("Gemini response did not include a text part.")
+        raise GeminiClientError("Gemini response did not include a text part.", status=200)
 
 
 _MAX_SCREENSHOT_WIDTH = 1280

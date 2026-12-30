@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import ipaddress
 import math
 import os
 import signal
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -333,6 +335,67 @@ class _Interrupts:
             raise KeyboardInterrupt
 
 
+class _Reader:
+    """Every prompt of one ``drive()``, read by ``ask`` on a daemon thread of our own: the pool behind
+    ``asyncio.to_thread`` is joined at exit, so a read nobody answers would hold the process (KAN-634). A prompt
+    nobody waits for any more leaves its read open (``leave``): lines typed then are not used, and the next
+    prompt takes that read over, so two reads never race."""
+
+    def __init__(self, ask: Callable[[str], str], out: Callable[[str], None]) -> None:
+        self._ask, self._out = ask, out
+        self._lock = threading.Lock()
+        self._read: asyncio.Future[str] | None = None
+        self._left = False
+
+    def open(self, prompt: str) -> asyncio.Future[str]:
+        """Show ``prompt``; the future gets the line typed after it."""
+        with self._lock:
+            take_over = self._left and self._read is not None and not self._read.done()
+            self._left = False
+        if take_over and self._read is not None:
+            self._out(prompt)
+            return self._read
+        read: concurrent.futures.Future[str] = concurrent.futures.Future()
+        read.set_running_or_notify_cancel()  # a cancelled wait must not make the thread's result an error
+        self._read = waiting = asyncio.wrap_future(read)
+        waiting.add_done_callback(lambda done: done.cancelled() or done.exception())  # EOF after leave()
+        threading.Thread(target=self._run, args=(prompt, read), daemon=True).start()
+        return waiting
+
+    def leave(self) -> None:
+        with self._lock:
+            self._left = True
+
+    def _run(self, prompt: str, read: concurrent.futures.Future[str]) -> None:
+        try:
+            while True:
+                line = self._ask(prompt)
+                with self._lock:
+                    if not self._left:
+                        break
+                    self._out("Not used: that was typed before a question was asked.")
+                prompt = ""
+        except BaseException as exc:  # Ctrl+C and end of input reach whoever reads the line
+            read.set_exception(exc)
+        else:
+            read.set_result(line)
+
+
+def _terminal_input(prompt: str) -> str:
+    """``input`` read through ``sys.stdin``: on a terminal the builtin holds a C lock while it waits, and a daemon
+    thread left in it stops the process from exiting."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError
+    return line.removesuffix("\n")
+
+
+def _reader(ask: Callable[[str], str] | _Reader) -> _Reader:
+    return ask if isinstance(ask, _Reader) else _Reader(ask, print)
+
+
 _MAX_AUTO_CONFIRMS = 10  # per run, so a model that keeps asking cannot loop forever
 
 
@@ -361,6 +424,7 @@ async def drive(
     Returns ``(exit_code, report)``: 0 succeeded, 1 failed or stopped, 2 left paused
     (a non-interactive terminal with ``leave_paused``, i.e. ``--request``)."""
     out = _nothing_hidden(out)
+    reader = _Reader(ask, out)  # one for the whole run: see _Reader
     if resume_run_id is not None:
         status = await client.resume_interrupted(resume_run_id)
         run_id = status["run_id"]
@@ -425,7 +489,7 @@ async def drive(
                 out(f"Waiting for you, but there is no terminal to ask: {waiting['reason']}. Stopping.")
                 status = await client.stop(run_id)
                 continue
-            status = await _answer(client, run_id, waiting, ask, out, status.get("plan"))
+            status = await _answer(client, run_id, waiting, reader, out, status.get("plan"), poll_s=poll_s)
             continue
         await asyncio.sleep(poll_s)
         status = await client.status(run_id)
@@ -483,13 +547,12 @@ async def _edit_plan(
         return await client.status(run_id)
     lines: list[str] = []
     for number, text in enumerate(steps, 1):
-        reply = (await asyncio.to_thread(
-            ask, shown_lines(f"{number}. {text} (Enter keeps it, - removes it, or type a new step): ")
+        reply = (await _reader(ask).open(shown_lines(f"{number}. {text} (Enter keeps it, - removes it, or type a new step): ")
         )).strip()
         if reply != "-":
             lines.append(reply or text)
     while len(lines) < _MAX_PLAN_STEPS:
-        reply = (await asyncio.to_thread(ask, "Add a step (Enter to finish): ")).strip()
+        reply = (await _reader(ask).open("Add a step (Enter to finish): ")).strip()
         if not reply:
             break
         lines.append(reply)
@@ -509,8 +572,7 @@ async def _answer_plan(
     out(waiting["reason"])
     for number, text in enumerate(steps, 1):
         out(f"  {number}. {text}")
-    reply = (await asyncio.to_thread(
-        ask, "[y] start / [e] edit / type what to change / [t] take over / [s] stop: "
+    reply = (await _reader(ask).open("[y] start / [e] edit / type what to change / [t] take over / [s] stop: "
     )).strip()
     low = reply.lower()
     if low in {"y", "yes", "", "ok", "continue"}:
@@ -525,24 +587,24 @@ async def _answer_plan(
 
 
 async def _answer(
-    client, run_id: str, waiting: dict[str, Any], ask, out, plan: dict[str, Any] | None = None
+    client, run_id: str, waiting: dict[str, Any], ask, out, plan: dict[str, Any] | None = None, *, poll_s: float = 1.0
 ) -> dict[str, Any]:
     kind = waiting["kind"]
     if kind == "plan":
         return await _answer_plan(client, run_id, waiting, ask, out, plan)
     if kind == "takeover":
         out("You are in control: Operon takes no screenshots and makes no model calls.")
-        reply = (await asyncio.to_thread(ask, "Press Enter to hand back (or type a note for Operon, or 's' to stop): ")).strip()
+        reply = (await _reader(ask).open("Press Enter to hand back (or type a note for Operon, or 's' to stop): ")).strip()
         if reply.lower() in {"s", "stop"}:
             return await client.stop(run_id)
         return await client.hand_back(run_id, reply or None)
     if kind == "question":
         return await _answer_question(client, run_id, waiting, ask, out)
     if kind == "gave_up":
-        return await _answer_gave_up(client, run_id, waiting, ask, out)
+        return await _answer_gave_up(client, run_id, waiting, ask, out, poll_s)
     if kind == "interrupted":  # KAN-558: only a resume answers it, and only when asked for
         out(waiting["reason"])
-        reply = (await asyncio.to_thread(ask, "[r] resume from the current screen / [s] stop: ")).strip().lower()
+        reply = (await _reader(ask).open("[r] resume from the current screen / [s] stop: ")).strip().lower()
         if reply in {"r", "resume"}:
             return await _answered(client, run_id, waiting, client.resume_interrupted(run_id), out)
         if reply in {"s", "stop"}:
@@ -550,8 +612,7 @@ async def _answer(
         return await client.status(run_id)  # still interrupted: asked again
     # A gate's reason already says what it wants ("Approval needed ...", "Blocked by policy ...").
     out(waiting["reason"] if kind == "approval" else f"Operon needs you: {waiting['reason']}")
-    reply = (await asyncio.to_thread(
-        ask, "[y] approve / [n] decline / type what to do instead / [t] take over / [s] stop: "
+    reply = (await _reader(ask).open("[y] approve / [n] decline / type what to do instead / [t] take over / [s] stop: "
     )).strip()
     low = reply.lower()
     if low in {"y", "yes", "", "ok", "continue"}:
@@ -569,8 +630,7 @@ async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, ou
     if waiting.get("choices"):  # KAN-633: shown to read, the person still types
         out(f"Possible answers: {' / '.join(waiting['choices'])}")
     out("Don't type a password or code here; use /take and type it on screen.")
-    reply = (await asyncio.to_thread(
-        ask, "Type your answer / Enter to continue without one / /take to take over / /stop to stop: "
+    reply = (await _reader(ask).open("Type your answer / Enter to continue without one / /take to take over / /stop to stop: "
     )).strip()
     low = reply.lower()
     if not reply:
@@ -590,13 +650,25 @@ async def _end(client, run_id: str, waiting: dict[str, Any], out) -> dict[str, A
     return await _answered(client, run_id, waiting, client.end(run_id, waiting.get("question")), out)
 
 
-async def _answer_gave_up(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
+async def _answer_gave_up(
+    client, run_id: str, waiting: dict[str, Any], ask, out, poll_s: float
+) -> dict[str, Any]:
     """Operon gave up and waits (KAN-634): words to try, a takeover, or the end. Nothing is approved."""
     out(f"Operon can't go on. {waiting['reason']}".rstrip())
     if until := waiting.get("until"):
         ends = datetime.fromisoformat(until).astimezone()
         out(f"If nobody helps, this task ends at {ends:%H:%M}.")
-    reply = (await asyncio.to_thread(ask, "Type what to try / takeover / end: ")).strip()
+    reader = _reader(ask)
+    read = reader.open("Type what to try / takeover / end: ")
+    # The wait can end by itself, or be answered on the page or the phone, while the prompt is open.
+    while not (await asyncio.wait([read], timeout=poll_s))[0]:
+        status = await client.status(run_id)
+        now = status.get("waiting")
+        if status["done"] or now is None or now.get("question") != waiting.get("question"):
+            reader.leave()
+            out("\nOperon no longer waits for this answer.")
+            return status
+    reply = read.result().strip()
     low = reply.lower()
     if low in {"takeover", "take over", "/take"}:
         return await _answered(client, run_id, waiting, client.take_over(run_id), out)
@@ -746,7 +818,7 @@ async def _resume(args: argparse.Namespace) -> int:
     previous = signal.signal(signal.SIGINT, interrupts)
     try:
         code, _ = await drive(
-            client, {}, ask=input, interactive=sys.stdin.isatty(), interrupts=interrupts,
+            client, {}, ask=_terminal_input, interactive=sys.stdin.isatty(), interrupts=interrupts,
             leave_paused=bool(args.request), resume_run_id=args.run_id,
         )
         return code
@@ -803,7 +875,7 @@ async def _run(args: argparse.Namespace) -> int:
         code, _ = await drive(
             client,
             payload,
-            ask=input,
+            ask=_terminal_input,
             interactive=sys.stdin.isatty(),
             interrupts=interrupts,
             leave_paused=bool(args.request),

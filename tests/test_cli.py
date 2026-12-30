@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
+import queue
+import select
+import subprocess
+import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
@@ -1449,3 +1456,167 @@ def test_a_bad_key_file_error_holds_nothing_hidden(capsys, tmp_path, command) ->
     assert cli.main([*command, "--api-key-file", path]) != 0
     err = capsys.readouterr().err
     assert "\u202e" not in err and "no\\u202esuch" in err
+
+
+_GAVE_UP = {"kind": "gave_up", "gate": None, "reason": "a robot check", "question": "q1"}
+_OK_WAIT = {"kind": "approval", "gate": "risky", "reason": "Approval needed", "question": "q2"}
+
+
+def _view(waiting=None, *, done=False) -> dict:
+    return {"run_id": "r1", "environment": "browser", "permission_mode": "risky", "recent_steps": [], "done": done,
+            "in_takeover": False, "waiting": waiting}
+
+
+class _WaitingClient(_FakeClient):
+    """Gave up and waits; each later ``status`` is the next of ``then``, a function of the test."""
+
+    def __init__(self, *then) -> None:
+        super().__init__()
+        self.then, self.declined = list(then), []
+
+    async def start(self, payload):
+        return _view(_GAVE_UP)
+
+    async def status(self, run_id):
+        return await self.then.pop(0)()
+
+    async def decline(self, run_id, note, question=None):
+        self.declined.append(note)
+        return _view(done=True)
+
+    async def report(self, run_id):
+        return {"status": "failed"}
+
+
+def _says(view: dict):
+    async def status() -> dict:
+        return view
+
+    return status
+
+
+async def test_a_wait_that_ends_closes_the_open_give_up_prompt() -> None:
+    typed: queue.Queue[str] = queue.Queue()
+    client, lines = _WaitingClient(_says(_view(_GAVE_UP)), _says(_view(done=True))), []
+
+    code, report = await asyncio.wait_for(
+        cli.drive(client, {"intent": "x"}, ask=lambda _: typed.get(), out=lines.append, poll_s=0.01), 10)
+
+    assert (code, report) == (1, {"status": "failed"}) and lines[-1] == "report"
+    assert "\nOperon no longer waits for this answer." in lines
+    typed.put("")  # lets the reading thread go
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["typed-too-early", "typed-after-the-question"])
+async def test_the_next_prompt_takes_over_the_read_left_open(early) -> None:
+    typed: queue.Queue[str] = queue.Queue()
+    asked: list[str] = []
+    lines: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return typed.get()
+
+    def out(line: str) -> None:
+        lines.append(line)
+        if line.startswith("[y] approve"):
+            typed.put("n")
+
+    async def working_and_a_line_is_typed() -> dict:
+        if early:
+            typed.put("")  # Enter: at an approval prompt this would be a yes
+            while not any(line.startswith("Not used") for line in lines):
+                await asyncio.sleep(0.01)
+        return _view()
+
+    client = _WaitingClient(_says(_view()), working_and_a_line_is_typed, _says(_view(_OK_WAIT)))
+
+    await asyncio.wait_for(cli.drive(client, {"intent": "x"}, ask=ask, out=out, poll_s=0.01), 10)
+
+    assert client.approved == 0 and client.declined == [None]
+    assert any(line.startswith("Not used") for line in lines) is early
+    assert len(asked) == (2 if early else 1)  # one reader: a second read only after a line was dropped
+
+
+def test_the_terminal_read_is_like_input(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO("try this\n"))
+
+    assert cli._terminal_input("Type: ") == "try this" and capsys.readouterr().out == "Type: "
+    with pytest.raises(EOFError):
+        cli._terminal_input("Type: ")
+
+
+async def test_end_of_input_at_the_give_up_prompt_still_raises() -> None:
+    def ask(prompt: str) -> str:
+        raise EOFError
+
+    with pytest.raises(EOFError):
+        await cli.drive(_WaitingClient(), {"intent": "x"}, ask=ask, out=lambda _: None, poll_s=0.01)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_operon_run_exits_by_itself_when_the_wait_ends_and_nobody_types(tmp_path) -> None:
+    """A real process on a real terminal: the unanswered ``input()`` must not hold the exit."""
+    import pty
+
+    looks: list[str] = []
+    report = {"status": "failed", "outcome": "Failed", "intent": "x", "summary": "Gave up.",
+              "permission_mode": "risky", "run_dir": "d"}
+
+    class Server(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/health":
+                reply = {}
+            elif self.path.endswith("/report"):
+                reply = report
+            else:
+                looks.append(self.path)
+                reply = _view(_GAVE_UP) if len(looks) < 2 else _view(done=True)
+            self._send(reply)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._send(_view(_GAVE_UP))
+
+        def _send(self, reply):
+            body = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    master, slave = pty.openpty()
+    src = str(Path(cli.__file__).resolve().parents[1])
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from operon.cli import main; sys.exit(main(sys.argv[1:]))",
+         "run", "x", "--request", "--api", f"http://127.0.0.1:{server.server_port}"],
+        stdin=slave, stdout=slave, stderr=slave, cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": src, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
+    )
+    os.close(slave)
+    printed = b""
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:  # Linux: the other end is closed
+                    break
+                if not chunk:
+                    break
+                printed += chunk
+        assert process.wait(timeout=10) == 1, printed
+    finally:
+        process.kill()
+        os.close(master)
+        server.shutdown()
+        server.server_close()
+    text = printed.decode()
+    assert "Type what to try / takeover / end:" in text and "Failed: x" in text and "Fatal Python error" not in text

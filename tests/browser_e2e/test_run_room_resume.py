@@ -61,7 +61,7 @@ def test_an_interrupted_run_resumes_from_the_home_page(tmp_path: Path, site, mon
 
             page.wait_for_url(f"**/app/runs/{run_id}")
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
-            expect(page.locator("#step-counter")).to_contain_text("\u00b7 4 steps")  # the cost follows with the report
+            expect(page.locator("#steps-fold")).to_have_text("Show 4 steps")
             assert model.turns == 2
             assert problems == []
         finally:

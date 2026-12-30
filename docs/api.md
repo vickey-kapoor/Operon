@@ -42,8 +42,10 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `{"text": "...", "question": "<waiting.question>"}` (at most 1000 characters) gives the model your words as your
   message; it approves no action. `approve` continues without an answer, and the model is told so. `decline` works
   too: its note is the answer, and with no note the run continues without one. The run's `hitl_message` is the
-  question, so older clients show it. An answer is saved like a message: don't type a password or code there; in the
-  Run room press Take control and type it on screen.
+  question, so older clients show it. The model may offer ready-made answers (KAN-633): `waiting.choices`, 2 to 4
+  short texts, absent when it offers none. A choice is answered like typed words (`answer` with its text and
+  `waiting.question`) and approves no action. An answer is saved like a message: don't type a password or code there; in the
+  Run room press Take over and type it on screen.
 - **Follow-up (KAN-554).** After a run has ended (done, failed, stopped or at its step limit), start a task with
   `"follow_up_of": "<run_id>"` to say "now also do this". It is a new run with its own logs, limits and gates; the
   earlier run is only read, so it works after a restart. The model is given a short masked record of what the earlier
@@ -183,7 +185,7 @@ GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per st
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}
-POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER); approves nothing
+POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER), typed or one of waiting.choices; approves nothing
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover

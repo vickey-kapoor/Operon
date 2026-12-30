@@ -612,7 +612,7 @@ class PracticeEnv(sanity.SanityEnv):
 def operon_env(url: str, runs_root: str | None, model: str, gemini_model: str = "",
                gemini_base_url: str = "") -> dict[str, str]:
     """``sanity.operon_env`` with the chosen Gemini model."""
-    return desktop_env(SPEC, url, runs_root, model, gemini_model=gemini_model, extra={"OPERON_PLANNER": "off"},
+    return desktop_env(SPEC, url, runs_root, model, gemini_model=gemini_model,
                        gemini_base_url=gemini_base_url)
 
 
@@ -670,7 +670,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 
     return run_suite(SPEC, args, tasks, suite_size=len(suite), model_id=model_id, env_factory=make,
                      run_task=run_task, reserve_usd=sanity.RESERVE_USD, fail_without_score=True,
-                     stop_before=stop_before, amend=amend)
+                     stop_before=stop_before, amend=amend, charge_cut_offs=False)
 
 
 def build_parser() -> argparse.ArgumentParser:

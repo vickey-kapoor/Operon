@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -922,6 +923,23 @@ async def test_a_failed_call_with_no_usage_is_reported_as_a_usage_gap(monkeypatc
     assert not (step_dir / "intent_check_usage.json").exists()
     assert step_missing_usage(step_dir)
     assert state.intent_checks == {"checked": 1, "error": 1}
+
+
+async def test_a_stop_that_cancels_the_call_is_saved_as_a_usage_gap(monkeypatch, tmp_path: Path) -> None:
+    from operon.models.usage import step_missing_usage
+
+    loop, execute, _ = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(asyncio.CancelledError()))
+
+    with pytest.raises(asyncio.CancelledError):
+        await loop.step_run(StepRequest(run_id="run-1"))
+
+    root = Path(loop.run_store.root_dir)
+    (step_dir,) = {p.parent for p in root.glob("run-1/step_*/intent_check.json")}
+    assert "stopped during the call" in (step_dir / "intent_check_raw.txt").read_text(encoding="utf-8")
+    assert (step_dir / "intent_check_prompt.txt").exists()
+    assert not (step_dir / "intent_check_usage.json").exists()
+    assert step_missing_usage(step_dir)
+    assert _executed_types(execute) == []
 
 
 async def test_a_failed_call_that_reported_its_usage_is_not_a_gap(monkeypatch, tmp_path: Path) -> None:

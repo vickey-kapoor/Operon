@@ -37,7 +37,7 @@ def test_the_page_is_served_without_a_key(client: TestClient) -> None:
         resp = client.get(path)
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/html")
-        assert "For example: find the opening hours of the Field Museum" in resp.text
+        assert 'placeholder="Describe a task"' in resp.text
         assert 'id="steps"' in resp.text and 'id="composer"' in resp.text
         assert "Operon can make mistakes. Watch it and step in if needed." in resp.text
         _assert_page_headers(resp)

@@ -64,7 +64,6 @@ def test_the_linux_container_is_linux_whatever_the_setting_says(monkeypatch, set
         ("windows-sandbox", APP_LAUNCH_TARGETS),
         ("dockur-windows", APP_LAUNCH_TARGETS),
         ("azure-vm", APP_LAUNCH_TARGETS),
-        ("windows365", APP_LAUNCH_TARGETS),
     ],
 )
 def test_windows_machines_are_windows_despite_a_leftover_linux_setting(monkeypatch, environment, apps) -> None:

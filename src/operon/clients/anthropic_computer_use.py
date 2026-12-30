@@ -145,5 +145,5 @@ class AnthropicComputerUseHttpClient(AnthropicHttpClient):
             extra_headers={"anthropic-beta": _FALLBACK_BETA},
         )
         if not isinstance(response.get("content"), list):
-            raise AnthropicClientError("Anthropic response missing content list.")
+            raise AnthropicClientError("Anthropic response missing content list.", status=200)
         return response

@@ -18,6 +18,7 @@ from operon.core.secret_text import mask_then_cut
 from operon.models.common import (
     FailureCategory,
     LoopStage,
+    ModelErrorKind,
     RunFailureCause,
     RunStatus,
     StopReason,
@@ -114,6 +115,39 @@ def cause_of_error(exc: BaseException) -> RunFailureCause:
     return RunFailureCause.RUN_CRASHED
 
 
+def kind_of_error(exc: BaseException) -> ModelErrorKind | None:
+    """KAN-635: what a model API error was, or None when unknown.
+
+    Decided by the first error in the chain that carries facts from the client (the HTTP status, no answer in
+    time, no connection; ``operon.clients.errors``). Never from the words of a message.
+    """
+    for item in _chain(exc):
+        status = getattr(item, "status", None)
+        unreached = getattr(item, "timed_out", False) or getattr(item, "not_connected", False)
+        if not _is(item, _API_ERROR_TYPES) or (status is None and not unreached):
+            continue
+        code = getattr(item, "error_code", None)
+        if (
+            status == 401
+            or (status == 400 and code == "API_KEY_INVALID")
+            # A 403 counts only with these two providers' own codes (OpenAI's also means the country). The codes also
+            # cover a model the key may not use and an API that is turned off, so the card says only that the key
+            # was not accepted for this request (api/run_state.py).
+            or (status == 403 and code == "permission_error" and _is(item, frozenset({"AnthropicClientError"})))
+            or (status == 403 and code == "PERMISSION_DENIED"
+                and _is(item, frozenset({"GeminiClientError", "GeminiComputerUseError"})))
+        ):
+            return ModelErrorKind.KEY_REFUSED
+        if status in (402, 429):
+            return ModelErrorKind.LIMIT_REACHED
+        if status is not None and 500 <= status < 600:
+            return ModelErrorKind.SERVICE_PROBLEM
+        if status == 408 or unreached:
+            return ModelErrorKind.NOT_REACHED
+        return None
+    return None
+
+
 def error_text(exc: BaseException) -> str:
     """Short text for an exception: its message, or its type name when it has none."""
     text = str(exc).strip()
@@ -125,14 +159,19 @@ def note_failure(
     *,
     cause: RunFailureCause | None = None,
     detail: str | None = None,
+    error: BaseException | None = None,
 ) -> None:
-    """Record the run's failure cause and text once; an existing cause is never overwritten."""
+    """Record the run's failure cause and text once; an existing cause is never overwritten.
+
+    ``error`` is the exception that ended the run: for an ``api_error`` its kind is saved too."""
     if state.failure_cause is not None:
         return
     if cause is None:
         derived = cause_from_state(RunStatus.FAILED, state.stop_reason)
         cause = RunFailureCause(derived) if derived else RunFailureCause.OTHER
     state.failure_cause = cause
+    if cause is RunFailureCause.API_ERROR and error is not None:
+        state.model_error_kind = kind_of_error(error)
     if detail and detail.strip():
         state.failure_detail = mask_then_cut(detail.strip(), DETAIL_LIMIT)
 

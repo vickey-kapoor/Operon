@@ -66,7 +66,7 @@ DIRECT_READS: dict[str, str] = {
 # Values never written to a run's settings.json or a log.
 SECRET_VARIABLES = frozenset(
     {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "OPERON_PHONE_NOTIFY_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
-     "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN", "OPERON_BROWSER_EXTRA_HEADERS"}
+     "OPERON_BROWSER_EXTRA_HEADERS"}
 )
 
 
@@ -133,7 +133,6 @@ class Settings(BaseModel):
     browser_thinking: str | None = _env_field("OPERON_BROWSER_THINKING", "low")
 
     # --- Harness and policy ---------------------------------------------------------
-    progress_revisit: bool = _env_field("OPERON_PROGRESS_REVISIT", False)
     # Batch-mode browser runs that may step at the same time, each on its own browser (KAN-81).
     parallel_runs: int = _env_field("OPERON_PARALLEL_RUNS", 1)
     # Wait for the screen to stop changing after an action, not a fixed time (KAN-110).
@@ -172,17 +171,9 @@ class Settings(BaseModel):
     dpi_aware: bool = _env_field("OPERON_DPI_AWARE", False)
     # Windows screen capture backend: "mss" (default) or "dxgi" (GPU Desktop Duplication, KAN-91).
     capture_backend: str = _env_field("OPERON_CAPTURE_BACKEND", "mss")
-    # The model says what it expects after each action; a mismatch with the screen is a hint (KAN-116).
-    expect_check: bool = _env_field("OPERON_EXPECT_CHECK", False)
-    # A cheaper model writes a short plan once at task start (KAN-112).
-    planner: bool = _env_field("OPERON_PLANNER", False)
-    # A running note of the task, the plan and the last actions, sent with each step (KAN-102).
-    task_note: bool = _env_field("OPERON_TASK_NOTE", False)
-    task_note_max_items: int = _env_field("OPERON_TASK_NOTE_MAX_ITEMS", 8)
     # On startup, runs the last process left in flight are marked interrupted and can be
     # resumed from the current screen on request (KAN-80). On by default (KAN-558).
     checkpoints: bool = _env_field("OPERON_CHECKPOINTS", True)
-    planner_model: str = _env_field("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite")
     # One independent check of the model's "done": a model that sees the final screen can send
     # the run back to work, at most twice per run (KAN-208).
     # KAN-396: a planner model (Claude) gives the screen model one subtask at a time.
@@ -277,14 +268,6 @@ class Settings(BaseModel):
     azure_local_port: int = _env_field("OPERON_AZURE_LOCAL_PORT", 0)
     azure_start_timeout: int = _env_field("OPERON_AZURE_START_TIMEOUT", 600)
     azure_guest_timeout: int = _env_field("OPERON_AZURE_GUEST_TIMEOUT", 180)
-    # Windows 365 Cloud PC (KAN-80, experimental). The two tokens come from the credential store
-    # (`operon keys set W365_GRAPH_TOKEN`), like the model keys.
-    w365_graph_token: str | None = _env_field("W365_GRAPH_TOKEN")
-    w365_guest_token: str | None = _env_field("W365_GUEST_TOKEN")
-    w365_cloud_pc_id: str = _env_field("OPERON_W365_CLOUD_PC_ID", "")
-    w365_guest_url: str = _env_field("OPERON_W365_GUEST_URL", "")
-    w365_power: bool = _env_field("OPERON_W365_POWER", False)
-    w365_start_timeout: int = _env_field("OPERON_W365_START_TIMEOUT", 300)
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
@@ -575,7 +558,6 @@ class _Parser:
             browser_backend=self.stripped("OPERON_BROWSER_BACKEND", "computer_use"),
             browser_model=self.or_default("OPERON_BROWSER_MODEL", "gemini-3.5-flash-lite"),
             browser_thinking=thinking("OPERON_BROWSER_THINKING"),
-            progress_revisit=self.flag("OPERON_PROGRESS_REVISIT", "off"),
             parallel_runs=max(1, self.number("OPERON_PARALLEL_RUNS", "1", int, fatal=False)),
             settle_detect=self.flag("OPERON_SETTLE_DETECT", "off"),
             browser_profile=self.flag_or_default("OPERON_BROWSER_PROFILE", True),
@@ -596,12 +578,7 @@ class _Parser:
             focus_guard=self.flag("OPERON_FOCUS_GUARD", "off"),
             dpi_aware=self.flag("OPERON_DPI_AWARE", "off"),
             capture_backend=capture_backend,
-            expect_check=self.flag("OPERON_EXPECT_CHECK", "off"),
-            planner=self.flag("OPERON_PLANNER", "off"),
-            task_note=self.flag("OPERON_TASK_NOTE", "off"),
-            task_note_max_items=min(50, max(1, self.number("OPERON_TASK_NOTE_MAX_ITEMS", "8", int, fatal=False))),
             checkpoints=self.flag("OPERON_CHECKPOINTS", "on"),
-            planner_model=self.or_default("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite"),
             subtask_planner=self.flag("OPERON_SUBTASK_PLANNER", "off"),
             subtask_planner_model=self.or_default("OPERON_SUBTASK_PLANNER_MODEL", "claude-haiku-5-5"),
             done_check=self.flag("OPERON_DONE_CHECK", "off"),
@@ -664,12 +641,6 @@ class _Parser:
             azure_local_port=min(65535, max(0, sandbox_int("OPERON_AZURE_LOCAL_PORT", 0))),
             azure_start_timeout=min(3600, max(30, sandbox_int("OPERON_AZURE_START_TIMEOUT", 600))),
             azure_guest_timeout=min(1800, max(10, sandbox_int("OPERON_AZURE_GUEST_TIMEOUT", 180))),
-            w365_graph_token=self.stripped("W365_GRAPH_TOKEN") or None,
-            w365_guest_token=self.stripped("W365_GUEST_TOKEN") or None,
-            w365_cloud_pc_id=self.text("OPERON_W365_CLOUD_PC_ID").strip(),
-            w365_guest_url=self.text("OPERON_W365_GUEST_URL").strip(),
-            w365_power=self.flag("OPERON_W365_POWER"),
-            w365_start_timeout=min(3600, max(5, sandbox_int("OPERON_W365_START_TIMEOUT", 300))),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),

@@ -328,6 +328,14 @@ class _Interrupts:
 _MAX_AUTO_CONFIRMS = 10  # per run, so a model that keeps asking cannot loop forever
 
 
+def _nothing_hidden(out: Callable[[str], None]) -> Callable[[str], None]:
+    """``out`` with hidden characters written out (KAN-635): model, provider and page text can hold ESC or bidi
+    characters that would rewrite the lines above them."""
+    from operon.agent.pause_words import shown_lines
+
+    return lambda line: out(shown_lines(line))
+
+
 async def drive(
     client,
     payload: dict[str, Any],
@@ -344,6 +352,7 @@ async def drive(
 
     Returns ``(exit_code, report)``: 0 succeeded, 1 failed or stopped, 2 left paused
     (a non-interactive terminal with ``leave_paused``, i.e. ``--request``)."""
+    out = _nothing_hidden(out)
     if resume_run_id is not None:
         status = await client.resume_interrupted(resume_run_id)
         run_id = status["run_id"]
@@ -364,7 +373,7 @@ async def drive(
                     from operon.api.answer_text import shown_answer
 
                     line = f'stop "{shown_answer(step["text"])[:80]}"'  # KAN-622: marks off, then the cut
-                out(f"  {step['step']:>3}. {line}{mark}")
+                out(f"  {step['step']:>3}. {' '.join(line.split())}{mark}")  # one step, one line
                 printed = step["step"]
         if status["done"]:
             break
@@ -449,6 +458,7 @@ async def _edit_plan(
     client, run_id: str, steps: list[str], ask, out, question: str | None = None
 ) -> dict[str, Any]:
     """Go through the plan step by step and start with the person's version (KAN-393)."""
+    from operon.agent.pause_words import shown_lines
     from operon.api.frontdoor import FrontDoorError
 
     if not all(steps):
@@ -457,7 +467,7 @@ async def _edit_plan(
     lines: list[str] = []
     for number, text in enumerate(steps, 1):
         reply = (await asyncio.to_thread(
-            ask, f"{number}. {text} (Enter keeps it, - removes it, or type a new step): "
+            ask, shown_lines(f"{number}. {text} (Enter keeps it, - removes it, or type a new step): ")
         )).strip()
         if reply != "-":
             lines.append(reply or text)
@@ -537,6 +547,8 @@ async def _answer(
 async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
     """The model's own question (KAN-575): words answer it, and nothing is approved."""
     out(f"Operon has a question: {waiting['reason']}")
+    if waiting.get("choices"):  # KAN-633: shown to read, the person still types
+        out(f"Possible answers: {' / '.join(waiting['choices'])}")
     out("Don't type a password or code here; use /take and type it on screen.")
     reply = (await asyncio.to_thread(
         ask, "Type your answer / Enter to continue without one / /take to take over / /stop to stop: "
@@ -556,6 +568,13 @@ async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, ou
 
 
 # ── commands ─────────────────────────────────────────────────────────────────
+
+
+def _print_error(command: str, exc: Exception) -> None:
+    """An API's or a provider's error text, with nothing hidden in it (KAN-635)."""
+    from operon.agent.pause_words import shown_lines
+
+    print(shown_lines(f"{command}: {exc}"), file=sys.stderr)
 
 
 def _load_env() -> None:
@@ -639,7 +658,7 @@ async def _runs(args: argparse.Namespace) -> int:
         try:
             runs = await client.interrupted()
         except Exception as exc:  # an unreachable API ends the command
-            print(f"operon runs: {exc}", file=sys.stderr)
+            _print_error("operon runs", exc)
             return 1
         finally:
             await client.close()
@@ -655,11 +674,14 @@ async def _runs(args: argparse.Namespace) -> int:
             {"run_id": s.run_id, "intent": s.intent, "environment": s.environment or "browser", "step_count": s.step_count}
             for s in find_interrupted(runs_dir(), min_age_s=120.0)
         ]
+    from operon.agent.pause_words import KEPT_JOINERS, show_hidden
+
     if not runs:
         print("No interrupted runs.")
         return 0
     for run in runs:
-        print(f"{run['run_id']}  {run['environment']:<7} step {run['step_count']:<3} {run['intent'][:70]}")
+        intent = show_hidden(" ".join(str(run["intent"]).split())[:70], keep=KEPT_JOINERS)
+        print(f"{run['run_id']}  {run['environment']:<7} step {run['step_count']:<3} {intent}")
     print("Resume one with: operon resume <run_id>")
     return 0
 
@@ -684,7 +706,7 @@ async def _resume(args: argparse.Namespace) -> int:
         )
         return code
     except Exception as exc:  # a run that cannot resume ends the command
-        print(f"operon resume: {exc}", file=sys.stderr)
+        _print_error("operon resume", exc)
         return 1
     finally:
         signal.signal(signal.SIGINT, previous)
@@ -743,7 +765,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         return code
     except Exception as exc:  # a refused task or an unreachable API ends the command
-        print(f"operon run: {exc}", file=sys.stderr)
+        _print_error("operon run", exc)
         return 1
     finally:
         signal.signal(signal.SIGINT, previous)

@@ -101,11 +101,18 @@ async function refresh() {
 function render(run) {
   $("run-intent").textContent = run.intent;
   $("run-state").textContent = run.state_label + " (step " + run.step_count + " of " + run.max_steps + ")";
+  const note = run.state_note;
+  $("state-note").hidden = !note;
+  $("state-note-title").textContent = note ? note.title : "";
+  $("state-note-text").textContent = note ? note.text : "";
   const waiting = run.waiting;
   $("waiting").hidden = !waiting;
   if (waiting) {
     question = waiting.question || null;
     $("waiting-reason").textContent = waiting.reason;
+    const choices = waiting.choices || [];
+    $("waiting-choices").hidden = !choices.length;
+    $("waiting-choices").textContent = choices.length ? "Possible answers: " + choices.join(" / ") : "";
     const asked = waiting.kind === "question";
     $("answer-form").hidden = !asked;
     $("yes-no").hidden = asked || !question;

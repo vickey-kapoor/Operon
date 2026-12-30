@@ -526,7 +526,8 @@ def worker() -> int:
         SPEC, args, tasks, suite_size=job["suite_size"], model_id=model_id,
         env_factory=lambda: TaskEnv(task_env, cfg["setup_timeout"], cfg["evaluate_timeout"]),
         run_task=lambda env, task, **dirs: run_task(env, task, cfg, keys, load_task_from_file, **dirs),
-        reserve_usd=cfg["max_task_cost_usd"])
+        reserve_usd=cfg["max_task_cost_usd"],
+        charge_cut_offs=not cfg["demo_recording"])  # the demo replays a recording: there is no model call to lose
     stage.write_text("finished", encoding="utf-8")
     return code
 

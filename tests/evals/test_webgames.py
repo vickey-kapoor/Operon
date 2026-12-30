@@ -115,12 +115,12 @@ def test_list_needs_no_site(tasks_file: Path, capsys) -> None:
 
 
 def test_the_settings_are_set_not_inherited(monkeypatch) -> None:
-    for name in ("OPERON_PLANNER", "OPERON_TRUST_ALLOW_DOMAINS", "OPERON_TRUST_GATE", "OPERON_BENCHMARK",
+    for name in ("OPERON_TRUST_ALLOW_DOMAINS", "OPERON_TRUST_GATE", "OPERON_BENCHMARK",
                  "OPERON_DONE_CHECK", "OPERON_TOOLS", "OPERON_BROWSER_PROFILE", "GEMINI_API_BASE_URL"):
         monkeypatch.setenv(name, "something-else")
     env = w.operon_env("/r")
     assert env["OPERON_TRUST_ALLOW_DOMAINS"] == "127.0.0.1" and env["OPERON_TRUST_GATE"] == "on"
-    assert env["OPERON_PLANNER"] == "off" and env["OPERON_BENCHMARK"] == "on" and env["OPERON_TOOLS"] == "off"
+    assert env["OPERON_BENCHMARK"] == "on" and env["OPERON_TOOLS"] == "off"
     assert env["OPERON_DONE_CHECK"] == "off" and env["OPERON_BROWSER_PROFILE"] == "off"
     assert env["GEMINI_API_BASE_URL"].startswith("https://generativelanguage.googleapis.com/")
 
@@ -604,3 +604,19 @@ def test_a_lost_call_counts_against_the_cap(site_dir: Path, tasks_file: Path, tm
     report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--max-cost-usd", "0.5")
     assert report["budget_stop"] is True and len(report["results"]) == 1 and report["tasks_planned"] == 2
     assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == 0
+
+
+def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    """The first task's known $0.10 is under the $0.30 cap; with $0.25 for the call that left no usage it is not."""
+    saved = fake_operon([None], status="running", cost=0.1)
+
+    def run(cmd, **kwargs):
+        done = saved(cmd, **kwargs)
+        (Path(kwargs["env"]["OPERON_RUNS_ROOT"]) / RUN_ID / "step_2").mkdir()
+        raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout.encode())
+
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--max-cost-usd", "0.3")
+    [row] = report["results"]
+    assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (0.1, 1, 0.25)
+    assert report["budget_stop"] is True and report["tasks_planned"] == 2
+    assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == 0.1

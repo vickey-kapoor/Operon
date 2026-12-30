@@ -178,7 +178,7 @@ def _stop_failed_start(runtime: Any) -> None:
 async def ensure_desktop_provider() -> None:
     """Start the desktop environment off the event loop (KAN-80, KAN-192).
 
-    A billed provider (an Azure VM, a powered Cloud PC) starts on the first desktop request, and its
+    A billed provider (an Azure VM) starts on the first desktop request, and its
     ``check()``/``start()`` can block for minutes. Run in a worker thread, shielded: a cancelled request
     must not abandon the thread mid-start, so the start finishes (or cleans up after itself) on its own.
     The live desktop (the default) starts inline as before, so this is a no-op there."""

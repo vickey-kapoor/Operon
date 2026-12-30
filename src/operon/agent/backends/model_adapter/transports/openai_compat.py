@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from operon.agent.backends.model_adapter.registry import ModelProfile
+from operon.clients.errors import ModelClientError, openai_error_code
 from operon.clients.retry import RetrySchedule, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.secret_text import mask_then_cut
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 _RETRY_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
 
 
-class ModelTransportError(RuntimeError):
+class ModelTransportError(ModelClientError):
     """The request failed, or the reply has no usable message."""
 
 
@@ -85,7 +86,11 @@ class OpenAICompatClient:
                     logger.warning("Retrying OpenAI-compatible request after %s in %.1fs.", words, delay)
                     await pause(delay)
                     continue
-                raise ModelTransportError(f"{self.profile.name}: request failed: {exc}") from exc
+                raise ModelTransportError(
+                    f"{self.profile.name}: request failed: {exc}",
+                    timed_out=kind == "timeout",
+                    not_connected=kind == "connection" and isinstance(exc, httpx.TransportError),
+                ) from exc
             except BaseException as exc:  # a cancel, or an error that is not httpx's
                 call.failed(exc)
                 raise
@@ -103,7 +108,9 @@ class OpenAICompatClient:
                     await pause(delay)
                     continue
                 raise ModelTransportError(
-                    f"{self.profile.name}: HTTP {response.status_code}: {mask_then_cut(response.text, 300)}"
+                    f"{self.profile.name}: HTTP {response.status_code}: {mask_then_cut(response.text, 300)}",
+                    status=response.status_code,
+                    error_code=openai_error_code(response.text),
                 )
             break
         try:
@@ -111,10 +118,13 @@ class OpenAICompatClient:
             message = body["choices"][0]["message"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             call.record("unusable", status=response.status_code)
-            raise ModelTransportError(f"{self.profile.name}: reply has no message: {mask_then_cut(response.text, 300)}") from exc
+            raise ModelTransportError(
+                f"{self.profile.name}: reply has no message: {mask_then_cut(response.text, 300)}",
+                status=response.status_code,
+            ) from exc
         if not isinstance(message, dict):
             call.record("unusable", status=response.status_code)
-            raise ModelTransportError(f"{self.profile.name}: reply message is not an object")
+            raise ModelTransportError(f"{self.profile.name}: reply message is not an object", status=response.status_code)
         call.record("ok", status=response.status_code)
         self._last_usage = self._usage(body.get("usage") or {})
         return body

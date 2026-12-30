@@ -162,19 +162,12 @@ def test_a_started_upload_is_decoded_twice_at_most(runs, monkeypatch, route: str
     assert len(decoded) == 2
 
 
-async def test_files_are_saved_before_the_planner(runs) -> None:
-    loop = _loop(runs)
-    seen: list[list[str]] = []
-
-    async def plan(record) -> None:
-        seen.append([Path(p).read_text(encoding="utf-8") for p in record.task_files])
-
-    loop._write_plan = plan
-    response = await loop.start_run(RunTaskRequest(intent="x", files=_FILES))
-    assert seen == [["private,numbers\n1,2\n"]]
+async def test_files_are_saved_at_the_start_before_any_step(runs) -> None:
+    response = await _loop(runs).start_run(RunTaskRequest(intent="x", files=_FILES))
     saved = await FileBackedRunStore(runs).get_run(response.run_id)
-    assert saved is not None
+    assert saved is not None and saved.step_count == 0
     assert saved.task_files == [str(runs.resolve() / response.run_id / "files" / "data.csv")]
+    assert Path(saved.task_files[0]).read_text(encoding="utf-8") == "private,numbers\n1,2\n"
 
 
 async def test_a_failed_save_fails_the_start(runs) -> None:

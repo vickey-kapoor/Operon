@@ -12,16 +12,16 @@ import pytest
 EVALS = Path(__file__).resolve().parents[2] / "evals"
 
 # The model settings every runner passes to "operon run". One module sets them, so a runner cannot drift.
-MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INTENT_CHECK_MODEL",
+MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_INTENT_CHECK_MODEL",
                   "OPERON_LESSON_MODEL", "OPERON_SUBTASK_PLANNER_MODEL", "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL",
                   "OPENAI_API_BASE_URL", "OPERON_MODEL_PROFILE", "GEMINI_MODEL"}
 # Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE", "OPERON_STRUCTURE_READ",
-    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_PLANNER", "OPERON_GIVE_UP_LINE",
+    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_GIVE_UP_LINE",
     "OPERON_ASK_USER", "OPERON_STUCK_MODEL", "OPERON_LESSONS", "OPERON_BROWSER_PROFILE", "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS",
     "OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS", "OPERON_USE_VERTEX",
-    "OPERON_TASK_NOTE", "OPERON_EXPECT_CHECK", "OPERON_CHANGE_NOTE", "OPERON_BATCH_HINT", "OPERON_LOOP_FLAG",
+    "OPERON_CHANGE_NOTE", "OPERON_BATCH_HINT", "OPERON_LOOP_FLAG",
     "OPERON_KEEP_SCREENSHOTS"}
 
 
@@ -100,8 +100,7 @@ def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkey
     from evals import bench_runner, osworld_full, osworld_v2, sanity
     from operon.core.settings import Settings
 
-    off = {"OPERON_USE_VERTEX": "off", "OPERON_TASK_NOTE": "off", "OPERON_EXPECT_CHECK": "off",
-           "OPERON_CHANGE_NOTE": "off", "OPERON_BATCH_HINT": "off", "OPERON_LOOP_FLAG": "off",
+    off = {"OPERON_USE_VERTEX": "off", "OPERON_CHANGE_NOTE": "off", "OPERON_BATCH_HINT": "off", "OPERON_LOOP_FLAG": "off",
            "OPERON_KEEP_SCREENSHOTS": "0"}
     for name in off:
         monkeypatch.setenv(name, "7" if name == "OPERON_KEEP_SCREENSHOTS" else "true")

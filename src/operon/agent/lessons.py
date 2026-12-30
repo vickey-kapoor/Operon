@@ -74,7 +74,7 @@ class LessonResult:
     prompt: str | None = None
 
 
-def history_of(state: AgentState, plan_steps: list[str], max_items: int) -> str:
+def history_of(state: AgentState) -> str:
     """The run's task note for the prompt. Its inputs are masked first: the note puts each text on one line, where a
     secret with a double space or a line break would no longer match. Raises when the secrets cannot be read."""
     masker = default_masker().model
@@ -87,8 +87,6 @@ def history_of(state: AgentState, plan_steps: list[str], max_items: int) -> str:
         state.step_count,
         actions,
         state.verification_history,
-        plan_steps=[loop_text(step) for step in plan_steps],
-        max_items=max_items,
     )
 
 

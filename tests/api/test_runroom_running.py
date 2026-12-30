@@ -35,7 +35,8 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
   + between("  // ---- finished run", "  function loadReportOnce(")
   + between("  // ---- live view ----", "  // ---- take control and hand back")
-  + between("  function imageRatio(", "  function keyBody(");
+  + between("  function imageRatio(", "  function keyBody(")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 
 let writes = 0;
 function node() {
@@ -66,10 +67,15 @@ const ctx = {
     shownFrame: false, stepNo: 0, stepAt: 0 },
   control: { picture: null },
   inControl: () => !!(ctx.lastRun && ctx.lastRun.in_takeover), drivesLive: () => ctx.inControl(),
-  loadThumb() {},
+  loadThumb() {}, wantShot() {}, document: { activeElement: null }, renderLargeHow() {}, isWide: () => true,
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const run = (extra) => Object.assign({ run_id: "r1", intent: "Find the tower", state: "working", state_label: "Working",
   step_count: 1, environment: "browser", live_view: true, recent_steps: [] }, extra);
@@ -104,10 +110,13 @@ const step = (n, label, extra) => Object.assign({ step: n, label, screenshot_url
   ctx.renderHeader(run({ recent_steps: [step(1, "Visited a.com")] }));
   writes = 0;
   ctx.setText($("headline-text"), ctx.headlineFor(run(), [step(1, "Visited a.com")]));
-  out.again = [writes, $("headline-text").textContent, $("spinner").hidden, $("working-row").hidden,
-    $("step-counter").textContent, $("run-title").hidden];
+  out.again = [writes, $("headline-text").textContent, $("working-row").hidden, $("run-title").hidden,
+    $("run-live").textContent];
+  writes = 0;
+  ctx.renderHeader(run({ recent_steps: [step(1, "Visited a.com")] }));
+  out.same_poll = writes;
   ctx.renderHeader(run({ done: true, state: "finished", state_label: "Finished", step_count: 3 }));
-  out.ended = [$("headline-text").textContent, $("run-title").hidden, $("spinner").hidden, $("step-counter").textContent];
+  out.ended = [$("headline-text").textContent, $("run-title").hidden, $("working-row").hidden, $("run-live").textContent];
 
   out.plain = [labels.click, labels.batch, "Dragged (1, 2) to (3, 4)"].map(ctx.plainLabel);
   const spot = (label) => { const s = ctx.clickSpot(label); return s === undefined ? "none" : s; };
@@ -151,8 +160,8 @@ const step = (n, label, extra) => Object.assign({ step: n, label, screenshot_url
   ];
 
   // A picked step has its own box; a withheld picture leaves it.
-  const made1 = () => ({ setAttribute() {} });
-  const rows = { "1": { key: "1", data: step(1, "Visited a.com"), blobUrl: "blob:one", size, button: made1(), more: {}, tries: 1 } };
+  const made1 = () => ({ setAttribute() {}, classList: { toggle() {} } });
+  const rows = { "1": { key: "1", data: step(1, "Visited a.com"), blobUrl: "blob:one", size, button: made1(), thumb: made1(), more: {}, tries: 1 } };
   ctx.stepLog = { order: ["1"], rows };
   ctx.lastRun = run();
   ctx.pickStep("1");
@@ -274,13 +283,14 @@ def test_the_headline_says_what_is_happening(out: dict) -> None:
     assert "hunter2" not in json.dumps(out["doing"])
     assert out["asks"] == ["Can I take this step?", "Check the plan before Operon starts", "Operon has a question",
                            "This run was cut off by a restart", "Operon needs you"]
-    assert out["others"] == ["You have control", "Never started", "Operon finished this task",
+    assert out["others"] == ["You're in control", "Never started", "Operon finished this task",
                              "This task never started"]
 
 
 def test_the_header_is_written_once_and_an_ended_task_keeps_its_own_words_above(out: dict) -> None:
-    assert out["again"] == [0, "Opening a.com", False, False, " \u00b7 step 1", False]
-    assert out["ended"] == ["Operon finished this task", False, True, " \u00b7 3 steps"]
+    # The bold line says what is happening; the live region says only the state, so a poll reads nothing out.
+    assert out["again"] == [0, "Opening a.com", False, False, "Working"] and out["same_poll"] == 0
+    assert out["ended"] == ["", False, True, "Operon finished this task"]
 
 
 def test_positions_are_read_from_the_feeds_real_labels(out: dict) -> None:
@@ -311,7 +321,7 @@ def test_the_address_says_when_the_site_was_opened(out: dict) -> None:
 def test_a_picked_step_has_its_own_box_and_loses_a_withheld_picture(out: dict) -> None:
     address = "a.com \u00b7 opened in step 1"
     assert out["picked"] == [True, False, "blob:one", False, "", "The screen after step 1",
-                             "Back to live picture", -1, False, address]
+                             "Back to live", -1, False, address]
     assert out["withheld"][2:6] == [
         "", True, "There is no picture for this step. It may be private, or it was not kept.", ""]
     assert out["unpicked"] == [False, True, None, True]
@@ -339,6 +349,7 @@ const src = fs.readFileSync(process.argv[2], "utf8");
 const a = src.indexOf("  var CATEGORY_WORDS"), b = src.indexOf("  function refreshNow()", a);
 let cardTop = -300, still = false, focused = 0, shown = true;
 const scrolls = [];
+const page = { scrollHeight: 2000, clientHeight: 800, getBoundingClientRect: () => ({ top: 0, bottom: 800, height: 800 }) };
 function el(tag, cls, text) {
   let own = text || "";
   return {
@@ -349,31 +360,37 @@ function el(tag, cls, text) {
     get firstChild() { return this.children[0] || null; },
     querySelector() { return null; },
     getBoundingClientRect: () => ({ top: cardTop, bottom: cardTop + 200, height: 200 }),
+    getClientRects: () => (shown ? [1] : []),
     scrollIntoView: (how) => scrolls.push(["card", how]),
   };
 }
 const ctx = {
   el, stepLog: { tail: el("div"), approvalSig: "" }, setTimeout: (fn) => fn(),
-  // The headline sits just above the card.
-  $: (id) => id === "main" ? { getBoundingClientRect: () => ({ top: 0, bottom: 800, height: 800 }) }
-    : { getBoundingClientRect: () => ({ top: cardTop - 50 }), scrollIntoView: (how) => scrolls.push([id, how]),
-      getClientRects: () => (shown ? [1] : []) },
+  // A narrow screen: the page itself scrolls.
+  $: () => page,
   window: { matchMedia: () => ({ matches: still }) },
 };
 vm.createContext(ctx);
 vm.runInContext(src.slice(a, b), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const ask = (question) => ctx.renderTail({ run_id: "r", status: "waiting_for_user", step_count: 1,
   waiting: { kind: "question", reason: "Which?", question } }, []);
 const out = [];
 ask("q1"); ask("q1"); out.push(scrolls.splice(0));
 still = true; ask("q2"); out.push(scrolls.splice(0));
 cardTop = 100; ask("q3"); out.push(scrolls.splice(0));
-cardTop = 20; still = false; ask("q4"); out.push(scrolls.splice(0)); // the card is in view, the question is not
+cardTop = -20; still = false; ask("q4"); out.push(scrolls.splice(0)); // the question at its top is out of view
 // Drawn while the run is not shown: nothing can scroll, and it comes into view once when it is shown again.
 shown = false; ask("q5"); ctx.showUnseenCard(); out.push(scrolls.splice(0));
 shown = true; ctx.showUnseenCard(); ctx.showUnseenCard(); out.push(scrolls.splice(0));
 // A card that has gone meanwhile is not scrolled to.
 shown = false; ask("q6"); ctx.stepLog.tail.children.length = 0; shown = true; ctx.showUnseenCard(); out.push(scrolls.splice(0));
+// A wide screen does not scroll the page: the card is pinned in view.
+page.scrollHeight = 800; cardTop = -300; ask("q7"); out.push(scrolls.splice(0));
 console.log(JSON.stringify({ scrolls: out, focused }));
 """
 
@@ -387,9 +404,9 @@ def test_a_new_card_out_of_view_is_scrolled_to_once_without_taking_the_keyboard(
         encoding="utf-8", check=False,
     )
     assert done.returncode == 0, done.stderr
-    smooth = ["run-headline", {"block": "start", "behavior": "smooth"}]
+    smooth = ["card", {"block": "start", "behavior": "smooth"}]
     assert json.loads(done.stdout) == {
-        "scrolls": [[smooth], [["run-headline", {"block": "start", "behavior": "auto"}]], [], [smooth], [], [smooth], []],
+        "scrolls": [[smooth], [["card", {"block": "start", "behavior": "auto"}]], [], [smooth], [], [smooth], [], []],
         "focused": 0,
     }
 
@@ -402,6 +419,11 @@ const a = src.indexOf("  function pillFor("), b = src.indexOf("  // ---- step lo
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(src.slice(a, b), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 console.log(JSON.stringify(JSON.parse(process.argv[3]).map(
   (label) => ctx.headlineFor({ state: "working" }, [{ label }]))));
 """

@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from operon.agent.perception.screen_diff import SCREEN_CHANGE_THRESHOLD
 from operon.agent.policy import progress_tracker as pt
@@ -21,7 +22,7 @@ from operon.models.execution import (
     ExecutionTrace,
 )
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
-from operon.models.progress import ProgressState
+from operon.models.progress import ProgressState, ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
@@ -54,15 +55,6 @@ def _executed(action: AgentAction, success: bool = True, *, no_progress: bool | 
             final_outcome="done",
         )
     return ExecutedAction(action=action, success=success, detail="ok" if success else "failed", execution_trace=trace)
-
-
-def _screen(tmp_path, name: str, color: tuple[int, int, int]) -> str:
-    """A real after-screenshot on disk: a solid colour, so two colours differ completely."""
-    from PIL import Image
-
-    path = tmp_path / f"{name}.png"
-    Image.new("RGB", (480, 270), color).save(path)
-    return str(path)
 
 
 def _verification(stop: bool = False) -> VerificationResult:
@@ -161,14 +153,12 @@ def test_progress_needs_a_screen_change_and_a_new_action(success, stop, subgoal_
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "Known gap with OPERON_PROGRESS_REVISIT off (the default): meaningful_progress's docstring says a "
-        "repeated action that changes the screen (launch_app Notepad 5x) is not progress, but novelty is read "
-        "from repeated_action_count, which every progress step clears, so each repeat looks new and counts. "
-        "RFC 0003's flag closes it; see the revisit tests below."
+        "Known gap: meaningful_progress's docstring says a repeated action that changes the screen (launch_app "
+        "Notepad 5x) is not progress, but novelty is read from repeated_action_count, which every progress step "
+        "clears, so each repeat looks new and counts. RFC 0003 describes a check for it, removed unused (KAN-568)."
     ),
 )
-def test_repeating_an_action_that_changes_the_screen_still_builds_a_no_progress_streak(monkeypatch) -> None:
-    monkeypatch.delenv("OPERON_PROGRESS_REVISIT", raising=False)
+def test_repeating_an_action_that_changes_the_screen_still_builds_a_no_progress_streak() -> None:
     tracker = pt.ProgressTracker()
     state = _state()
     action = AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad")
@@ -225,146 +215,24 @@ def test_a_type_stopped_before_typing_completes_nothing(finished: bool) -> None:
     assert progress.completed_subgoals == (["type_name"] if finished else [])
 
 
-# --- RFC 0003: OPERON_PROGRESS_REVISIT ----------------------------------------------
-
-# Greys far apart: the screen diff compares grayscale with a 30-level per-pixel threshold.
-WINDOW_A, WINDOW_B, PAGE_1, PAGE_2, PAGE_3 = (230, 230, 230), (40, 40, 40), (10, 10, 10), (120, 120, 120), (240, 240, 240)
-_LAUNCH = AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad")
-_SCROLL = AgentAction(action_type=ActionType.SCROLL, x=600, y=500, scroll_amount=-300)
+# --- runs saved before the RFC 0003 check was removed (KAN-568) ---------------------
 
 
-def _run(tracker, state, action, after_paths, *, subgoal="open notepad", stop_on=None, ratio=0.3):
-    decision = PolicyDecision(action=action, rationale="r", confidence=0.8, active_subgoal=subgoal)
-    traces = []
-    for i, after in enumerate(after_paths, start=1):
-        executed = _executed(action).model_copy(update={"artifact_path": after})
-        traces.append(
-            tracker.update_progress_state(
-                state=state, decision=decision, executed_action=executed, verification=_verification(stop=i == stop_on),
-                recovery=_recovery(), step_index=i, screen_change_ratio=ratio,
-            )
-        )
-    return traces
+def test_a_saved_run_that_holds_the_removed_revisit_fields_still_loads() -> None:
+    progress = ProgressState.model_validate({"no_progress_streak": 2, "action_outcomes": {"launch": ["a.png"]}})
+    trace = ProgressTrace.model_validate({
+        "step_index": 1, "page_signature": "p", "action_signature": "a", "subgoal_signature": "s",
+        "revisited_screen": True, "progress_made": True,
+    })
+    state = AgentState.model_validate({
+        "run_id": "r", "intent": "i", "status": "running", "progress_state": {"action_outcomes": {}},
+    })
 
-
-@pytest.fixture
-def revisit_on(monkeypatch):
-    monkeypatch.setenv("OPERON_PROGRESS_REVISIT", "on")
-
-
-@pytest.mark.parametrize(("value", "on"), [(None, False), ("off", False), ("on", True), ("TRUE", True), ("1", True), ("nope", False)])
-def test_the_revisit_flag_is_off_unless_turned_on(monkeypatch, value, on) -> None:
-    if value is None:
-        monkeypatch.delenv("OPERON_PROGRESS_REVISIT", raising=False)
-    else:
-        monkeypatch.setenv("OPERON_PROGRESS_REVISIT", value)
-    assert pt.progress_revisit_enabled() is on
-
-
-def test_a_relaunch_that_lands_on_a_screen_it_already_produced_is_not_progress(tmp_path, revisit_on) -> None:
-    # Each relaunch flips between two windows: the screen changes every step, but the
-    # screens it lands on repeat (A, B, A, B), which is the runaway RFC 0003 targets.
-    a, b = _screen(tmp_path, "a", WINDOW_A), _screen(tmp_path, "b", WINDOW_B)
-    state = _state()
-
-    traces = _run(pt.ProgressTracker(), state, _LAUNCH, [a, b, a, b])
-
-    assert [t.progress_made for t in traces] == [True, True, False, False]
-    # Step 3 is where the revisit overturns "progress"; by step 4 the relaunch is
-    # already a counted repeat, so today's rule says no progress on its own.
-    assert [t.revisited_screen for t in traces] == [False, False, True, False]
-    assert state.progress_state.no_progress_streak == 2
-
-
-def test_a_repeat_that_reaches_new_screens_keeps_counting(tmp_path, revisit_on) -> None:
-    pages = [_screen(tmp_path, f"p{i}", c) for i, c in enumerate((PAGE_1, PAGE_2, PAGE_3))]
-    state = _state()
-
-    traces = _run(pt.ProgressTracker(), state, _SCROLL, pages, subgoal="scroll to the footer")
-
-    assert [t.progress_made for t in traces] == [True, True, True]
-    assert not any(t.revisited_screen for t in traces)
-    assert state.progress_state.no_progress_streak == 0
-
-
-def test_a_repeat_recovers_when_it_reaches_a_new_screen_after_a_revisit(tmp_path, revisit_on) -> None:
-    # Scroll lands on A, B, back on A (a revisit, no progress), then on a new screen C:
-    # C is progress again, so the repeat guard does not block the next scroll.
-    a, b, c = (_screen(tmp_path, n, col) for n, col in (("a", PAGE_1), ("b", PAGE_2), ("c", PAGE_3)))
-    state = _state()
-
-    traces = _run(pt.ProgressTracker(), state, _SCROLL, [a, b, a, c], subgoal="scroll to the footer")
-
-    assert [t.progress_made for t in traces] == [True, True, False, True]
-    assert [t.revisited_screen for t in traces] == [False, False, True, False]
-    assert state.progress_state.no_progress_streak == 0
-
-
-def test_a_counted_repeat_without_an_earlier_screenshot_keeps_todays_verdict(tmp_path, revisit_on) -> None:
-    # Nothing to compare (earlier screenshots gone): a counted repeat is still not progress.
-    a, b = _screen(tmp_path, "a", WINDOW_A), _screen(tmp_path, "b", WINDOW_B)
-    state = _state()
-    tracker = pt.ProgressTracker()
-    _run(tracker, state, _LAUNCH, [a, b, a])
-    Path(a).unlink()
-    Path(b).unlink()
-
-    [trace] = _run(tracker, state, _LAUNCH, [_screen(tmp_path, "c", PAGE_2)])
-
-    assert not trace.progress_made
-
-
-def test_a_missing_screenshot_never_counts_as_the_same_screen(tmp_path, revisit_on) -> None:
-    a = _screen(tmp_path, "a", WINDOW_A)
-    gone = str(tmp_path / "deleted.png")
-    state = _state()
-
-    # Earlier screen missing, then this screen missing: both fall back to today's rule.
-    traces = _run(pt.ProgressTracker(), state, _LAUNCH, [gone, a, gone])
-
-    assert [t.progress_made for t in traces] == [True, True, True]
-    assert not any(t.revisited_screen for t in traces)
-
-
-def test_the_stop_condition_still_counts_on_a_revisited_screen(tmp_path, revisit_on) -> None:
-    a = _screen(tmp_path, "a", WINDOW_A)
-
-    traces = _run(pt.ProgressTracker(), _state(), _LAUNCH, [a, a], stop_on=2)
-
-    assert traces[1].progress_made and not traces[1].revisited_screen
-
-
-def test_a_new_subgoal_still_counts_on_a_revisited_screen(tmp_path, revisit_on) -> None:
-    a = _screen(tmp_path, "a", WINDOW_A)
-    tracker, state = pt.ProgressTracker(), _state()
-    _run(tracker, state, _LAUNCH, [a], subgoal="open notepad")
-
-    [trace] = _run(tracker, state, _LAUNCH, [a], subgoal="open notepad for the answer")
-
-    assert trace.progress_made and not trace.revisited_screen
-
-
-def test_with_the_flag_off_nothing_is_remembered(tmp_path, monkeypatch) -> None:
-    monkeypatch.delenv("OPERON_PROGRESS_REVISIT", raising=False)
-    a, b = _screen(tmp_path, "a", WINDOW_A), _screen(tmp_path, "b", WINDOW_B)
-    state = _state()
-
-    traces = _run(pt.ProgressTracker(), state, _LAUNCH, [a, b, a, b])
-
-    assert all(t.progress_made for t in traces)  # today's behaviour, the gap above
-    assert state.progress_state.action_outcomes == {}
-
-
-def test_remembered_outcomes_are_bounded() -> None:
-    progress = ProgressState()
-    for i in range(5):
-        pt.ProgressTracker._remember_outcome(progress, "launch", f"shot{i}.png")
-    assert progress.action_outcomes["launch"] == ["shot2.png", "shot3.png", "shot4.png"]
-
-    for i in range(pt.REVISIT_MAX_ACTIONS + 5):
-        pt.ProgressTracker._remember_outcome(progress, f"action{i}", "x.png")
-    assert len(progress.action_outcomes) == pt.REVISIT_MAX_ACTIONS
-    assert "launch" not in progress.action_outcomes  # the least recently used went first
+    assert progress.no_progress_streak == 2 and trace.progress_made
+    assert "action_outcomes" not in state.model_dump(mode="json")["progress_state"]
+    assert "revisited_screen" not in trace.model_dump()
+    with pytest.raises(ValidationError):  # any other unknown key is still refused
+        ProgressState.model_validate({"something_else": 1})
 
 
 def test_the_no_progress_ceiling_stops_the_run() -> None:

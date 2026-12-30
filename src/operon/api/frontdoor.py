@@ -28,6 +28,7 @@ from operon.agent.loop import (
     check_question,
 )
 from operon.agent.loop_flag import loop_flag_text
+from operon.agent.pause_words import shown_lines
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.agent.running_plan import (
     MAX_ANSWER_CHARS,
@@ -566,7 +567,12 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
     asked = getattr(record, "model_question", None)
     if asked:  # KAN-575: answered with words (``answer``), never approved
-        return {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
+        question = {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
+        choices = getattr(record, "model_choices", None)
+        # KAN-633: a choice masking would change is never put on a button.
+        if choices and [mask_for_api(choice) for choice in choices] == choices:
+            question["choices"] = list(choices)
+        return question
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
@@ -1313,7 +1319,15 @@ def format_report(report: dict[str, Any]) -> str:
         f"{report['outcome']}: {report['intent']}",
         report["summary"],
     ]
-    if report.get("final_message"):
+    note = report.get("state_note") if report.get("state") == run_state.RunState.COULDNT_FINISH.value else None
+    quoted = None  # a give-up's reason the note already quotes whole: not printed again
+    if note:
+        reason = run_state.whole_reason(report.get("failure_detail"))
+        quoted = reason if reason and f"“{reason}”" in note["text"] else None
+        if not report.get("failure_detail"):  # no "Why" line to point down to
+            note = run_state.without_below(note, details=not report.get("stop_reason"))
+        lines += [note["title"], note["text"]]  # KAN-635: what happened and what to do, as the Run room says it
+    if report.get("final_message") and not (quoted and run_state.whole_reason(report["final_message"]) == quoted):
         lines.append(f"Last word: {shown_answer(report['final_message'])}")
     facts = [f"mode {report['permission_mode']}"]
     if report.get("model"):
@@ -1334,7 +1348,7 @@ def format_report(report: dict[str, Any]) -> str:
     if report.get("failure_cause"):
         facts.append(f"cause {report['failure_cause']}")
     lines.append(" · ".join(facts))
-    if report.get("failure_detail"):
+    if report.get("failure_detail") and not quoted:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):
         lines.append(str(report["loop_flag"]))
@@ -1346,4 +1360,5 @@ def format_report(report: dict[str, Any]) -> str:
         if plan.get("answer"):
             lines.append(f"  Answer: {shown_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
-    return "\n".join(lines)
+    # Model, provider and page text can hold ESC or bidi characters that would rewrite the lines above them.
+    return shown_lines("\n".join(lines))

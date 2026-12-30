@@ -51,39 +51,38 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
 
-            # 1. The first action waits for approval: the headline asks, the card says why, with Yes and No.
+            # 1. The first action waits for approval: the card asks and says why, with Yes and No.
             card = page.locator(".approve-card")
             expect(card).to_be_visible(timeout=30_000)
             # Built from the server's own words for the held action, not the page's fallback.
-            expect(page.locator("#headline-text")).to_have_text("Can I open 127.0.0.1?")
+            expect(page.locator("#ask-title")).to_have_text("Can I open 127.0.0.1?")
             expect(card.get_by_role("button", name="Yes, open it")).to_be_visible()
             expect(card.locator(".approve-why")).to_contain_text("Approval needed")
             expect(page.locator("#status-pill")).to_have_text("Needs you")
-            expect(page.get_by_placeholder("For example: use metres")).to_be_visible()
+            expect(page.get_by_placeholder("No, do this instead\u2026")).to_be_visible()
             assert model.turns == 1  # the model has planned the first action, nothing has run yet
-            card.get_by_role("button", name="No", exact=True).click()
-            box = card.get_by_label("What should Operon do instead? (optional)")
-            expect(box).to_be_focused()
-            box.fill("a-very-long-word-with-no-break-at-all/" * 6)
+            page.fill("#message-input", "a-very-long-word-with-no-break-at-all/" * 6)
             fits(page, "approval")
+            page.fill("#message-input", "")  # words typed for a No are never sent as anything else
 
             hold.append(1.5)
             card.get_by_role("button", name=re.compile("^Yes")).click()
             expect(page.locator(".answered-line")).to_have_text("You approved. Continuing\u2026")
 
-            # 2. The run goes on and pauses at the next action. Steer it while it waits.
+            # 2. The run goes on and pauses at the next action. Say no, and say what to do instead.
             expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)
             expect(page.locator(".answered-line")).to_have_count(0)
-            page.fill("#message-input", NOTE)
-            page.press("#message-input", "Enter")
-            expect(page.locator("#message-note")).to_have_text("Sent. Operon will read it on its next step.")
-            assert page.input_value("#message-input") == ""
-            turns_before = model.turns
-            expect(page.locator("#headline-text")).to_have_text("Can I click on the page?")
+            expect(page.locator("#ask-title")).to_have_text("Can I click on the page?")
+            page.locator("#history-btn").click()
             page.locator("#settings-btn").click()
             expect(page.locator("#model-line")).to_contain_text(browser_mode_config().primary_model)
             page.locator("#settings-close").click()
-            page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
+            turns_before = model.turns
+            page.fill("#message-input", NOTE)
+            hold.append(1.5)  # so the grey line is seen before the next card
+            page.press("#message-input", "Enter")
+            expect(page.locator(".answered-line")).to_have_text("You said no. Continuing\u2026")
+            expect(page.locator("#message-input")).to_have_value("")
 
             # 3. The next step carries the note to the model; the model's own action is untouched.
             expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)
@@ -96,13 +95,13 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             assert [s["function_call"]["name"] for s in model.served[:3]] == ["navigate", "click_at", "click_at"]
 
             # 4. Stop ends the run and the composer takes a follow-up task (KAN-554).
-            page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#stop-run").click()
+            page.get_by_role("button", name="Stop task", exact=True).click()
             expect(page.locator("#status-pill")).to_have_text("Stopped", timeout=20_000)
             expect(page.locator("#message-input")).to_be_enabled()
-            expect(page.locator("#message-input")).to_have_attribute("placeholder", "Now also do this...")
+            expect(page.locator("#message-input")).to_have_attribute("placeholder", "What should I do next?")
             expect(page.locator("#message-input")).to_have_value("")
-            expect(page.locator("#message-send")).to_have_text("Start follow-up")
+            expect(page.locator("#follow-hint")).to_contain_text("Starts a new task right away.")
             expect(page.locator(".approve-card")).to_have_count(0)
             assert problems == []
         finally:
@@ -154,7 +153,7 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
             page.wait_for_timeout(300)
             expect(page.locator(".approve-card")).to_have_count(0)
             expect(page.locator(".answered-line")).to_have_count(1)
-            expect(page.locator("#headline-text")).not_to_have_text(re.compile(r"^Can I "))  # the old question is gone
+            expect(page.locator("#ask-title")).to_have_count(0)  # the old question is gone
             expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)  # the real next pause
         finally:
             browser.close()
@@ -183,7 +182,7 @@ CARDS = {
 def test_a_new_card_brings_its_question_into_view_on_a_phone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card: str, covered_by: str
 ) -> None:
-    """The headline holds the question: with the page scrolled to the bottom, the new card must bring it back.
+    """The card's title holds the question: with the page scrolled to the bottom, the new card must bring it back.
     Also: the question and blocked cards do not scroll sideways."""
     from playwright.sync_api import expect, sync_playwright
 
@@ -195,9 +194,10 @@ def test_a_new_card_brings_its_question_into_view_on_a_phone(
             page.route("**/app/api/runs/stub-1",
                        lambda route: route.fulfill(json=_stub(waiting[0] if waiting else None)))
             page.goto(f"{url}/app/runs/stub-1#key={KEY}")
-            expect(page.locator("#steps")).to_contain_text("Plan step number 19")
+            expect(page.locator("#plan-box")).to_contain_text("Plan step number 19")
+            page.locator("#plan-count").click()  # the open plan makes the page long enough to scroll
             page.evaluate("document.getElementById('main').scrollTop = 100000")
-            expect(page.locator("#headline-text")).not_to_be_in_viewport()
+            expect(page.locator("#run-title")).not_to_be_in_viewport()
 
             if covered_by != "nothing":  # the run is not shown while the card arrives
                 page.locator("#sidebar-toggle").click()
@@ -209,7 +209,7 @@ def test_a_new_card_brings_its_question_into_view_on_a_phone(
                 page.wait_for_timeout(300)  # the deferred scroll has run, and could not scroll
                 page.locator("#settings-close" if covered_by == "settings" else "#sidebar-toggle").click()
             expect(page.locator(".approve-card")).to_be_visible()
-            expect(page.locator("#headline-text")).to_be_in_viewport(ratio=1)
+            expect(page.locator("#ask-title")).to_be_in_viewport(ratio=1)
             fits(page, card)
         finally:
             browser.close()

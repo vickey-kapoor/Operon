@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.failure_cause import (
+    NO_RUN_BEFORE_LIMIT,
     bench_cause,
     broke_off,
     by_cause,
@@ -41,9 +42,8 @@ _MODELS = json.loads(Path(__file__).with_name("osworld_models.json").read_text(e
 MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
-# Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
+# Operon's own defaults for the done check (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash-lite"
-PLANNER_MODEL = "gemini-3.5-flash-lite"
 INTENT_CHECK_MODEL = "gemini-3.5-flash-lite"  # KAN-407: Operon's own default, never the runner's
 LESSON_MODEL = "gemini-3.5-flash-lite"  # KAN-572: Operon's own default
 SUBTASK_PLANNER_MODEL = "claude-haiku-5-5"  # KAN-396: Operon's own default, never the runner's
@@ -69,12 +69,12 @@ RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
 NO_MODEL_CALL = "No model call"
 
 # Settings every benchmark runner sets for its ``operon run``, whatever the shell holds: a new runner setting is
-# one entry here. KAN-373: the done check and the planner keep Operon's own model defaults. KAN-401: the registry
+# one entry here. KAN-373: the done check keeps Operon's own model default. KAN-401: the registry
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
 # label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
 # KAN-396: nor does it take the shell's choice of the planner model; it runs only when OSWorld's --planner asks (KAN-516).
-# KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
+# KAN-516: the running plan is off the same way (--running-plan turns it on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 # KAN-572: no lesson is written or read, so one task never helps or misleads the next.
@@ -84,8 +84,6 @@ SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
     "OPERON_DONE_CHECK_MODEL": DONE_CHECK_MODEL,
-    "OPERON_PLANNER": "off",
-    "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
     "OPERON_LESSONS": "off",
@@ -113,8 +111,6 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_MAX_TASK_MINUTES": "0",
     "OPERON_MAX_STEP_SECONDS": "0",
     "OPERON_USE_VERTEX": "off",
-    "OPERON_TASK_NOTE": "off",
-    "OPERON_EXPECT_CHECK": "off",
     "OPERON_CHANGE_NOTE": "off",
     "OPERON_BATCH_HINT": "off",
     "OPERON_LOOP_FLAG": "off",
@@ -376,6 +372,35 @@ def capped_cost(row: dict[str, Any]) -> float:
     """What a task counts against a spending cap: its known cost and the most its lost calls can have cost. Never
     a report's ``cost_usd``, which holds only what is known."""
     return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
+
+
+# KAN-535: a flat estimate of what the one model call in flight when a task was cut off cost. Not a limit: a dearer
+# model's call can cost more.
+CUT_OFF_RESERVE_USD = 0.25
+
+
+def call_cut_off(row: dict[str, Any]) -> bool:
+    """A task stopped at the time limit, or with its run still going ("pending" until its first model call is saved):
+    its model call in flight leaves no usage. Not the row's ``cut_off`` mark, which says the task never finished."""
+    return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
+            or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+
+
+def add_cut_off_reserve(row: dict[str, Any]) -> None:
+    """Record on a row a call lost to a kill, at the flat estimate ``CUT_OFF_RESERVE_USD`` (a dearer model's call can
+    cost more): the cap and the report count it, ``cost_usd`` does not. Call it once per row."""
+    row["lost_calls"] = int(_amount(row.get("lost_calls")) or 0) + 1
+    row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
+
+
+# A run in one of these states ended on its own, so no model call was in flight, even if its process then hung.
+ENDED_BY_ITSELF = ("succeeded", "failed")
+
+
+def charge_cut_off(row: dict[str, Any]) -> None:
+    """``add_cut_off_reserve`` on a task row whose call was cut off (``call_cut_off``) and whose run had not ended."""
+    if call_cut_off(row) and row.get("run_status") not in ENDED_BY_ITSELF:
+        add_cut_off_reserve(row)
 
 
 def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1265,7 +1290,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
               run_task: Callable[..., dict[str, Any]],
               after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
               reserve_usd: float = 0.0, fail_without_score: bool = False,
-              stop_before: Callable[[dict[str, str]], bool] | None = None,
+              stop_before: Callable[[dict[str, str]], bool] | None = None, charge_cut_offs: bool = True,
               amend: Callable[[dict[str, Any]], None] | None = None) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
@@ -1273,6 +1298,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
     ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497).
     With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way.
+    ``charge_cut_offs`` off is for a runner that counts its own reserve for a cut-off task (``charge_cut_off``).
     ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
@@ -1337,6 +1363,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                                                    error_at=time.time())
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
+            if charge_cut_offs:
+                charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished scores

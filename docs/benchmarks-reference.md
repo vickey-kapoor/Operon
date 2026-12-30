@@ -113,8 +113,8 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Long suite: 21 multi-app tasks from the /apps/ workspace page (email -> act -> reply), 20-50 steps each
 .venv\Scripts\python -m evals.live_bench --suite long
 .venv\Scripts\python -m evals.local_apps   # serve the local site on :8765 to look at it
-# Perception experiments (KAN-115): the settle, note, planner, expect cell words (batch cells refuse them now) turned on
-# OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE / OPERON_PLANNER / OPERON_EXPECT_CHECK for that cell, e.g. "browser thin dynamic x3 settle note".
+# Perception experiments (KAN-115): the settle and note cell words (batch cells refuse them now) turned on
+# OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE for that cell, e.g. "browser thin dynamic x3 settle note".
 # Dynamic suite (KAN-114): 7 tasks on screens that move (toasts, spinners, errors that vanish, late results),
 # graded from /state (evals/dynamic_apps.py, dynamic_tasks.py). Measures OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE (A/B is KAN-115).
 # In no season. Browser only; run it by hand:
@@ -427,6 +427,11 @@ GPT computer use (KAN-543): each answer is capped at 25,000 output tokens, and e
 (`step_N/model_retries.json`, `model_retries` per task). A call that may have been billed with no usage counts in
 `lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
 process killed while a call is in flight still leaves no record of that call's attempts.
+A task that its runner or suite stopped at its time limit or per-task cap, or whose run never ended, counts one such lost call
+at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). Its row records 1 lost call even when the backend recorded
+none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
+more. A run that had already ended (succeeded or failed) and the free OSWorld 2.0 demo count none. A whole run killed mid-call
+(Ctrl+C, cancel, job kill) still counts none.
 Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model
 calls, retries, timeouts, rate limits and waits from each run's `model_calls.jsonl`, and for a bench error, a timeout or
 a failure the run saved that is not the model's (`evals/failure_cause.py`) when the runner saw it and at which step), and every report `finished_at`. Null means that phase did not happen, the

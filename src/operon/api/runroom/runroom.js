@@ -3227,7 +3227,11 @@
     var note = run && run.state === "couldnt_finish" && run.state_note;
     var given = /^\s*Model gave up:\s*/;
     if (!note || !given.test(String(said || ""))) return false;
-    var reason = plainText(shownAnswer(String(said).replace(given, "")));
+    // The card's quote holds no double quotes (run_state._quoted), so the words are compared the same way.
+    var reason = plainText(shownAnswer(String(said).replace(given, "")))
+      .replace(/[\u201c\u201e\u201f\u301d]/g, "\u2018")
+      .replace(/[\u201d\u301e\u301f\u2033]/g, "\u2019")
+      .replace(/["\uff02]/g, "'");
     return !!reason && plainText(note.text).indexOf("\u201c" + reason + "\u201d") >= 0;
   }
 

@@ -16,7 +16,7 @@ from typing import Any
 
 from operon.agent.done_proof import GAVE_UP_PREFIX
 from operon.agent.failure_cause import DETAIL_LIMIT, cause_from_state
-from operon.agent.pause_words import show_hidden
+from operon.agent.pause_words import KEPT_JOINERS, show_hidden
 from operon.agent.running_plan import saved_words
 from operon.api.answer_text import shown_answer
 from operon.api.plan_view import plan_field
@@ -99,8 +99,10 @@ _FAILURES: dict[str, tuple[str, str]] = {
 }
 # KAN-635: an api_error whose kind is known says it; an unknown kind keeps the API_ERROR words above.
 _MODEL_ERRORS: dict[str, tuple[str, str]] = {
+    # A 403 can also mean a model the key may not use, or an API turned off for it, so the words claim no more.
     ModelErrorKind.KEY_REFUSED.value: (
-        "The AI model refused the key", "Check the API key, then try again."),
+        "The AI model didn't accept the key for this request",
+        "Check the API key and that it may use this model, then try again."),
     ModelErrorKind.LIMIT_REACHED.value: (
         "The AI model said there were too many requests, or a limit is used up",
         "Wait a few minutes. If it happens again, check the limits of your AI account."),
@@ -111,6 +113,15 @@ _MODEL_ERRORS: dict[str, tuple[str, str]] = {
 }
 # The model's own words on the card (its reason for giving up, the plan step it was on) are cut here.
 _QUOTE_LIMIT = 200
+# Those words must not close the card's quote and go on as if Operon said them, so their double quotes become
+# single ones. ``onTheCard`` (runroom.js) does the same before it compares.
+_SINGLE_QUOTES = str.maketrans({
+    **dict.fromkeys("\u201c\u201e\u201f\u301d", "\u2018"),
+    **dict.fromkeys("\u201d\u301e\u301f\u2033", "\u2019"),
+    **dict.fromkeys('"\uff02', "'"),
+})
+# Letters to Unicode that show as nothing (Hangul fillers): a text of only these says nothing.
+_BLANK_LETTERS = str.maketrans("", "", "\u115f\u1160\u3164\uffa0")
 _LIMIT_CAUSES = frozenset({
     RunFailureCause.MAX_STEPS.value, RunFailureCause.TIME_LIMIT.value, RunFailureCause.COST_LIMIT.value})
 _GAVE_UP_SAID = "Operon gave up"  # the title when the card also says why
@@ -220,11 +231,11 @@ def _took_no_action(record: Any) -> bool:
 
 def _quoted(text: str) -> tuple[str, bool]:
     """The model's words as the card may quote them, and whether they were cut: secrets masked, no markdown
-    marks, one line, hidden characters written out. Empty when nothing of them may be shown."""
+    marks, one line, hidden characters written out, no double quotes. Empty when nothing of them may be shown."""
     plain = " ".join(shown_answer(mask_for_api(text)).split())
-    # Masked again: taking marks out can put a secret back together. Emoji and Persian text need the two joiners.
-    plain = show_hidden(mask_for_api(plain) or "", keep="\u200c\u200d")
-    if not says_more_than_secrets(plain):
+    # Masked again: taking marks out can put a secret back together. Quotes change only after the last mask.
+    plain = show_hidden(mask_for_api(plain) or "", keep=KEPT_JOINERS).translate(_SINGLE_QUOTES)
+    if not says_more_than_secrets(plain.translate(_BLANK_LETTERS)):
         return "", False
     if len(plain) <= _QUOTE_LIMIT:
         return plain, False
@@ -261,6 +272,14 @@ def without_below(note: dict[str, str], *, details: bool = True) -> dict[str, st
     for sentence in (*_SEE_BELOW.values(), *([_OTHER_DETAILS] if details else [])):
         text = text.removesuffix(f" {sentence}")
     return {**note, "text": text}
+
+
+def for_phone(note: dict[str, str]) -> dict[str, str]:
+    """``note`` for the phone, which holds nothing "below": a cut reason says where the rest is."""
+    bare = without_below(note)
+    if note["title"] == _GAVE_UP_SAID and note["text"].endswith(_SEE_BELOW[RunFailureCause.MODEL_GAVE_UP.value]):
+        bare["text"] += " The rest is in the Run room on the PC."
+    return bare
 
 
 def _plan_step(record: Any) -> str:

@@ -28,7 +28,7 @@ from operon.agent.loop import (
     check_question,
 )
 from operon.agent.loop_flag import loop_flag_text
-from operon.agent.pause_words import show_hidden
+from operon.agent.pause_words import shown_lines
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.agent.running_plan import (
     MAX_ANSWER_CHARS,
@@ -1361,5 +1361,4 @@ def format_report(report: dict[str, Any]) -> str:
             lines.append(f"  Answer: {shown_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
     # Model, provider and page text can hold ESC or bidi characters that would rewrite the lines above them.
-    # The two joiners stay: emoji and Persian text need them, and they cannot erase or reorder a line.
-    return show_hidden("\n".join(lines).replace("\r\n", "\n"), keep="\n\t\u200c\u200d")
+    return shown_lines("\n".join(lines))

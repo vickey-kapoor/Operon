@@ -211,7 +211,7 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
         "waiting": waiting,
         # KAN-635: what happened and what to do, sent only for a task that couldn't finish.
         # The phone shows no error text, so no sentence may point to it.
-        **({"state_note": run_state.without_below(status["state_note"])} if status["state"] == "couldnt_finish" else {}),
+        **({"state_note": run_state.for_phone(status["state_note"])} if status["state"] == "couldnt_finish" else {}),
         "steps": [
             {
                 "step": step["step"],

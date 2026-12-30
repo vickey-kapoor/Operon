@@ -20,6 +20,8 @@ from operon.models.state import PauseAction
 
 _LIMIT = 60
 _SECRET = "type a saved secret"
+# Emoji and Persian text need these two joiners, and they cannot erase or reorder a line.
+KEPT_JOINERS = "\u200c\u200d"
 
 # action type: (words before a name, words with no name, what a yes does)
 _POINTED: dict[ActionType, tuple[str, str, str]] = {
@@ -43,6 +45,12 @@ def show_hidden(text: str, *, keep: str = "") -> str:
         else c
         for c in text
     )
+
+
+def shown_lines(text: str) -> str:
+    """``text`` of several lines as a terminal may print it: its line breaks and tabs stay, the rest of what is
+    hidden is written out (KAN-635)."""
+    return show_hidden(text.replace("\r\n", "\n"), keep="\n\t" + KEPT_JOINERS)
 
 
 def pause_words(leaves: list[AgentAction], controls: list[AgentAction], clean: Clean) -> PauseAction | None:

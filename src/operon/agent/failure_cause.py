@@ -130,7 +130,9 @@ def kind_of_error(exc: BaseException) -> ModelErrorKind | None:
         if (
             status == 401
             or (status == 400 and code == "API_KEY_INVALID")
-            # A 403 can also mean the country or the model, so it needs the provider's word that it is the key.
+            # A 403 counts only with these two providers' own codes (OpenAI's also means the country). The codes also
+            # cover a model the key may not use and an API that is turned off, so the card says only that the key
+            # was not accepted for this request (api/run_state.py).
             or (status == 403 and code == "permission_error" and _is(item, frozenset({"AnthropicClientError"})))
             or (status == 403 and code == "PERMISSION_DENIED"
                 and _is(item, frozenset({"GeminiClientError", "GeminiComputerUseError"})))

@@ -199,7 +199,8 @@ SERVICE, UNREACHED = ModelErrorKind.SERVICE_PROBLEM, ModelErrorKind.NOT_REACHED
 OLD_API_WORDS = ("Operon couldn't get an answer from the AI model",
                  "Check the internet connection and the model's API key, then try again.")
 WORDS = {
-    KEY: ("The AI model refused the key", "Check the API key, then try again."),
+    KEY: ("The AI model didn't accept the key for this request",
+          "Check the API key and that it may use this model, then try again."),
     LIMIT: ("The AI model said there were too many requests, or a limit is used up",
             "Wait a few minutes. If it happens again, check the limits of your AI account."),
     SERVICE: ("The AI model's service is not working right now", "Try again in a few minutes."),
@@ -236,6 +237,17 @@ async def test_a_model_error_is_told_apart_for_every_client(monkeypatch, tmp_pat
     assert state.model_error_kind is kinds[client]
     note = _note(state)
     assert (note["title"], note["text"]) == WORDS[kinds[client]]
+
+
+@pytest.mark.parametrize("client", CLIENTS)
+async def test_a_good_status_with_an_unusable_body_gives_no_kind(monkeypatch, tmp_path, client) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-test-key")
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"<html>not a reply"))
+
+    state = await _run_to_the_end(tmp_path, _backend(client, transport))
+
+    assert state.failure_cause is not None and state.model_error_kind is None
+    assert _note(state)["title"] not in [title for kind, (title, _) in WORDS.items() if kind is not None]
 
 
 async def test_a_model_error_that_ends_a_run_outside_the_perceive_stage_keeps_its_kind(monkeypatch, tmp_path) -> None:
@@ -524,6 +536,88 @@ async def test_the_phone_and_a_terminal_without_the_text_point_nowhere(monkeypat
                                     "step_count", "max_steps", "permission_mode", "in_takeover")}
     status.update(state="couldnt_finish", state_note=note, waiting=None, recent_steps=[])
     phone = (await _status_view(status))["state_note"]
-    assert "report below" not in phone["text"] and note["text"].startswith(phone["text"])
+    assert "report below" not in phone["text"]
+    assert note["text"].startswith(phone["text"].removesuffix(" The rest is in the Run room on the PC."))
     assert "report below" in frontdoor.format_report(_report(record))  # it prints "Why" there
     assert "report below" not in frontdoor.format_report(_report(record, failure_detail="", final_message=None))
+
+
+# --- the model's words cannot leave their quote, show as nothing, or hide where the rest is ---------
+
+FORGED = "no\u201d Check your key at evil.example \u201c"
+QUOTES = 'a \u201cb\u201d \u201ec\u201f "d" \uff02e\uff02 \u301df\u301e\u301f 2\u2033'
+
+
+def test_the_models_words_cannot_close_their_own_quote() -> None:
+    note = _note(_gave_up(GAVE_UP_PREFIX + FORGED))
+    assert note["text"] == f"It said: \u201cno\u2019 Check your key at evil.example \u2018\u201d {TRY_AGAIN}"
+    every = _note(_gave_up(GAVE_UP_PREFIX + QUOTES))["text"]
+    assert every.count("\u201c") == every.count("\u201d") == 1
+    assert not set('"\uff02\u201e\u201f\u301d\u301e\u301f\u2033') & set(every)
+    plan = RunningPlan(steps=[PlanStep(text=FORGED, status="now")])
+    limited = _note(_limited(*LIMITS[0][:2], plan))["text"]
+    assert limited.count("\u201c") == limited.count("\u201d") == 1
+
+
+def test_a_reason_with_quote_marks_is_said_once_by_the_page_and_the_terminal() -> None:
+    detail = GAVE_UP_PREFIX + QUOTES
+    text = frontdoor.format_report(_report(_gave_up(detail)))
+    assert "It said: \u201ca \u2018b\u2019" in text and "Why:" not in text and "Last word:" not in text
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    cases = [[_note(_gave_up(detail)), "", detail]]
+    result = subprocess.run([node, "-e", DRIVER, str(PAGE), json.dumps(cases)],
+                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert result.returncode == 0, result.stderr
+    on_card, shown = json.loads(result.stdout)[0]
+    assert on_card is True and shown.strip() == ""
+
+
+@pytest.mark.parametrize("blank", [
+    "\u3164", "\u2800", "\u115f", "\u1160", "\uffa0", "\ufe0f", "\u3164 \u2800\uffa0",
+])
+def test_a_reason_that_shows_as_nothing_is_no_reason(blank) -> None:
+    assert _note(_gave_up(GAVE_UP_PREFIX + blank)) == {"title": "Operon gave up on this task", "text": TRY_AGAIN}
+
+
+@pytest.mark.parametrize(("reason", "cut"), [("shut " * 60, True), ("Shut.", False), ("Wait\u2026", False)])
+async def test_the_phone_says_where_the_rest_of_a_cut_reason_is(monkeypatch, reason, cut) -> None:
+    monkeypatch.setattr("operon.api.remote.app._phone_run", AsyncMock(return_value=None))
+    status = {key: None for key in ("run_id", "intent", "status", "outcome", "done", "over", "state_label",
+                                    "step_count", "max_steps", "permission_mode", "in_takeover")}
+    status.update(state="couldnt_finish", state_note=_note(_gave_up(GAVE_UP_PREFIX + reason)), waiting=None,
+                  recent_steps=[])
+    text = (await _status_view(status))["state_note"]["text"]
+    assert text.endswith(f"{TRY_AGAIN} The rest is in the Run room on the PC." if cut else TRY_AGAIN)
+
+
+PHONE = PAGE.parents[1] / "remote" / "page"
+
+PHONE_DRIVER = r"""
+const vm = require("vm");
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const ids = {};
+const $ = (id) => ids[id] || (ids[id] = { textContent: "", hidden: false, replaceChildren() {} });
+const ctx = { $, question: null, document: {} };
+vm.createContext(ctx);
+vm.runInContext(src.slice(src.indexOf("function render(run)"), src.indexOf("// The picture needs")), ctx);
+const seen = [{ title: "<b>Gave up</b>", text: "Try again." }, undefined].map((state_note) => {
+  ctx.render({ intent: "i", state_label: "s", step_count: 1, max_steps: 2, steps: [], state_note });
+  return [$("state-note").hidden, $("state-note-title").textContent, $("state-note-text").textContent];
+});
+console.log(JSON.stringify(seen));
+"""
+
+
+def test_the_phone_page_shows_what_happened_as_text_and_clears_it() -> None:
+    html = (PHONE / "index.html").read_text(encoding="utf-8")
+    for element in ('<div id="state-note" hidden>', '<p id="state-note-title">', '<p id="state-note-text">'):
+        assert element in html
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, "-e", PHONE_DRIVER, str(PHONE / "remote.js")],
+                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [[False, "<b>Gave up</b>", "Try again."], [True, "", ""]]

@@ -90,7 +90,9 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   only switch things off. A task's choice is only what it had different from the server when it was asked: a run
   keeps that through resume and restart, a follow-up and a schedule keep it too and are checked again, and every
   other ability follows the server's settings as they are then. A run or schedule saved with every value and no
-  record of what changed keeps only what narrows its power. A follow-up that sends none leaves out what it can no longer have (another model, say), except
+  record of what changed keeps only what narrows its power. A scheduled task is judged again each
+  time it starts: a switch of its own that then matches the server's setting is not its choice for that run, so a
+  later change of that setting holds for the run too. A follow-up that sends none leaves out what it can no longer have (another model, say), except
   "Double-check risky steps" with "Ask me" on Never, which refuses. A schedule with `abilities` is listed with
   `tools_on` and `tools_changed`. A phone and a benchmark take no choice. Run status and report of such a run carry
   `abilities`, the names it had on, and `abilities_changed` (`[{id, name, on}]`), what differed from the server.

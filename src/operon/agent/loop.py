@@ -60,7 +60,7 @@ from operon.agent.intent_check import (
     check_intent,
 )
 from operon.agent.loop_flag import loop_note, record_loop_flag
-from operon.agent.pause_words import pause_words, show_hidden
+from operon.agent.pause_words import pause_words, show_hidden, shown_lines
 from operon.agent.perception import (
     PerceptionLowQualityError,
     PerceptionService,
@@ -4285,7 +4285,7 @@ class AgentLoop:
             said = ""  # Operon's filler, not a reason of the model's
         return GiveUpWait(
             reason=mask_then_cut(_masked_or_withheld(recovery.message.strip()), DETAIL_LIMIT),
-            said=show_hidden(mask_then_cut(_masked_or_withheld(said), DETAIL_LIMIT), keep="\n\t"),
+            said=shown_lines(mask_then_cut(_masked_or_withheld(said), DETAIL_LIMIT)),
             cause=cause,
             stop_reason=recovery.stop_reason,
             until=_wait_clock() + GIVE_UP_WAIT_S,

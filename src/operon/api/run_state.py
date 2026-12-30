@@ -7,6 +7,7 @@ state was saved), so the list, the header and the report always say the same.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -109,17 +110,19 @@ _MODEL_ERRORS: dict[str, tuple[str, str]] = {
     ModelErrorKind.SERVICE_PROBLEM.value: (
         "The AI model's service is not working right now", "Try again in a few minutes."),
     ModelErrorKind.NOT_REACHED.value: (
-        "Operon couldn't reach the AI model", "Check the internet connection, then try again."),
+        "Operon couldn't reach the AI model, or it didn't answer in time", "Check the internet connection, then try again."),
 }
 # The model's own words on the card (its reason for giving up, the plan step it was on) are cut here.
 _QUOTE_LIMIT = 200
 # Those words must not close the card's quote and go on as if Operon said them, so their double quotes become
-# single ones. ``onTheCard`` (runroom.js) does the same before it compares.
+# single ones, and a run of single ones becomes one. ``onTheCard`` (runroom.js) does the same before it compares.
 _SINGLE_QUOTES = str.maketrans({
-    **dict.fromkeys("\u201c\u201e\u201f\u301d", "\u2018"),
-    **dict.fromkeys("\u201d\u301e\u301f\u2033", "\u2019"),
+    **dict.fromkeys("\u201c\u201e\u201f\u301d\u275d\u2760\u2e42\U0001f676\U0001f678\u00ab", "\u2018"),
+    **dict.fromkeys("\u201d\u301e\u301f\u2033\u275e\u02ba\u02ee\U0001f677\u00bb", "\u2019"),
     **dict.fromkeys('"\uff02', "'"),
 })
+_SINGLES = "'\u2018\u2019\u201a\u201b`\u00b4\u2032\u2035\u02b9\u02bb\u02bc\u02c8\uff07\uff40\u275b\u275c\u275f"
+_QUOTE_RUN = re.compile(f"([{_SINGLES}])[{_SINGLES}]+")  # two in a row read as a double quote
 # Letters to Unicode that show as nothing (Hangul fillers): a text of only these says nothing.
 _BLANK_LETTERS = str.maketrans("", "", "\u115f\u1160\u3164\uffa0")
 _LIMIT_CAUSES = frozenset({
@@ -235,6 +238,7 @@ def _quoted(text: str) -> tuple[str, bool]:
     plain = " ".join(shown_answer(mask_for_api(text)).split())
     # Masked again: taking marks out can put a secret back together. Quotes change only after the last mask.
     plain = show_hidden(mask_for_api(plain) or "", keep=KEPT_JOINERS).translate(_SINGLE_QUOTES)
+    plain = _QUOTE_RUN.sub(r"\1", plain)
     if not says_more_than_secrets(plain.translate(_BLANK_LETTERS)):
         return "", False
     if len(plain) <= _QUOTE_LIMIT:

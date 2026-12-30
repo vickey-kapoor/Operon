@@ -23,9 +23,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ### Changed
 - A task that couldn't finish says what happened and what to do, in the Run room, on the phone and in
-  `operon run`: the model's reason for giving up; whether the AI model did not accept the key, had too many requests or a
-  used-up limit, was not working, or could not be reached; and, at a step, time or dollar limit, the plan step it
-  was on (KAN-635).
+  `operon run`. It gives the model's reason for giving up. When the AI model was the trouble, it says which: the key was
+  not accepted, there were too many requests or a limit was used up, the service was not working, or the model could not
+  be reached or did not answer in time. At a step, time or dollar limit it names the plan step the run was on (KAN-635).
 - Home in the Run room looks like a chat: one task box with "+" for files or a folder, Options and the model, three
   suggestions under it, and your tasks listed by day (KAN-628).
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the

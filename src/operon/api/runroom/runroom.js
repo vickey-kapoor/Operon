@@ -3262,9 +3262,10 @@
     if (!note || !given.test(String(said || ""))) return false;
     // The card's quote holds no double quotes (run_state._quoted), so the words are compared the same way.
     var reason = plainText(shownAnswer(String(said).replace(given, "")))
-      .replace(/[\u201c\u201e\u201f\u301d]/g, "\u2018")
-      .replace(/[\u201d\u301e\u301f\u2033]/g, "\u2019")
-      .replace(/["\uff02]/g, "'");
+      .replace(/[\u201c\u201e\u201f\u301d\u275d\u2760\u2e42\u{1f676}\u{1f678}\u00ab]/gu, "\u2018")
+      .replace(/[\u201d\u301e\u301f\u2033\u275e\u02ba\u02ee\u{1f677}\u00bb]/gu, "\u2019")
+      .replace(/["\uff02]/g, "'")
+      .replace(/(['\u2018\u2019\u201a\u201b`\u00b4\u2032\u2035\u02b9\u02bb\u02bc\u02c8\uff07\uff40\u275b\u275c\u275f])['\u2018\u2019\u201a\u201b`\u00b4\u2032\u2035\u02b9\u02bb\u02bc\u02c8\uff07\uff40\u275b\u275c\u275f]+/g, "$1");
     return !!reason && plainText(note.text).indexOf("\u201c" + reason + "\u201d") >= 0;
   }
 

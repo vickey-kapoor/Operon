@@ -675,7 +675,7 @@ def _checkpoint_client(args: argparse.Namespace, *, resume_id: str | None = None
         try:
             key = _resolve_api_key(args)
         except ValueError as exc:
-            print(f"operon: {exc}", file=sys.stderr)
+            _print_error("operon", exc)
             return None
         return RemoteClient(args.api, key or client_api_key())
     if not get_settings().checkpoints:
@@ -776,7 +776,7 @@ async def _run(args: argparse.Namespace) -> int:
         try:
             key = _resolve_api_key(args)
         except ValueError as exc:
-            print(f"operon run: {exc}", file=sys.stderr)
+            _print_error("operon run", exc)
             return 2
         client = RemoteClient(args.api or get_settings().api_url or _DEFAULT_API, key or client_api_key())
     else:

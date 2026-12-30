@@ -1403,7 +1403,11 @@ async def test_the_live_lines_of_a_run_hold_nothing_hidden() -> None:
             return {"run_id": "r1", "environment": "browser", "permission_mode": "ask", "recent_steps": steps,
                     "done": False, "in_takeover": False, "waiting": waiting, "plan": {"steps": [{"text": BAD}]}}
 
-    replies, lines, prompts = iter(["e", "", ""]), [], []
+        async def approve(self, run_id, plan=None, question=None):
+            sent.append(plan)
+            return await super().approve(run_id, plan, question)
+
+    replies, lines, prompts, sent = iter(["e", "", ""]), [], [], []
 
     def ask(prompt: str) -> str:
         prompts.append(prompt)
@@ -1413,6 +1417,7 @@ async def test_the_live_lines_of_a_run_hold_nothing_hidden() -> None:
 
     printed = "".join(lines + prompts)
     assert not {"\x1b", "\u202e", "\r"} & set(printed) and "\\x1b[2J\\u202e" in printed
+    assert sent == [[BAD]]  # kept as it was written, not as it was shown
     step_lines = [line for line in lines if line.startswith(("    1.", "    2."))]
     assert len(step_lines) == 2 and not any("\n" in line for line in step_lines) and JOINED in step_lines[0]
 
@@ -1435,3 +1440,12 @@ def test_the_list_of_interrupted_runs_holds_nothing_hidden(monkeypatch, capsys) 
 def test_an_error_is_printed_with_nothing_hidden(capsys) -> None:
     cli._print_error("operon run", RuntimeError(BAD))
     assert capsys.readouterr().err == "operon run: x\\x1b[2J\\u202e\ny\n"
+
+
+@pytest.mark.parametrize("command", [["run", "x", "--request"], ["runs", "--interrupted", "--request"]])
+def test_a_bad_key_file_error_holds_nothing_hidden(capsys, tmp_path, command) -> None:
+    path = str(tmp_path / "no\u202esuch")
+
+    assert cli.main([*command, "--api-key-file", path]) != 0
+    err = capsys.readouterr().err
+    assert "\u202e" not in err and "no\\u202esuch" in err

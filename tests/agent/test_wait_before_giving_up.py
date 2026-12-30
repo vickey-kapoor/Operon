@@ -550,3 +550,10 @@ async def test_a_replay_passes_the_wait_the_run_had(tmp_path, on, helped) -> Non
 
     assert [action["action_type"] for action in run.actions] == ["click", "stop", "click"][: len(turns)]
     assert run.extra_turns == 0 and run.turns_used == len(turns)
+
+
+async def test_the_reason_keeps_the_joiners_and_its_lines(tmp_path, on) -> None:
+    joined = "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"
+    *_, record = await _waiting_run(tmp_path, [_reply(_click()), _reply(_give_up(f"{joined}\r\nnext \x1b line"))])
+
+    assert record.pause_reason == f"{joined}\nnext \\x1b line"

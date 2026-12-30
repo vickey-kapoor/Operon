@@ -318,6 +318,12 @@ const later = () => sent(() => { $("schedule-at").value = "2999-01-04T08:00"; ct
   await tick(); await tick();
   ctx.renderOptions();
   out.again_same_model = [line(), $("again-note").textContent];
+  // The saved model is the default itself and has no key: nothing else is used instead, so nothing says so.
+  ctx.clearAgain();
+  ctx.settings.model = "luna";
+  ctx.showHome();
+  await load({ browser: { default: "luna", add_key: add, options: choice("luna", [g, luna]).options }, desktop: null });
+  out.saved_default_no_key = [$("model-select").value, line(), $("set-model-gone").textContent];
   console.log(JSON.stringify(out));
 })();
 """
@@ -476,3 +482,9 @@ def test_the_task_box_says_why_the_saved_model_is_not_the_one_shown(out: dict) -
     assert out["home_usable"] == ["sonnet", [False, "Sonnet works from the screen only."]]
     line, again = out["again_same_model"]
     assert line == [True, ""] and "This task used Luna, which has no key saved." in again
+
+
+def test_a_saved_default_without_a_key_is_not_said_to_be_replaced(out: dict) -> None:
+    value, line, settings = out["saved_default_no_key"]
+    assert value == "luna" and settings == "Luna has no key saved."
+    assert line == [False, "Luna has no key saved. To use GPT, add its key, then restart Operon."]

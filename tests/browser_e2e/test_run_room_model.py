@@ -110,23 +110,27 @@ def test_a_claude_model_picked_by_keyboard_runs_the_task_and_a_company_without_a
                 problems: list[str] = []
                 page.on("pageerror", lambda exc: problems.append(str(exc)))
                 page.goto(f"{url}/app#key={KEY}")
+                page.evaluate("localStorage.setItem('operon.settings', JSON.stringify({model: 'gpt-6.1-sol'}))")
+                page.reload()
                 page.fill("#task-input", "Read the page title")
                 open_options(page)
                 select = page.locator("#model-select")
                 expect(select).to_be_visible()
+                note = page.locator("#model-note")  # the saved model has no key, and the box says so
+                expect(note).to_have_text("GPT-6.1 Sol has no key saved, so the default is used.")
+                _fits(page, "saved model without a key")
                 off = "OpenAI (no key saved, see Settings)"
                 assert select.locator("optgroup").evaluate_all("groups => groups.map(g => g.label)") == [
                     "Google", "Anthropic", off]
                 assert select.locator(f'optgroup[label="{off}"] option').evaluate_all(
                     "options => options.every(o => o.disabled)")
-                expect(page.locator("#model-note")).to_be_hidden()
                 select.focus()
                 for _ in range(20):
                     if select.input_value() == "claude-sonnet-5-5":
                         break
                     page.keyboard.press("ArrowDown")
                 expect(select).to_have_value("claude-sonnet-5-5")
-                expect(page.locator("#model-note")).to_contain_text("Claude Sonnet 5.5 works from the screen only.")
+                expect(note).to_have_text("Claude Sonnet 5.5 works from the screen only.")  # no longer the saved one
                 _fits(page, "options")
                 page.locator("#send").press("Enter")
                 page.wait_for_url("**/app/runs/*")

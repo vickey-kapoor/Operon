@@ -254,6 +254,9 @@ async def test_a_task_calls_its_company_at_its_price(monkeypatch, tmp_path, fake
     await _step(loop, status["run_id"], 2)
 
     assert [(c, b["model"]) for c, b, _ in fake.requests] == [(company, MODELS[company])] * 2
+    for _, _, headers in fake.requests:  # its own company's key, never another's
+        sent = " ".join(headers.values())
+        assert [c for c, (_, value) in KEYS.items() if value in sent] == [company]
     assert _usage(loop, status["run_id"], company)["estimated_cost_usd"] == pytest.approx(_cost(company))
     report = await frontdoor.build_report(status["run_id"])
     assert report["cost_usd"] == pytest.approx(2 * _cost(company), abs=1e-4)

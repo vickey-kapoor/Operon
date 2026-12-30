@@ -1132,12 +1132,15 @@
     return picked.screen_only && (given.files.length || given.folder) ? screenOnlyWords(picked) : "";
   }
 
-  // Why the model saved in Settings is not used, or "". Said under Settings and at the task box's picker.
-  function savedGone() {
+  // Why the model saved in Settings is not used, or "". Said under Settings and at the task box's picker, for
+  // the ``choices`` shown there: a saved model that is itself a default has no default to be passed over for.
+  function savedGone(choices) {
     if (!settings.model) return "";
     var saved = allModels().filter(function (o) { return o.id === settings.model; })[0];
     if (saved && saved.available !== false) return "";
-    return (saved ? saved.name + " has no key saved" : settings.model + " is no longer offered") + ", so the default is used.";
+    var isDefault = choices.some(function (c) { return c && c.default === settings.model; });
+    return (saved ? saved.name + " has no key saved" : settings.model + " is no longer offered")
+      + (isDefault ? "." : ", so the default is used.");
   }
 
   // The line under the picker: why the saved model is not the one shown, then about the one shown.
@@ -1145,7 +1148,7 @@
     var picks = pickedModel && offers(choice, pickedModel);
     // "Run again" of a task on that same model says it in its own note.
     var said = again && again.run.model && !again.run.model.offered && again.run.model.id === settings.model;
-    return [picks || said ? "" : savedGone(), shownNote(picked)].filter(Boolean).join(" ");
+    return [picks || said ? "" : savedGone([choice]), shownNote(picked)].filter(Boolean).join(" ");
   }
 
   // About the model shown: how to add its key when it cannot be used, else that it works from the screen only.
@@ -1193,7 +1196,7 @@
       ? "Default (" + modelName(browser.default) + " in a browser, " + modelName(desktop.default) + " on a desktop)"
       : modelText(Object.assign({}, models.filter(function (o) { return o.id === one; })[0],
         { name: "Default (" + modelName(one) + ")" }));
-    var gone = savedGone();
+    var gone = savedGone([browser, desktop]);
     fillSelect($("set-model"), [{ value: "", text: usual }].concat(models.map(modelItem)),
       gone ? "" : settings.model);
     showNote("set-model-gone", gone);

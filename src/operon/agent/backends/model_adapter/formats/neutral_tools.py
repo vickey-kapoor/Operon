@@ -195,8 +195,8 @@ class NeutralToolsFormat(ActionFormat):
 
     def replay(self, turn: Turn) -> tuple[list[dict[str, Any]], str]:
         ids = [call.get("id") for call in turn.assistant.get("tool_calls") or []]
-        if not ids or not all(ids):
-            # Free-text reply, or calls written in the text: replay as text.
+        if turn.parsed.cut_off or not ids or not all(ids):
+            # Free-text reply, calls written in the text, or half-written calls (KAN-509): replay as text.
             return super().replay(turn)
         assistant = {k: v for k, v in turn.assistant.items() if k in {"role", "content", "tool_calls"}}
         assistant["role"] = "assistant"

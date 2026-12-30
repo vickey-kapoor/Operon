@@ -66,6 +66,8 @@ class ParsedReply:
     # True only when the reply had no action at all (no tool call, no action line, no code
     # block), as opposed to an action that was wrong. The loop counts these (KAN-204).
     no_action: bool = False
+    # The reply was cut off at its length limit, so nothing in it runs (KAN-509).
+    cut_off: bool = False
     # Per action, the payload's action count after it (``calls_run``), filled by ``to_payload``.
     action_ends: list[int] = field(default_factory=list)
 

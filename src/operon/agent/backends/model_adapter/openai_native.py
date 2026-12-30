@@ -62,7 +62,11 @@ from operon.agent.backends.model_adapter.backend import (
 from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
-from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.backends.model_adapter.transports import (
+    ModelCutOffError,
+    ModelTransportError,
+)
+from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_pause, cut_off_payload
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
@@ -275,6 +279,8 @@ class _Conversation:
     invalid: str | None = None
     # What the last reply's calls hear when one of them asked the person a question (KAN-575).
     asked: str | None = None
+    # The last reply was cut off, so none of its calls ran (KAN-509).
+    cut_off: bool = False
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
@@ -449,6 +455,20 @@ class OpenAIComputerUseBackend(AgentBackend):
                 previous_response_id=None if restart else conv.previous_response_id,
                 instructions=instructions,
             )
+        except ModelCutOffError:
+            # KAN-509: every try was cut off, so pause now instead of paying for more turns. The conversation is
+            # left as it was, so the turn after the person's answer answers the same calls.
+            restore_hints(self._hints, saved_hints)
+            self._last_debug = record_call()
+            self._cached_decision = build_policy_decision(cut_off_pause(""))
+            return ScreenPerception(
+                summary="The model's reply was cut off",
+                page_hint=PageHint.UNKNOWN,
+                visible_elements=[],
+                capture_artifact_path=screenshot.artifact_path,
+                confidence=0.5,
+                elements_reported=False,
+            )
         except ModelTransportError as exc:
             # The conversation is left as it was, so a later step answers the same calls.
             restore_hints(self._hints, saved_hints)
@@ -489,7 +509,8 @@ class OpenAIComputerUseBackend(AgentBackend):
             ]
         )
         conv.pending, conv.invalid = calls, None
-        asked = next(
+        conv.cut_off = response.get("status") == "incomplete"
+        asked = None if conv.cut_off else next(
             (c for c in calls if ask_user_on() and c.get("type") == "function_call" and c.get("name") == ASK_USER), None
         )
         conv.asked = None if asked is None else (ASKED_MIXED if len(calls) > 1 else ASKED)
@@ -497,6 +518,9 @@ class OpenAIComputerUseBackend(AgentBackend):
         actions: list[NeutralAction] = []
         checks: list[dict[str, Any]] = []
         decision: PolicyDecision | None = None
+        if conv.cut_off:
+            # KAN-509: nothing of this reply runs, so nothing is held for approval either.
+            decision = build_policy_decision(cut_off_payload(state, text or ""))
         try:
             if asked is not None:
                 # KAN-575: nothing else of this reply runs, so its safety checks are never held or acknowledged.
@@ -506,7 +530,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "confidence": 0.7,
                     "active_subgoal": "ask the person",
                 })
-            for call in [] if asked is not None else calls:
+            for call in [] if asked is not None or conv.cut_off else calls:
                 if call.get("type") == "computer_call":
                     checks.extend(call.get("pending_safety_checks") or [])
                     actions.extend(computer_actions(call))
@@ -543,10 +567,11 @@ class OpenAIComputerUseBackend(AgentBackend):
             })
         if decision is None:
             ended = not calls and response.get("status") in (None, "completed")
+            # KAN-509: only a reply that ended normally can mean done.
             # A give-up in words ends the run even before the model has acted (KAN-524).
             # A reply that is only a plan is a done only when it finished cleanly and holds the answer (KAN-627).
-            answered = not is_plan_only(text) or (ended and plan_ends_task(text))
-            if (_has_acted(state) and answered) or (ended and says_gave_up(text)):
+            answered = not is_plan_only(text) or plan_ends_task(text)
+            if ended and ((_has_acted(state) and answered) or says_gave_up(text)):
                 # This reply's words are the answer itself, so they are kept whole, as Gemini's and Claude's are.
                 decision = _stop(text or "", None, limit=FINAL_WORDS_LIMIT)
             else:
@@ -563,9 +588,11 @@ class OpenAIComputerUseBackend(AgentBackend):
         self._cached_decision = decision
         if get_settings().short_context:
             done = [] if conv.invalid else actions
-            conv.history.append(
-                EarlierTurn(words=text, actions=[describe_call(a.name, a.args, a.held) for a in done])
-            )
+            conv.history.append(EarlierTurn(
+                words=text,
+                actions=[describe_call(a.name, a.args, a.held) for a in done],
+                result=CUT_OFF_NOTE if conv.cut_off else "",
+            ))
 
         perception = ScreenPerception(
             summary=mask_then_cut(visible_words(text), 2000) or f"{self.environment.title()} screen observed",
@@ -646,6 +673,9 @@ class OpenAIComputerUseBackend(AgentBackend):
         screenshot_part = {"type": "input_image", "image_url": image.data_url}
         notes, advice = await self._notes(state.run_id)
         first = conv.previous_response_id is None or restart
+        if conv.cut_off and not conv.pending:
+            # A cut-off reply with words only: there is no call output that could say so.
+            notes = "\n\n".join(p for p in (CUT_OFF_NOTE, notes) if p)
         if not first and running_plan_on():
             # KAN-388: later turns carry the last saved plan, as the Claude backend does.
             notes = "\n\n".join(p for p in (notes, plan_reminder(state.running_plan).strip()) if p)
@@ -692,6 +722,8 @@ class OpenAIComputerUseBackend(AgentBackend):
         return items, advice
 
     def _outcome(self, conv: _Conversation, state: AgentState) -> str:
+        if conv.cut_off:
+            return CUT_OFF_NOTE
         if conv.invalid:
             return f"Error: those actions could not be run ({conv.invalid}), so nothing ran."
         if conv.asked:

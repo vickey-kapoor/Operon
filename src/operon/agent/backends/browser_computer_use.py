@@ -37,6 +37,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
@@ -427,9 +428,11 @@ class BrowserComputerUseBackend(AgentBackend):
                 if usage is not None:
                     bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
                 raise
-            asked = _ask_call(response_payload.get("function_calls") or [])
+            cut_off = self._is_cut_off(response_payload)
+            asked = None if cut_off else _ask_call(response_payload.get("function_calls") or [])
             if (
                 self.zoom.enabled
+                and not cut_off
                 and asked is None
                 and _give_up_call(response_payload.get("function_calls") or []) is None
             ):
@@ -440,7 +443,11 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation = self._conversations[state.run_id]
             conversation.last_calls = list(function_calls)
             conversation.last_rationale = response_payload.get("rationale")
-            if asked is not None:
+            if cut_off:
+                # KAN-509: nothing of this turn runs or is held; the next turn answers its calls with why.
+                conversation.last_calls = []
+                conversation.not_run_reason = CUT_OFF_NOTE
+            elif asked is not None:
                 # KAN-575: nothing of this turn runs, so nothing is ever held for a yes.
                 conversation.last_calls = []
                 if len(function_calls) > 1:
@@ -458,13 +465,16 @@ class BrowserComputerUseBackend(AgentBackend):
             payload=perception_payload,
             screenshot_path=screenshot.artifact_path,
         )
+        cut_off = model_turn and self._is_cut_off(response_payload)
         give_up = (
             _give_up_call(response_payload.get("function_calls") or [response_payload["function_call"]])
-            if "function_call" in response_payload
+            if "function_call" in response_payload and not cut_off
             else None
         )
-        asked = _ask_call(response_payload.get("function_calls") or []) if model_turn else None
-        if asked is not None:
+        asked = _ask_call(response_payload.get("function_calls") or []) if model_turn and not cut_off else None
+        if cut_off:
+            response_payload = {**response_payload, **cut_off_payload(state, self._all_words_of(response_payload))}
+        elif asked is not None:
             response_payload = {
                 **response_payload,
                 "action": question_action(asked.get("args")),
@@ -947,6 +957,10 @@ class BrowserComputerUseBackend(AgentBackend):
                     image_path=Path(screenshot.artifact_path),
                 )
             )
+            if conversation.not_run_reason == CUT_OFF_NOTE:
+                # A cut-off reply with words only: there is no call whose answer could say so.
+                conversation.contents[-1]["parts"].append({"text": CUT_OFF_NOTE})
+                conversation.not_run_reason = None
 
         try:
             try:
@@ -1061,6 +1075,11 @@ class BrowserComputerUseBackend(AgentBackend):
             details = " ".join(f"{key}={args[key]}" for key in sorted(args) if key not in {"safety_decision", "intent"})
             described.append(f"{call.get('name', 'browser step')} {details}".strip())
         return "; ".join(described)
+
+    @staticmethod
+    def _is_cut_off(response_payload: dict) -> bool:
+        """Whether the reply stopped at its length limit (KAN-509)."""
+        return str((response_payload.get("raw_candidate") or {}).get("finish_reason")).upper() == "MAX_TOKENS"
 
     @staticmethod
     def _is_clean_text_only(response_payload: dict) -> bool:

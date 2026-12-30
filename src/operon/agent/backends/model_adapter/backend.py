@@ -32,6 +32,7 @@ from operon.agent.backends.model_adapter.formats import (
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.perception.smart_capture import LABEL
@@ -174,9 +175,11 @@ class ModelAdapterBackend(AgentBackend):
         message = response["choices"][0]["message"]
         parsed = self.format.parse(message, ctx)
         if response["choices"][0].get("finish_reason") == "length":
-            # A reply cut off mid-way is not the model choosing to talk (KAN-204).
-            parsed.no_action = False
-        decision = self._decide(parsed, ctx)
+            # KAN-509: nothing of a cut-off reply runs, and it is not counted as an invalid one.
+            parsed = ParsedReply(thought=parsed.thought, cut_off=True)
+            decision = build_policy_decision(cut_off_payload(state, parsed.thought.strip()))
+        else:
+            decision = self._decide(parsed, ctx)
         run.replies += 1
         if parsed.invalid:
             run.invalid_replies += 1
@@ -291,7 +294,10 @@ class ModelAdapterBackend(AgentBackend):
         if not run.turns or run.turns[-1].outcome is not None:
             return
         last = run.turns[-1]
-        if last.parsed.invalid:
+        if last.parsed.cut_off:
+            last.outcome = CUT_OFF_NOTE
+            run.not_executed_reason, run.not_executed_ran, run.not_executed_part_ran = None, 0, False
+        elif last.parsed.invalid:
             last.outcome = (
                 f"Error: your reply could not be used ({last.parsed.invalid}), so nothing ran. "
                 "Look at the screen and reply again in the required format."

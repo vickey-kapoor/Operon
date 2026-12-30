@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from operon import __version__
 from operon.core.code_version import code_version
 from operon.core.paths import dotenv_file, runs_dir
+from operon.core.run_logging import mask_console_handlers
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import Settings, check_startup_settings, get_settings
@@ -35,6 +36,8 @@ async def _sweep_daily(settings: Settings) -> None:
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """Run startup checks: config validation (fail-fast) + bounded runs/ retention sweep."""
+    # KAN-626: again here, for a server that set up its own console handlers after the app was built.
+    mask_console_handlers()
     # 1. Settings validation (KAN-157) — fail fast on typos like
     # OPERON_BROWSER_BACKEND=conputer_use or BROWSER_WIDTH=wide; settings that fall
     # back to their default are logged as warnings.

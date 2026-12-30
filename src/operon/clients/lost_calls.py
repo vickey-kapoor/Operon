@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import h11
 import httpx
 
 # A timeout answered by a status: the request may have been served and billed. Other error statuses were refused.
@@ -18,6 +19,20 @@ NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx
 # For a lost call with no input count known: characters a token, and tokens allowed for each screenshot (well over
 # what one costs). The request's text and screenshots only: history the server holds is not in it.
 _CHARS_PER_TOKEN, _TOKENS_PER_IMAGE = 4, 5_000
+
+
+def never_sent(exc: Exception) -> bool:
+    """Whether a transport error says for certain that the request never left this machine."""
+    if isinstance(exc, NEVER_SENT):
+        return True
+    # A header h11 refuses (a key with a newline) is refused before a byte is written. h2 raises the same httpx class
+    # after sending too, so only h11's own error counts.
+    cause = exc.__cause__ if isinstance(exc, httpx.LocalProtocolError) else None
+    while cause is not None:
+        if isinstance(cause, h11.LocalProtocolError):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def estimated_input(payload: dict[str, Any]) -> int:

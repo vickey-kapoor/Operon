@@ -435,7 +435,11 @@ def _env_secret_values() -> list[str]:
             items: Iterable[Any] = [v for v in value.values() if len(v) >= 6]
         else:
             items = value if isinstance(value, (tuple, list)) else (value,)
-        values.extend(str(item) for item in items if item)
+        for item in items:
+            if item:
+                text = str(item)
+                # A key saved with a trailing newline is also printed without it (KAN-626).
+                values.extend((text, text.strip()) if text.strip() not in ("", text) else (text,))
     return values
 
 

@@ -457,6 +457,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 self._last_debug = failed
             raise BackendCompatibilityError(str(exc)) from exc
         except asyncio.CancelledError:
+            restore_hints(self._hints, saved_hints)
             record_call()
             raise
         except Exception:  # an error nothing above names: the call may have been billed all the same

@@ -6,16 +6,16 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 import httpx
 
 from operon.clients.errors import ModelClientError, anthropic_error_code, shown_text
 from operon.clients.lost_calls import (
-    NEVER_SENT,
     TIMEOUT_STATUSES,
     estimated_input,
+    never_sent,
     worst_case_usd,
 )
 from operon.clients.retry import RetrySchedule, pause
@@ -56,6 +56,8 @@ def thinking_off_fields(model: str) -> dict[str, Any]:
 
 class AnthropicHttpClient:
     """Async HTTP client for Anthropic Messages API."""
+
+    fallbacks = False  # whether a request asks Anthropic to pass a declined one on to a second model
 
     def __init__(
         self,
@@ -244,7 +246,7 @@ class AnthropicHttpClient:
                         timed_out=True,
                     )
                     delay = schedule.next_delay()
-                    note(type(exc).__name__, "refused" if isinstance(exc, NEVER_SENT) else "lost", "timeout", None, delay)
+                    note(type(exc).__name__, "refused" if never_sent(exc) else "lost", "timeout", None, delay)
                     if delay is None:
                         raise last_error from exc
                     logger.warning("Retrying Anthropic request after timeout in %.1fs.", delay)
@@ -253,7 +255,7 @@ class AnthropicHttpClient:
                         f"Anthropic connection failed: {shown_text(str(exc))}", not_connected=True
                     )
                     delay = schedule.next_delay()
-                    note(type(exc).__name__, "refused" if isinstance(exc, NEVER_SENT) else "lost", "connection",
+                    note(type(exc).__name__, "refused" if never_sent(exc) else "lost", "connection",
                          None, delay)
                     if delay is None:
                         raise last_error from exc
@@ -294,12 +296,16 @@ class AnthropicHttpClient:
             else:
                 input_tokens = (billed.input_tokens + (billed.cache_read_input_tokens or 0)
                                 + (billed.cache_creation_input_tokens or 0))
-            prices = catalog().price("anthropic", _priced_model(self.model), price_date(), input_tokens)
-            assert prices is not None  # _priced_model only names a priced model
-            most = worst_case_usd(lost, input_tokens=input_tokens, max_output_tokens=payload["max_tokens"],
-                                  input_per_mtok=prices[0],
-                                  cache_write_per_mtok=prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER,
-                                  output_per_mtok=prices[1])
+            # With the pass-on, the model asked may decline (billed) and a second one run the request again.
+            tries = [_priced_model(self.model), *(_fallback_models(self.model) if self.fallbacks else ())]
+            most = 0.0
+            for model in tries:
+                prices = catalog().price("anthropic", model, price_date(), input_tokens)
+                assert prices is not None  # both helpers name priced models only
+                most += worst_case_usd(lost, input_tokens=input_tokens, max_output_tokens=payload["max_tokens"],
+                                       input_per_mtok=prices[0],
+                                       cache_write_per_mtok=prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER,
+                                       output_per_mtok=prices[1])
         return total.model_copy(update={"lost_calls": lost, "lost_call_max_usd": most})
 
 
@@ -347,7 +353,21 @@ def _priced_model(model: str) -> str:
         if cat.price("anthropic", candidate, price_date()) is not None:
             return candidate
     logger.warning("no price for Claude model %r: it is counted at the dearest priced Claude model", model)
-    return max(cat.anthropic_prices, key=lambda m: sum(cat.anthropic_prices[m][:2]))
+    return _dearest(cat.anthropic_prices)
+
+
+def _dearest(models: Iterable[str]) -> str:
+    return max(models, key=lambda m: sum(catalog().anthropic_prices[m][:2]))
+
+
+def _fallback_models(model: str) -> tuple[str, ...]:
+    """The second model a pass-on request for ``model`` may also run and bill: the dearest it permits, or none."""
+    name = re.sub(r"-\d{8}$", "", model.strip().lower())
+    permitted = catalog().anthropic_fallbacks.get(name)
+    if permitted is not None and not permitted:
+        return ()
+    priced = [m for m in permitted or () if m in catalog().anthropic_prices]
+    return (_dearest(priced or catalog().anthropic_prices),)
 
 
 def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) -> ModelUsage | None:

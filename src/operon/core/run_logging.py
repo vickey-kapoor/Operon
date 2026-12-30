@@ -158,6 +158,29 @@ def _redact_secrets(text: str) -> str:
         return _WITHHELD_LINE
 
 
+class _MaskedFormatter(logging.Formatter):
+    """The handler's own formatter, with the whole line it makes (traceback included) masked (KAN-626)."""
+
+    def __init__(self, inner: logging.Formatter | None) -> None:
+        self._inner = inner or logging.Formatter()
+        super().__init__(fmt=self._inner._fmt, validate=False)  # so the handler still says which format it has
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _redact_secrets(self._inner.format(record))
+
+
+def mask_console_handlers() -> None:
+    """Give every console handler there is now (the root's, uvicorn's, a logger's own) the run files' masking.
+
+    A console handler is a plain ``logging.StreamHandler``: a file, a test's capture or a library's own handler
+    class is left alone. A handler added later needs another call. Safe to call again."""
+    loggers = [logging.getLogger(), *logging.Logger.manager.loggerDict.values()]
+    for logger in loggers:
+        for handler in logger.handlers if isinstance(logger, logging.Logger) else ():
+            if type(handler) is logging.StreamHandler and not isinstance(handler.formatter, _MaskedFormatter):
+                handler.setFormatter(_MaskedFormatter(handler.formatter))
+
+
 def _ends_inside(block: str, needles: Iterable[str]) -> bool:
     """Whether ``block`` ends with the first lines, not all blank, of a value that goes on after them."""
     return any(
@@ -232,7 +255,7 @@ class _TraceConsoleHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         # The record factory's tag ("[run=abcdef12 step=3] ", empty outside a run) leads the line.
-        msg = f"{getattr(record, 'run_tag', '')}{record.getMessage()}"
+        msg = _redact_secrets(f"{getattr(record, 'run_tag', '')}{record.getMessage()}")
         try:
             print(f"\033[36m{msg}\033[0m", flush=True)
         except UnicodeEncodeError:
@@ -256,15 +279,16 @@ def ensure_console_tag() -> None:
     ``operon serve`` sets the tagged format itself. Under plain ``uvicorn operon.api.server:app``
     the root logger has no handler, so operon lines went to Python's untagged last-resort
     printer: give the root one tagged handler then. A root that already has handlers (serve,
-    uvicorn's own) is left alone. Safe to call again: it adds one handler."""
+    uvicorn's own) gets no new one. Every console handler then masks secrets (KAN-626).
+    Safe to call again: it adds one handler."""
     ensure_installed()
     root = logging.getLogger()
-    if root.handlers:
-        return
-    handler = logging.StreamHandler()
-    handler.setLevel(logging.WARNING)  # what the last-resort printer showed; ``operon serve`` sets its own level
-    handler.setFormatter(logging.Formatter(CONSOLE_FORMAT))
-    root.addHandler(handler)
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.WARNING)  # what the last-resort printer showed; ``operon serve`` sets its own level
+        handler.setFormatter(logging.Formatter(CONSOLE_FORMAT))
+        root.addHandler(handler)
+    mask_console_handlers()
 
 
 def ensure_installed() -> None:
@@ -291,6 +315,7 @@ __all__ = [
     "current_step",
     "ensure_console_tag",
     "ensure_installed",
+    "mask_console_handlers",
     "run_dir_in",
     "run_log_scope",
     "run_scope_for_store",

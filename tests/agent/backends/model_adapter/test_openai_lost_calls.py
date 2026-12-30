@@ -182,6 +182,20 @@ async def test_a_call_cancelled_while_waiting_leaves_the_record(monkeypatch, fra
     assert _saved(step, "model_usage.json")["lost_calls"] == 1
 
 
+async def test_a_cancelled_step_keeps_its_queued_hint(monkeypatch, frame) -> None:
+    client, seen = _client(monkeypatch, "hang")
+    backend = _backend(client)
+    backend.add_advisory_hints(["look at the second tab"], run_id="run-1")
+    queued = list(backend._hints["run-1"])
+    task = asyncio.create_task(backend.perceive(frame("step_1"), state()))
+    while not seen:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert backend._hints["run-1"] == queued
+
+
 async def test_a_step_run_again_in_the_same_folder_keeps_the_earlier_spend(monkeypatch, frame) -> None:
     client, seen = _client(monkeypatch, "hang", TIMEOUT, ANSWER)
     backend = _backend(client)

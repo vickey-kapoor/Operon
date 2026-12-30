@@ -15,9 +15,9 @@ from operon.agent.backends.model_adapter.transports.openai_compat import (
 )
 from operon.clients.errors import openai_error_code, shown_text
 from operon.clients.lost_calls import (
-    NEVER_SENT,
     TIMEOUT_STATUSES,
     estimated_input,
+    never_sent,
     worst_case_usd,
 )
 from operon.clients.retry import RetrySchedule, pause
@@ -149,7 +149,7 @@ class OpenAIResponsesClient:
             except httpx.HTTPError as exc:
                 delay = schedule.next_delay()
                 kind: Outcome = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
-                note(type(exc).__name__, "refused" if isinstance(exc, NEVER_SENT) else "lost", kind, None, delay)
+                note(type(exc).__name__, "refused" if never_sent(exc) else "lost", kind, None, delay)
                 if delay is not None:
                     words = "timeout" if kind == "timeout" else "connection error"
                     logger.warning("Retrying OpenAI request after %s in %.1fs.", words, delay)

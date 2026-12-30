@@ -61,6 +61,7 @@ class Catalog:
     profile_prices: Mapping[str, tuple[float, float, float | None]]
     profile_write_prices: Mapping[str, float]  # cache-write prices of the profiles that set one
     anthropic_long_context: Mapping[str, Pricing]  # the Claude ids whose profile has a long_context tier
+    anthropic_fallbacks: Mapping[str, tuple[str, ...]]  # a Claude id -> the models a pass-on may hand it to
 
     def price(self, provider: str, model: str, on: date, prompt_tokens: int = 0) -> Prices | None:
         """The list price of ``model`` (lower case) on the day ``on``; None for an unknown model. Chosen per call,
@@ -151,6 +152,12 @@ def build_catalog(path: Path) -> Catalog:
     for model_id, entry in entries.items():
         if entry.osworld and entry.provider == "gemini" and model_id != default:
             gemini_labels[model_id] = entry.label or model_id
+    fallbacks: dict[str, tuple[str, ...]] = {
+        p.model.lower(): p.permitted_fallbacks for p in profiles.values() if p.permitted_fallbacks is not None
+    }
+    fallbacks.update(
+        (model_id.lower(), e.permitted_fallbacks) for model_id, e in entries.items() if e.permitted_fallbacks is not None
+    )
     return Catalog(
         anthropic_prices=MappingProxyType(anthropic),
         gemini_prices=MappingProxyType(gemini),
@@ -164,6 +171,7 @@ def build_catalog(path: Path) -> Catalog:
         profile_prices=MappingProxyType(others),
         profile_write_prices=MappingProxyType({model: price for model, price in writes.items() if price is not None}),
         anthropic_long_context=MappingProxyType(long_context),
+        anthropic_fallbacks=MappingProxyType(fallbacks),
     )
 
 

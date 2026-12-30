@@ -27,16 +27,22 @@ from operon.agent.backends.model_adapter.transports.openai_responses import (
     OpenAIResponsesClient,
 )
 from operon.agent.done_check import check_done
-from operon.clients.anthropic import AnthropicClientError, AnthropicHttpClient
+from operon.clients.anthropic import (
+    AnthropicClientError,
+    AnthropicHttpClient,
+    _priced_model,
+)
 from operon.clients.anthropic_computer_use import AnthropicComputerUseHttpClient
 from operon.clients.gemini import GeminiHttpClient
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
+from operon.clients.lost_calls import estimated_input, never_sent
 from operon.core.paths import prompts_dir
-from operon.core.run_logging import trace_logger
+from operon.core.run_logging import mask_console_handlers, trace_logger
 from operon.models.capture import CaptureFrame
+from operon.models.catalog import catalog
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.state import AgentState
-from operon.models.usage import ModelUsage, run_spend_usd
+from operon.models.usage import ModelUsage, price_date, run_spend_usd
 from operon.store.background_writer import bg_writer
 from tests.agent.backends.model_adapter.conftest import chat_reply, tool_call
 from tests.agent.test_words_only_stop import _model_loop
@@ -106,7 +112,8 @@ async def _saved(tmp_path: Path) -> ModelUsage:
 
 
 def _most(lost: int, input_tokens: int) -> float:
-    return lost * (MAX_TOKENS * 10 + input_tokens * 2.5) / 1_000_000
+    """With the pass-on on: the asked try and one on Sonnet 5, which has the same prices."""
+    return 2 * lost * (MAX_TOKENS * 10 + input_tokens * 2.5) / 1_000_000
 
 
 async def test_two_timeouts_then_a_reply_reach_the_dollar_limit(tmp_path: Path) -> None:
@@ -455,3 +462,111 @@ async def test_a_stored_key_stays_out_of_the_loops_trace(tmp_path: Path, monkeyp
 
     (line,) = [text for text in traced if "3 POLICY OK" in text]
     assert FAKE_KEY[:20] not in line
+
+
+@pytest.mark.parametrize(
+    ("model", "asked", "second"),
+    [
+        ("claude-fable-5-2", (8.0, 40.0), (10.0, 50.0)),  # Fable 5.1
+        ("claude-opus-5-5", (4.0, 20.0), (5.0, 25.0)),  # Opus 5; Opus 4.8 has no price here
+        ("claude-opus-5", (5.0, 25.0), (10.0, 50.0)),  # permits only the unpriced one: the dearest
+        ("claude-haiku-5-5", None, (0.0, 0.0)),  # no fallback model
+    ],
+)
+@pytest.mark.parametrize("fallbacks", [True, False])
+async def test_a_lost_call_reserves_the_second_model_a_pass_on_may_bill(model, asked, second, fallbacks) -> None:
+    script = Script(httpx.ReadTimeout("slow"))
+    client = AnthropicComputerUseHttpClient(
+        api_key="fake", model=model, transport=script.transport, max_retries=0, fallbacks=fallbacks
+    )
+    with pytest.raises(AnthropicClientError):
+        await client.generate_turn(system="s", messages=[])
+
+    tokens = estimated_input(json.loads(script.requests[0].content))
+    prices = catalog().price("anthropic", _priced_model(model), price_date())
+    asked = asked or prices[:2]
+    rates = [asked, second] if fallbacks else [asked]
+    expected = sum(MAX_TOKENS * out + tokens * into * 1.25 for into, out in rates) / 1_000_000
+    assert client.latest_usage().lost_call_max_usd == pytest.approx(expected)
+
+
+def _openai_responses(transport):
+    client = OpenAIResponsesClient(load_registry()["gpt-6.2-sol"], transport=transport, max_retries=0)
+    return client, client.create(input_items=[], tools=[], previous_response_id=None)
+
+
+def _openai_compatible(transport):
+    profile = ModelProfile(name="m", adapter="openai_compat", model="m1", base_url="http://gpu:8000/v1")
+    client = OpenAICompatClient(profile, transport=transport, max_retries=0)
+    return client, client.chat([], tools=None)
+
+
+# No known key shape, so only the masking of the setting's own value can hide it.
+PLAIN_KEY = "-".join(["own", "Qv9" * 12])
+
+
+def _console_text(capsys: pytest.CaptureFixture[str], error: BaseException) -> str:
+    """What a console handler prints for a crash logged with its traceback, after the app masked the handlers."""
+    logger = logging.getLogger("operon.kan626.console")
+    handler = logging.StreamHandler()
+    logger.addHandler(handler)
+    try:
+        mask_console_handlers()
+        logger.error("crash: %s", error, exc_info=error)
+    finally:
+        logger.removeHandler(handler)
+    return capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ending", ["", "\n"])
+@pytest.mark.parametrize(
+    ("key_name", "make"),
+    [
+        ("ANTHROPIC_API_KEY", _anthropic),
+        ("OPENAI_API_KEY", _openai_responses),
+        ("OPENAI_API_KEY", _openai_compatible),
+        ("GEMINI_API_KEY", _gemini),
+        ("GEMINI_API_KEY", _gemini_computer_use),
+    ],
+)
+async def test_a_logged_traceback_shows_no_key_from_the_error_behind_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], key_name, make, ending
+) -> None:
+    monkeypatch.setenv(key_name, PLAIN_KEY + ending)
+
+    def cut(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError(f"header {PLAIN_KEY}")
+
+    _, call = make(httpx.MockTransport(cut))
+    with pytest.raises(Exception) as raised:
+        await call
+
+    shown = _console_text(capsys, raised.value)
+
+    assert "Traceback" in shown and "httpx.ReadError" in shown and PLAIN_KEY[:12] not in shown
+
+
+async def test_a_header_httpx_refuses_costs_nothing_and_shows_no_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The real error of a key saved with a newline: h11 refuses the header before a byte leaves."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLAIN_KEY + "\n")
+    server = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0)
+    async with server, httpx.AsyncClient(trust_env=False) as client:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+        with pytest.raises(httpx.LocalProtocolError) as raised:
+            await client.post(url, headers={"x-api-key": PLAIN_KEY + "\n"})
+
+    assert PLAIN_KEY in str(raised.value) and never_sent(raised.value)
+    assert PLAIN_KEY[:12] not in _console_text(capsys, raised.value)
+    # The same class from HTTP/2 can come after sending, so without h11 behind it the call may be billed.
+    assert not never_sent(httpx.LocalProtocolError("stream closed"))
+
+
+def test_the_console_trace_line_is_masked(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLAIN_KEY)
+
+    trace_logger().info("saw %s", PLAIN_KEY)
+
+    shown = capsys.readouterr().out
+    assert "saw " in shown and PLAIN_KEY[:12] not in shown

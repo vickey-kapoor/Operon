@@ -391,7 +391,8 @@ cost cap, a public benchmark or grounding run whose score fell past the drop thr
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. Scores are imported only from runs on `main` of this repository: a run on another
 branch or from a fork has no report imported (only its cost record is saved). The dashboard's Cost tab shows what Operon is charged each
-month, typed into the bill storage (KAN-514); it does not count test runs. See
+month, typed into the bill storage (KAN-514), with the billed Google Cloud, Azure and Gemini amounts in place of the
+typed ones once recorded (KAN-545); it does not count test runs. See
 [dashboard/README.md](../dashboard/README.md).
 
 ## Azure desktop runner

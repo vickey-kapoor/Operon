@@ -79,7 +79,7 @@ tasks. Earlier runs of any other model still in the database are not shown.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
-- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud and Azure items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
+- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud, Azure and Gemini items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
@@ -91,8 +91,8 @@ more are stored): the total against the month's cap, then Model APIs, Cloud and 
 of their own (`#cost/models`, `#cost/cloud`) with each item, what it is made of and a note. It does not count test
 runs: what one run cost is on its page under Results. Monthly plans such as Claude or Grok are not included.
 
-Google Cloud and Azure amounts come from their billed records when the database has them (KAN-545, `cloud_costs`);
-the other numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
+Google Cloud, Azure and Gemini amounts come from their billed records when the database has them (KAN-545,
+`cloud_costs`; see [Billed amounts](#billed-amounts)); the other numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
 50,000 reads a month). Create the store, connect it to the `operon-evals` project so the environment variable
 `GLOBAL_CONFIG` holds its connection string (`https://global-config.vercel.com/<id>?token=<token>`), and redeploy.
 The token is a secret. **This repository is public: real amounts, item names and notes never go in it**, only in
@@ -136,6 +136,18 @@ A month is left out whole, and the page says why, when it breaks any of these ru
   `explained` (`false` leaves the line out of the "explained" sum; default `true`), and must add up within 0.01.
 
 A cost with `usd` `null` shows as "Not logged", is named under the total and is never counted as $0.
+
+### Billed amounts
+
+Billed records replace typed items by name: `Cloud` items starting with `Google Cloud` or `Azure`, and `Model APIs`
+items starting with `Gemini` (from Google's Gemini services).
+
+- The Gemini item keeps the typed `title`. Its typed `lines` stay when they add up to no more than the billed amount,
+  with an "Other Gemini use" line for the rest; lines above it, or with an unknown amount, are dropped. `detail` stays
+  only while it adds up to the billed amount within 0.01.
+- Once a `Cloud` item is billed, the sentence under the Cloud page's total is written from the records, not the typed
+  `group_notes`. It says "up to" the earliest of the providers' last days only when every `Cloud` cost that is not 0 is
+  billed, and has no date otherwise.
 
 ## Lost model calls
 

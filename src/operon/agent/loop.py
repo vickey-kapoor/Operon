@@ -58,6 +58,9 @@ from operon.agent.intent_check import (
     IntentCheckResult,
     check_intent,
 )
+from operon.agent.intent_check import (
+    build_prompt as build_intent_prompt,
+)
 from operon.agent.loop_flag import loop_note, record_loop_flag
 from operon.agent.pause_words import pause_words
 from operon.agent.perception import (
@@ -4969,6 +4972,20 @@ class AgentLoop:
                 result = await self._run_intent_check(
                     task_files.task_as_read(state), action_text, screenshot, later
                 )
+        except asyncio.CancelledError:
+            # A Stop during the call (the only await above): it may still be billed, so it is saved as a call
+            # with no answer. Without a screenshot no call goes out.
+            if screenshot and step_index is not None:
+                stopped = IntentCheckResult(
+                    "error",
+                    error="the run was stopped during the call",
+                    prompt=build_intent_prompt(task_files.task_as_read(state), action_text, later),
+                )
+                try:
+                    self._save_intent_check(run_id, step_index, stopped, action_text, screenshot)
+                except OSError as exc:
+                    self._recovered(run_id, "intent_check_save", exc)
+            raise
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")

@@ -21,7 +21,6 @@ def test_the_budgets_are_the_ones_the_registry_used_to_list(monkeypatch):
     s = get_settings()
     expected = {
         "azure-vm": s.azure_start_timeout + s.azure_guest_timeout,
-        "windows365": s.w365_start_timeout,
         "dockur-windows": s.dockur_boot_timeout,
         "windows-sandbox": s.sandbox_start_timeout,
         "linux-container": s.container_start_timeout,

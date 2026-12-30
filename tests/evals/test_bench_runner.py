@@ -12,15 +12,17 @@ import pytest
 EVALS = Path(__file__).resolve().parents[2] / "evals"
 
 # The model settings every runner passes to "operon run". One module sets them, so a runner cannot drift.
-MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INTENT_CHECK_MODEL",
+MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_INTENT_CHECK_MODEL",
                   "OPERON_LESSON_MODEL", "OPERON_SUBTASK_PLANNER_MODEL", "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL",
                   "OPENAI_API_BASE_URL", "OPERON_MODEL_PROFILE", "GEMINI_MODEL"}
 # Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE", "OPERON_STRUCTURE_READ",
-    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_PLANNER", "OPERON_GIVE_UP_LINE",
-    "OPERON_ASK_USER", "OPERON_STUCK_MODEL", "OPERON_LESSONS", "OPERON_BROWSER_PROFILE", "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS",
-    "OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS"}
+    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_GIVE_UP_LINE",
+    "OPERON_ASK_USER", "OPERON_WAIT_BEFORE_GIVING_UP", "OPERON_STUCK_MODEL", "OPERON_LESSONS", "OPERON_BROWSER_PROFILE", "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS",
+    "OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS", "OPERON_USE_VERTEX",
+    "OPERON_CHANGE_NOTE", "OPERON_BATCH_HINT", "OPERON_LOOP_FLAG",
+    "OPERON_KEEP_SCREENSHOTS"}
 
 
 def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:
@@ -91,6 +93,34 @@ def test_every_benchmark_turns_the_task_limits_off(monkeypatch: pytest.MonkeyPat
             "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs")}
     for runner, env in envs.items():
         assert [env[name] for name in limits] == ["0", "0", "0"], runner
+
+
+def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-417: a task goes to Vertex, or gets extra text or fewer screenshots, only if its runner says so."""
+    from evals import (
+        bench_runner,
+        osworld_full,
+        osworld_v2,
+        practice_desktop,
+        run_room_live,
+        sanity,
+    )
+    from operon.core.settings import Settings
+
+    off = {"OPERON_USE_VERTEX": "off", "OPERON_CHANGE_NOTE": "off", "OPERON_BATCH_HINT": "off", "OPERON_LOOP_FLAG": "off",
+           "OPERON_KEEP_SCREENSHOTS": "0"}
+    for name in off:
+        monkeypatch.setenv(name, "7" if name == "OPERON_KEEP_SCREENSHOTS" else "true")
+    envs = {**_runner_envs(), "sanity": sanity.operon_env("http://vm:5000", "/runs", ""),
+            "sanity app": sanity.operon_env("", "/runs", "", kind="browser"),
+            "osworld_full": osworld_full.operon_env("http://vm:5000"),
+            "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs"),
+            "practice_desktop": practice_desktop.operon_env("http://vm:5000", "/runs", ""),
+            "run_room_live": run_room_live.server_env("gemini", Path("work"), "fake-test-key")}
+    for runner, env in envs.items():
+        assert {name: env.get(name) for name in off} == off, runner
+        settings = Settings.from_env(env)
+        assert not settings.use_vertex and settings.keep_screenshots == 0, runner
 
 
 def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyPatch) -> None:

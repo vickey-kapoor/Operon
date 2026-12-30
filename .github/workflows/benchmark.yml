@@ -237,12 +237,14 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
+  # Mind2Web videos are left out (KAN-408, Vickey): they record live sites, so they must not become permanent public
+  # release files; mind2web.yml keeps them as artifacts for 14 days.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.
   publish-videos:
     name: Keep the run videos
     # WebGames is left out on purpose: it makes no videos, because a solved page shows its password.
-    needs: [batch-osworld, batch-mind2web, batch-webarena]
-    # Only when an OSWorld, Mind2Web or WebArena cell ran (grounding makes no videos).
+    needs: [batch-osworld, batch-webarena]
+    # Only when an OSWorld or WebArena cell ran (grounding makes no videos).
     if: ${{ !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -261,7 +263,7 @@ jobs:
         run: |
           set -eu
           mkdir -p videos upload
-          gh run download "$RUN_ID" --pattern 'run-videos-*' --dir videos || echo "No run-videos artifacts."
+          gh run download "$RUN_ID" --pattern 'run-videos-osworld*' --pattern 'run-videos-webarena*' --dir videos || echo "No run-videos artifacts."
           n=0
           while IFS= read -r -d '' file; do
             rel="${file#videos/}"

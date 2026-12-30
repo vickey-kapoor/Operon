@@ -29,11 +29,10 @@ wasted_steps         steps counted once if ANY of these signals holds:
                      ``progressing_stable`` (waited, nothing changed).
   revisit            the action has the same ``action_signature`` as an earlier step and its
                      after-screenshot (``executed_action.artifact_path``) is near-identical
-                     (RFC 0003, ``ProgressTracker.REVISIT_SAME_SCREEN_THRESHOLD``) to one of the last
+                     (RFC 0003, ``REVISIT_SAME_SCREEN_THRESHOLD``) to one of the last
                      3 that signature produced. Ignores the verification status, so it catches a
-                     runaway whose every step the verifier called a success. Measured whatever
-                     ``OPERON_PROGRESS_REVISIT`` says. The screenshots are compared in
-                     ``run_efficiency``, which passes one True/False/None per step to the pure
+                     runaway whose every step the verifier called a success. The screenshots
+                     are compared in ``run_efficiency``, which passes one True/False/None per step to the pure
                      function; None (a missing file or an unreadable action) never counts.
 wasted_ratio         wasted_steps / total_steps (None for an empty run).
 
@@ -171,7 +170,8 @@ def run_efficiency(run_dir: str | Path) -> dict[str, Any]:
     root = Path(run_dir)
     entries: list[dict[str, Any]] = []
     try:
-        lines = (root / "run.jsonl").read_text(encoding="utf-8").splitlines()
+        # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+        lines = (root / "run.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         lines = []
     for line in lines:
@@ -191,6 +191,11 @@ def run_efficiency(run_dir: str | Path) -> dict[str, Any]:
     return compute_efficiency(entries, step_ms, _revisits(entries, root))
 
 
+# A repeated action whose after-screen is within this ratio of an after-screen it produced before reached a
+# screen it already reached (RFC 0003). Calibrated on saved runs: legitimate repeats (scroll, switching back to
+# an app) differ by 3%+. Per action signature, this many after-screens are compared.
+REVISIT_SAME_SCREEN_THRESHOLD = 0.01
+_REVISIT_OUTCOMES_PER_ACTION = 3
 # Same-screen thresholds (share of pixels changed). Pointer and scroll actions use RFC 0003's.
 # Moving the keyboard focus (Tab, arrows) changes well under 1% of the screen (a focus ring
 # measures about 0.75%), so keyboard actions use a much tighter one.
@@ -252,15 +257,11 @@ def _resolve_after(run_dir: Path, entry: Mapping[str, Any], recorded: Any) -> st
 
 def _revisits(entries: Sequence[Mapping[str, Any]], run_dir: Path) -> list[bool | None]:
     """Per step: did the action repeat an earlier step's signature AND land on a screen that
-    signature already produced (RFC 0003's check, measured whether or not the flag is on)?
+    signature already produced (RFC 0003's check, used here only to measure)?
     None when there is nothing to compare (first use of the signature, no action, a
     screenshot missing or undecodable): fail open. Each file is decoded once."""
     # Lazy imports: the tracker pulls in settings and models.
-    from operon.agent.policy.progress_tracker import (
-        REVISIT_OUTCOMES_PER_ACTION,
-        ProgressTracker,
-        action_signature,
-    )
+    from operon.agent.policy.progress_tracker import action_signature
     from operon.models.policy import AgentAction
 
     thumbs: dict[str, Any] = {}
@@ -286,7 +287,7 @@ def _revisits(entries: Sequence[Mapping[str, Any]], run_dir: Path) -> list[bool 
         threshold = (
             _KEY_SAME_SCREEN_THRESHOLD
             if action.action_type.value in _KEY_ACTIONS
-            else ProgressTracker.REVISIT_SAME_SCREEN_THRESHOLD
+            else REVISIT_SAME_SCREEN_THRESHOLD
         )
         after = _resolve_after(run_dir, entry, _get(executed, "artifact_path"))
         current = thumb(after) if after else None
@@ -296,5 +297,5 @@ def _revisits(entries: Sequence[Mapping[str, Any]], run_dir: Path) -> list[bool 
         else:
             verdicts.append(None)
         if after:
-            outcomes[signature] = [*outcomes.get(signature, []), after][-REVISIT_OUTCOMES_PER_ACTION:]
+            outcomes[signature] = [*outcomes.get(signature, []), after][-_REVISIT_OUTCOMES_PER_ACTION:]
     return verdicts

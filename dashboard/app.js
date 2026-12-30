@@ -504,7 +504,7 @@ function routeFor(hash, stored) {
 // ---------- what a run cost ----------
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
-const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames"]);
+const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "runroom"]);
 const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
@@ -531,12 +531,17 @@ function isGpt(run) {
   return [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));
 }
 // The provider's usage report compared with a workflow run: { usd, count, note? }, usd 0 when nothing was missing,
-// or null. The report cannot tell two GPT runs of one workflow run apart, so then neither takes it.
+// or null. The report cannot tell two GPT runs of one workflow run apart, so then neither takes it. The parts of a split
+// run of the full list (KAN-579) are one run of it: the first by key carries the amount, the others $0, counted there.
 function lostEntry(run) {
   const id = workflowRunId(run);
   if (!id || !isGpt(run) || !Object.hasOwn(state.lostCalls, id)) return null;
   const sharers = (state.vmRuns || []).filter((r) => workflowRunId(r) === id && isGpt(r));
-  return sharers.length > 1 ? null : state.lostCalls[id];
+  if (sharers.length < 2) return state.lostCalls[id];
+  const split = sharers.every((r) => r.mode === "osworldfull" && r.config.part) &&
+    new Set(sharers.map((r) => r.config.part)).size === sharers.length;
+  if (!split) return null;
+  return sharers.some((r) => r.key < run.key) ? { usd: 0, count: 0 } : state.lostCalls[id];
 }
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
@@ -618,7 +623,8 @@ function runCost(run) {
     const notes = [...new Set(pieces.map((p) => p[i].note).filter(Boolean))];
     out.notes[field] = notes.join(", ");
   });
-  if (pieces.length > 1) { // one line for the parts' VM time, not one note per part
+  // One line for the parts' VM time, not one note per part. A split run's parts used no VM (KAN-579): that note stays.
+  if (pieces.length > 1 && !pieces.every((p) => p[1].note === "no VM used")) {
     out.notes.vm = [seconds ? `${durationText(seconds)} over ${pieces.length} parts` : "", out.missing.includes("VM") ? "not known for every part" : "",
       out.vm !== null ? (billed ? VM_BILLED : VM_ESTIMATE) : ""].filter(Boolean).join(", ");
   }
@@ -1026,7 +1032,8 @@ function costLines(run) {
         `${cost.vmBilled ? ", Google's billed cost" : " at list price"}` +
         `${cost.missing.includes("VM") ? ", not known for every part" : ""}${/its share/.test(cost.notes.vm) ? ", its share of a shared VM" : ""}.`;
   }
-  lines.push([used ? cost.vmName : "Google VM", vm, used ? dollars(cost.vm) : "$0.00"]);
+  // A pass whose parts all ran on free machines has no VM to name (KAN-579).
+  if (used || !run.parts) lines.push([used ? cost.vmName : "Google VM", vm, used ? dollars(cost.vm) : "$0.00"]);
   if (google) {
     lines.push(["Google network", "Free in Google's last report, up to Dec 23.", "$0.00"]);
     lines.push(["Google VM disk, 150 GB", "Rounded. Paid even when nothing runs. Not in this total.", `$${VM_DISK_USD_MONTH} a month`]);

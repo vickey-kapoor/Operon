@@ -26,6 +26,7 @@ from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.environments import EnvironmentProvider, get_provider
 from operon.models.common import RunStatus
+from operon.models.task_model import check_saved_model
 from operon.store.memory import FileBackedMemoryStore
 from operon.store.private_screens import delete_private_screens
 from operon.store.run_store import FileBackedRunStore
@@ -62,6 +63,11 @@ async def close_built_runtime() -> None:
         except Exception as exc:  # shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
 
+    # KAN-634: no waiting give-up may end its run during the close. It stays saved as waiting.
+    for context in current_runtime().runs.values():
+        if context.give_up_timer is not None:
+            context.give_up_timer.cancel()
+            context.give_up_timer = None
     executors = {id(executor): executor for executor in iter_built_executors()}
     closers = [getattr(executor, "aclose", None) for executor in executors.values()]
     await asyncio.gather(*(close(aclose) for aclose in closers if aclose is not None))
@@ -152,7 +158,8 @@ def _refuse_when_shutting_down(runtime: Any) -> None:
 
 
 def _stop_failed_start(runtime: Any) -> None:
-    """Before a replacement is built, stop the provider whose start failed (it may still be billing).
+    """Before a replacement is built, stop the provider whose start failed or whose machine stopped
+    answering (it may still be billing).
 
     Never drop it: a replacement can see the machine already running and so skip the stop that the
     first one still owes. If the stop fails again the new start is refused, loudly, and the provider
@@ -164,8 +171,8 @@ def _stop_failed_start(runtime: Any) -> None:
         old.stop()
     except Exception as exc:
         message = (
-            f"environment {old.name!r} failed to start and could NOT be stopped, so it may still be billing: "
-            f"{exc}. Not starting another one until it is stopped; stop it by hand or retry."
+            f"environment {old.name!r} failed to start or stopped answering, and could NOT be stopped, "
+            f"so it may still be billing: {exc}. Not starting another one until it is stopped; stop it by hand or retry."
         )
         logger.error(message)
         print(message, file=sys.stderr, flush=True)
@@ -176,7 +183,7 @@ def _stop_failed_start(runtime: Any) -> None:
 async def ensure_desktop_provider() -> None:
     """Start the desktop environment off the event loop (KAN-80, KAN-192).
 
-    A billed provider (an Azure VM, a powered Cloud PC) starts on the first desktop request, and its
+    A billed provider (an Azure VM) starts on the first desktop request, and its
     ``check()``/``start()`` can block for minutes. Run in a worker thread, shielded: a cancelled request
     must not abandon the thread mid-start, so the start finishes (or cleans up after itself) on its own.
     The live desktop (the default) starts inline as before, so this is a no-op there."""
@@ -194,16 +201,61 @@ async def ensure_desktop_provider() -> None:
     await asyncio.shield(task)
 
 
+async def replace_dead_desktop() -> None:
+    """Before a new desktop task: replace a started machine that no longer answers (KAN-607).
+
+    Only a new task calls this; a stop or a resume never starts a machine. Kept as
+    ``desktop_start_task`` and shielded like a first start, so shutdown and a stop wait for it."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    if environment_name() == DEFAULT_ENVIRONMENT:
+        return
+    runtime = current_runtime()
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        if runtime.desktop_provider is None:
+            # No loop: nothing was started, or ensure_desktop_provider() retries it. A loop without a
+            # provider is an earlier replacement that failed, when its executor can be re-pointed.
+            loop = runtime.desktop_loop
+            if loop is None or not hasattr(getattr(loop, "raw_executor", loop.executor), "reconnect"):
+                return
+        task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(_replace_if_dead))
+    await asyncio.shield(task)
+
+
+def _replace_if_dead() -> None:
+    """The blocking half of ``replace_dead_desktop``. The executor is re-pointed here, in the worker
+    thread, so a cancelled request cannot leave the loop driving the old machine."""
+    runtime = current_runtime()
+    old = runtime.desktop_provider
+    if old is not None:
+        if old.alive():
+            return
+        logger.warning("environment %r stopped answering; replacing its machine", old.name)
+        runtime.desktop_starting = old  # desktop_provider() stops it before it starts another
+        runtime.desktop_provider = None
+    provider = desktop_provider()
+    loop = runtime.desktop_loop
+    reconnect = getattr(provider, "reconnect", None)
+    if loop is not None and reconnect is not None:
+        reconnect(getattr(loop, "raw_executor", loop.executor))
+
+
 def check_saved_run_environment(record: Any) -> None:
     """Refuse, before any machine starts, a desktop run saved under another environment provider.
 
     The same rule as ``AgentLoop.check_resume_environment`` (``store.checkpoints.check_resume_environment``),
     read from the saved run so it holds without a built loop: ``ensure_desktop_provider()`` would
     otherwise boot this process's (billed) machine and only then have the loop refuse. The live desktop
-    starts nothing, so it is left to the loop's own check. Raises ValueError. Never used for a stop."""
+    starts nothing, so it is left to the loop's own check. A run whose saved model cannot be used any more
+    is refused the same way (KAN-625), unless this process's loop created it. Raises ValueError. Never used
+    for a stop."""
     from operon.environments import DEFAULT_ENVIRONMENT, environment_name
     from operon.store.checkpoints import check_resume_environment
 
+    model = getattr(record, "model", None)
+    if model and record.run_id not in getattr(current_runtime().desktop_loop, "_created_runs", ()):
+        check_saved_model("desktop", model)
     if environment_name() == DEFAULT_ENVIRONMENT:
         return
     root = getattr(desktop_read_view().run_store, "root_dir", None)
@@ -382,7 +434,17 @@ def _new_browser_loop(*, run_store=None, memory_store=None, loop_cls=AgentLoop):
         environment=UnifiedEnvironment.BROWSER,
         **_loop_layers(services=services),
     )
+    loop.on_gave_up_ended = _announce_ending
     return loop, executor
+
+
+def _announce_ending(run_id: str, status: RunStatus) -> None:
+    """Tell the live views a run that waited after giving up has ended (KAN-634)."""
+    from operon.api.runtime.events import (
+        publish_run_completed,  # events imports the loop modules
+    )
+
+    publish_run_completed(run_id, status)
 
 
 def get_agent_loop() -> AgentLoop:
@@ -517,6 +579,7 @@ def get_desktop_agent_loop() -> AgentLoop:
             environment=UnifiedEnvironment.DESKTOP,
             **_loop_layers(services=services),
         )
+        runtime.desktop_loop.on_gave_up_ended = _announce_ending
         # The API streams the desktop when its executor can (the Linux desktop executor).
         _ws_stream.set_desktop_executor(executor)
     return runtime.desktop_loop

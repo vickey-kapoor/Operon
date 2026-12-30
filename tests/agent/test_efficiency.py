@@ -14,8 +14,11 @@ from operon.agent.efficiency import (
     efficiency_for_response,
     run_efficiency,
 )
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.store.run_logger import append_step_log
 from tests.fixtures.batches import batch, failed_batch, stopped_batch
+from tests.fixtures.step_rows import step_row
 
 
 def _step(action: dict, *, status: str = "success", ok: bool = True, category: str | None = None,
@@ -217,13 +220,12 @@ async def test_runaway_revisits_are_wasted_and_honest_scrolls_are_not() -> None:
     from evals.scenarios import (
         cu_multi_field_form,
         cu_scroll_twice,
-        cu_scroll_twice_revisit,
     )
 
     runaway = (await run_scenario(cu_relaunch_runaway())).efficiency
     assert runaway is not None
     assert runaway["wasted_steps"] >= 9 and runaway["wasted_revisit"] >= 9
-    for factory in (cu_scroll_twice, cu_scroll_twice_revisit, cu_multi_field_form):
+    for factory in (cu_scroll_twice, cu_multi_field_form):
         efficiency = (await run_scenario(factory())).efficiency
         assert efficiency is not None and efficiency["wasted_steps"] == 0, factory.__name__
 
@@ -434,3 +436,10 @@ def test_actions_per_model_call_counts_only_what_ran_in_nested_batches() -> None
     for executed, ran in ((stopped_batch(outer, 1, stopped_batch(inner, 0)), 2), (failed_batch(outer, 1, failed_batch(inner, 2)), 3)):
         row = {"executed_action": executed.model_dump(mode="json"), "decision_source": "[LLM] gemini"}
         assert compute_efficiency([row])["actions_per_model_call"] == ran
+
+
+def test_run_efficiency_counts_a_row_whose_text_holds_an_odd_line_mark(tmp_path) -> None:
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.TYPE, text=mark)
+    append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    assert run_efficiency(tmp_path)["total_steps"] == 1

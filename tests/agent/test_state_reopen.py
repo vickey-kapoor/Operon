@@ -7,8 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from operon.models.common import RunFailureCause, RunStatus, RunTaskRequest, StopReason
-from operon.models.state import AgentState, PauseAction
+from operon.models.common import (
+    ModelErrorKind,
+    RunFailureCause,
+    RunStatus,
+    RunTaskRequest,
+    StopReason,
+)
+from operon.models.state import AgentState, GiveUpWait, PauseAction
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 # A value that is not the default, for each field marked ``ending``.
@@ -16,13 +22,19 @@ ENDED_VALUES: dict[str, object] = {
     "stop_reason": StopReason.MAX_STEP_LIMIT_REACHED,
     "failure_cause": RunFailureCause.OTHER,
     "failure_detail": "it broke",
+    "model_error_kind": ModelErrorKind.NOT_REACHED,
     "ended_at": datetime(2026, 1, 1, tzinfo=UTC),
     "words_only_streak": 2,
     "pause_reason": "Approve to go on",
     "pause_action": PauseAction(do="press “Send”", yes="press it", named=True),
     "interrupted_from": RunStatus.RUNNING,
     "model_question": "Which account?",
+    "model_choices": ["The work one", "The home one"],
     "stopped_by_person": True,
+    "give_up_wait": GiveUpWait(
+        reason="Model gave up: no", said="no", cause=RunFailureCause.MODEL_GAVE_UP,
+        stop_reason=StopReason.COMPLETION_UNVERIFIED, until=1.0,
+    ),
 }
 
 
@@ -47,13 +59,16 @@ EXPECTED_ENDING_FIELDS = {
     "stop_reason",
     "failure_cause",
     "failure_detail",
+    "model_error_kind",
     "ended_at",
     "words_only_streak",
     "pause_reason",
     "pause_action",
     "interrupted_from",
     "model_question",
+    "model_choices",
     "stopped_by_person",
+    "give_up_wait",
 }
 
 
@@ -99,7 +114,7 @@ async def test_resume_run_reopens_a_stopped_run(monkeypatch: pytest.MonkeyPatch,
     record.status = RunStatus.WAITING_FOR_USER
     await loop.run_store.save_state(record)
 
-    await loop.resume_run(run_id)
+    await loop.resume_run(run_id, answer="go on")  # words answer a question or a give-up (KAN-634)
 
     resumed = await loop.run_store.get_run(run_id)
     assert resumed is not None
@@ -148,6 +163,7 @@ NOT_ENDING = {
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
     "max_steps", "started_at", "task_files", "work_folder",
     "from_phone",
+    "model",
     "person_instructions", "person_instruction_ids",
     # Progress and history that a resumed run carries on from.
     "status", "current_subgoal", "step_count", "observation_history", "action_history",
@@ -155,7 +171,7 @@ NOT_ENDING = {
     "force_fresh_perception", "last_rule_trace",
     # Run totals: they only grow, and a resume must keep them.
     "done_checks", "intent_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
-    "takeover_count",
+    "takeover_count", "gave_up_waits",
     # The person's control of the run, handled by hand-back and takeover, not by a resume.
     "in_takeover",
     # The pause question: cancel_ask() and the approval paths own it, and a resume may re-pause on it.

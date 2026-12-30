@@ -10,7 +10,6 @@ press Start, watch the run, reload, find the run in the task list.
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -78,13 +77,13 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             seen_status: list[int] = []
 
             page.goto(f"{server}/app#key={_KEY}")
-            expect(page.get_by_role("heading", name="What should Operon do?")).to_be_visible()
+            expect(page.get_by_role("heading", name="What should I do?")).to_be_visible()
             assert page.evaluate("window.location.hash") == ""  # the key left the address
             assert _KEY not in page.url
-            expect(page.get_by_placeholder("For example: find the opening hours of the Field Museum")).to_be_visible()
+            expect(page.get_by_placeholder("Describe a task")).to_be_visible()
 
-            page.get_by_role("button", name="Open example.com and read me the page title").click()
-            assert page.input_value("#task-input") == "Open example.com and read me the page title"
+            page.get_by_role("button", name="Research", exact=True).click()
+            assert page.input_value("#task-input") == "Compare three quiet keyboards under $100 and tell me which to buy"
             page.fill("#task-input", INTENT)
             open_options(page)
             page.select_option("#mode-select", "auto")
@@ -100,18 +99,22 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#status-pill")).to_have_text("Working", timeout=20_000)
             expect(page.locator("#live-caption")).to_have_text("On screen now", timeout=20_000)
             expect(page.get_by_text("Operon can make mistakes. Watch it and step in if needed.")).to_be_visible()
-            expect(page.locator("#steps")).to_be_visible()
             expect(page.locator("#composer")).to_be_attached()
 
             # the run ends: the pill shows the outcome and a picture of the screen is on the page
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             expect(page.locator("#live-caption")).to_have_text("The screen after step 3", timeout=15_000)
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
-            expect(page.locator("#step-counter")).to_contain_text("\u00b7 3 steps")  # the cost follows once the report is in
+            expect(page.locator("#steps-fold")).to_have_text("Show 3 steps")  # the steps of a task that is over fold up
             assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
             expect(page.locator("#steps .step-row .step-answer")).to_have_text("Final answer: " + ANSWER)  # in the row, whole, not 80 characters
 
             # the step log (KAN-390, KAN-582): a button per step; picking one shows its picture and its Details
+            page.locator("#steps-fold").click()
+            rows = page.locator("#steps .step-row")
+            expect(rows).to_have_count(3)
+            for i in range(3):
+                expect(rows.nth(i)).to_be_visible()
             clicked = page.locator("#steps .step-button", has_text="Clicked").first
             expect(clicked).to_be_visible(timeout=15_000)
             expect(page.locator("#steps .step-more:visible")).to_have_count(0)
@@ -123,7 +126,6 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             _pointer_is_on(page, "btn_bravo")
             more = page.locator("#steps .step-more:visible")
             expect(more).to_have_count(1)
-            more.locator(":scope > summary").click()
             expect(more).to_contain_text("How it acted: Pixels")
             expect(more).to_contain_text("Using web browser")
             expect(more).to_contain_text("Clicked (")
@@ -132,12 +134,11 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             assert thought.get_attribute("open") is None
             thought.locator("summary").click()
             expect(thought).to_have_attribute("open", "")
-            thumb = more.locator("img.thumb")
-            expect(thumb).to_be_visible(timeout=15_000)
-            thumb.click()
-            expect(page.locator(".lightbox-img")).to_be_visible()
+            page.locator("#expand").click()
+            expect(page.locator("#large #step-img")).to_be_visible()
             page.keyboard.press("Escape")
-            expect(page.locator(".lightbox")).to_have_count(0)
+            expect(page.locator("#large")).to_be_hidden()
+            expect(page.locator("#expand")).to_be_focused()
             assert "Step 1" not in page.locator("#steps").inner_text()  # the old "Step N: action" lines are gone
             page.get_by_role("button", name="Show the last picture").click()
             expect(page.locator("#live-img")).to_be_visible()
@@ -156,9 +157,11 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#recent a").first).to_contain_text(INTENT)
             expect(page.locator("#recent a").first).to_contain_text("3 steps")
 
-            # the live toggle and the expand button work without a running run
-            page.get_by_role("button", name="Expand live view").click()
-            expect(page.locator("#run")).to_have_class(re.compile(r"\bexpanded\b"))
+            # the live toggle and the larger picture work without a running run
+            page.get_by_role("button", name="Larger picture").click()
+            expect(page.locator("#large #live-img")).to_be_visible(timeout=15_000)
+            page.get_by_role("button", name="Close", exact=True).click()
+            expect(page.locator("#large")).to_be_hidden()
             page.get_by_role("button", name="Hide picture", exact=True).click()
             expect(page.locator("#live-toggle")).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#live-img")).to_be_hidden()

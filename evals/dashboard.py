@@ -42,7 +42,7 @@ file cannot be brought back, so only a list a person approved is ever deleted. `
 For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and WebGames the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
-(the sanity test too: its reports are stored as mode ``sanity``, flagged, for their cost only; a row holds its machine time and the model cost of the reports imported from it).
+(the sanity test and the live Run room tasks too: stored as mode ``sanity`` or ``runroom``, flagged, for their cost only; a row holds its machine time and the model cost of the reports imported from it).
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
 problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
@@ -74,10 +74,13 @@ from evals.bench_runner import (
     clean_prices,
     clean_timing,
     clean_usage,
+    is_unpriced,
+    known_cost_text,
     lost_stop,
     lost_words,
     merge_usage,
     run_prices,
+    total_cost_text,
 )
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
@@ -237,8 +240,16 @@ def is_sanity_report(data: object) -> bool:
     )
 
 
+def is_run_room_report(data: object) -> bool:
+    """A report from ``evals.run_room_live`` (KAN-603): the live Run room tasks, kept for their cost."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "operon-run-room"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_report(data: object) -> bool:
-    if (is_sanity_report(data) or is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
+    if (is_run_room_report(data) or is_sanity_report(data) or is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
             or is_osworld_full_report(data) or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
@@ -270,7 +281,7 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 BENCHMARK_REPORTS: dict[str, Callable[[object], bool]] = {
     "grounding": is_grounding_report, "osworld": is_osworld_report, "osworld2": is_osworld_v2_report,
     "osworldfull": is_osworld_full_report, "mind2web": is_mind2web_report, "webarena": is_webarena_report,
-    "webgames": is_webgames_report, "sanity": is_sanity_report,
+    "webgames": is_webgames_report, "sanity": is_sanity_report, "runroom": is_run_room_report,
 }
 PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no benchmark's check knows
 # The one kind of report each artifact that the dashboard-data workflow downloads may give, by the start of its name; the
@@ -278,7 +289,7 @@ PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no b
 ARTIFACT_GIVES = {
     "bench-": PLAIN, "grounding-": "grounding", "osworld-report": "osworld", "osworld-report-v2": "osworld2",
     "osworld-report-full": "osworldfull", "mind2web-": "mind2web", "webarena-report": "webarena", "webgames-": "webgames",
-    "sanity-": "sanity",
+    "sanity-": "sanity", "runroom-": "runroom",
 }
 
 
@@ -356,7 +367,9 @@ def grounding_as_run(report: dict) -> dict:
         # Older self-hosted grounding reports billed GPU time here; keep it so spend stays whole.
         **({"gpu_cost_usd": s["gpu_cost_usd"]} if s.get("gpu_cost_usd") is not None else {}),
         **{k: s.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")},
-        "by_model": {report.get("model") or "unknown": {"requests": samples, "cost_usd": s.get("cost_usd", 0.0)}},
+        "by_model": {report.get("model") or "unknown": {
+            "requests": samples, "cost_usd": s.get("cost_usd", 0.0),
+            **({"unpriced_calls": s["unpriced_calls"]} if s.get("unpriced_calls") else {})}},
         "unpriced_calls": s.get("unpriced_calls", 0),
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
@@ -703,6 +716,37 @@ def sanity_as_run(report: dict) -> dict:
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
 
 
+RUN_ROOM_FLAG = "UI test: not a benchmark score"
+
+
+def run_room_as_run(report: dict) -> dict:
+    """The live Run room report as one run (mode and suite ``runroom``, KAN-603), so its cost is on record (KAN-543). It
+    is always flagged: never a score, a baseline or a drop alert. A turn with no verdict on the model is a row only when
+    it cost something."""
+    if report.get("dry_run"):
+        raise UnusableReport("a Run room dry run calls no model: there is no cost to record")
+    started_at = report.get("started_at")
+    if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
+        raise UnusableReport("a Run room report needs a started_at")
+    results = [{**r, "task": f"runroom/{r['id']}", "category": r.get("domain"),
+                "outcome": result_outcome(r) if r.get("status") != "skipped" else "error"}
+               for r in report["results"] if r.get("status") != "skipped" or r.get("cost_usd")]
+    finished, s = _finished_summary(report["summary"], results)
+    models = dict.fromkeys(r["model_profile"] for r in report["results"] if r.get("model_profile"))
+    config = {
+        "backend": "computer_use",
+        "model": ", ".join(models),
+        "harness_profile": "thin",
+        "label": report.get("label"),
+        **({"version": report["version"]} if report.get("version") else {}),
+        "flagged": RUN_ROOM_FLAG,
+    }
+    return {"suite": "runroom", "mode": "runroom", "started_at": started_at, "judge_model": None, "config": config,
+            "summary": {**s, **outcome_counts(finished), "judge_cost_usd": 0.0}, "results": results,
+            "git_sha": report.get("git_sha"),
+            **{k: report[k] for k in ("complete", "tasks_planned", "prices") if k in report}}
+
+
 def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     """A WebArena-Verified report in the shape of a benchmark run (mode and suite ``webarena``, KAN-496).
 
@@ -761,7 +805,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
 # KAN-543: a row keeps these only as ``clean_lost`` rebuilds them.
 LOST_ROW_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
-USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "sanity")
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "sanity", "runroom")
 MAX_INTEGER_COLUMN = 2**31 - 1
 
 
@@ -802,9 +846,14 @@ def add_usage(report: dict, prices: object) -> None:
     if not any("usage" in r for r in results):
         return
     report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
+    usage = _usage_summary(merge_usage([r["usage"] for r in results]), prices)
+    # KAN-535: a row also counts a call lost to a kill, which no usage file holds. The report's own total is not used.
+    rows_lost = [c["lost_calls"] for r in results if "lost_calls" in (c := clean_lost(r))]
+    if rows_lost:
+        usage["lost_calls"] = max(sum(rows_lost), usage.get("lost_calls", 0))
     report["summary"] = {
-        **report["summary"],
-        **_usage_summary(merge_usage([r["usage"] for r in results]), prices),
+        **{k: v for k, v in report["summary"].items() if k != "lost_calls"},
+        **usage,
         "tasks_without_usage": sum(r["usage"] is None for r in results),
     }
 
@@ -821,6 +870,34 @@ def _cleaned_timing(result: dict) -> dict:
     """A row's ``timing`` as the runners write it (KAN-544); nothing when it has none, as the report is data."""
     timing = clean_timing(result.get("timing"))
     return {"timing": timing} if timing else {}
+
+
+def _judge_cost_unknown(result: dict) -> bool:
+    """Whether a result row's ``judge_cost_usd`` may leave out a call (KAN-608). A live_bench report from before the
+    rows said so does not tell whose its unpriced calls were, the agent's or the judge's."""
+    if result.get("judge_cost_unknown") or result.get("judge_unpriced_calls"):
+        return True
+    return ("judge_cost_usd" in result and "judge_unpriced_calls" not in result
+            and bool(_amount(result.get("unpriced_calls"))))
+
+
+def _drop_unknown_bucket_costs(report: dict) -> None:
+    """A per-model or per-kind bucket with a call that had no price has no known cost: store None, not what the other
+    calls add up to (KAN-608). The run's own total keeps the known spend and is flagged."""
+    summary = report.get("summary") or {}
+    unpriced = summary.get("unpriced_models") or []  # live_bench reports from before the buckets said so
+    buckets = {}
+    for group in ("by_model", "by_kind"):
+        if isinstance(rows := summary.get(group), dict):
+            buckets[group] = {
+                name: {**b, "cost_usd": None} if isinstance(b, dict) and (
+                    b.get("unpriced_calls") or (group == "by_model" and name in unpriced)) else b
+                for name, b in rows.items()}
+    # The grader's total too: the page shows a null one as not recorded, but $0.00 as a cost.
+    if any(_judge_cost_unknown(r) for r in report["results"]):
+        buckets["judge_cost_usd"] = None
+    if buckets:
+        report["summary"] = {**summary, **buckets}
 
 
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
@@ -849,6 +926,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         report = webgames_as_run(report, stamp)
     elif is_sanity_report(report):
         report = sanity_as_run(report)
+    elif is_run_room_report(report):
+        report = run_room_as_run(report)
     report = dict(report)
     report.setdefault("mode", next((m for m in ("desktop", "hybrid") if report["suite"].startswith(f"{m}-")), "browser"))
     config = dict(report.get("config") or {})
@@ -932,6 +1011,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     unreadable = summary.get("unreadable_usage_files") or 0
     if (missing or unreadable) and not config.get("flagged"):
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
+    _drop_unknown_bucket_costs(report)
     report["config"] = config
     report["results"] = [
         {k: v for k, v in {**{f: x for f, x in result.items() if f not in (*LOST_ROW_FIELDS, "timing")},
@@ -1038,6 +1118,12 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
         seen.add((result["task"], attempt))
         row = {column: result.get(column) for column in TASK_COLUMNS}
         row["attempt"] = attempt
+        if is_unpriced(result):  # KAN-608: NULL reads "Not logged", in the column and in ``result``
+            row["cost_usd"] = None
+            result = {**result, "cost_usd": None}
+        if _judge_cost_unknown(result):
+            row["judge_cost_usd"] = None
+            result = {**result, "judge_cost_usd": None}
         usage = None
         if report["mode"] in USAGE_MODES and "usage" in result:
             usage = clean_usage(result.pop("usage"))
@@ -1556,13 +1642,23 @@ def post_slack(webhook_url: str, text: str) -> None:
         response.read()
 
 
+def _spent_text(report: dict, spent: float) -> str:
+    """A budget stop's spend as the alert says it, with the tasks whose cost is not recorded (KAN-513)."""
+    rows = report.get("results") or []
+    if rows:
+        return total_cost_text(rows, spent, 2)
+    # A grounding run keeps no rows: its summary counts one unpriced call per sample.
+    return known_cost_text(spent, (report.get("summary") or {}).get("unpriced_calls") or 0, 2, "sample")
+
+
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
     """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld full, OSWorld 2.0,
     Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
     ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
-    Other score and cost changes are not critical, so they are not sent. Nor is anything of a sanity run (KAN-543)."""
-    if report.get("mode") == "sanity":
+    Other score and cost changes are not critical, so they are not sent.
+    Nor is anything of a sanity run (KAN-543) or a Run room run (KAN-603)."""
+    if report.get("mode") in ("sanity", "runroom"):
         return []
     problems = []
     drop = (report.get("summary") or {}).get("drop")
@@ -1575,7 +1671,7 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
     if stop:
         problems.append(
             f"Stopped at the ${stop['limit_usd']:g} cost cap after {stop['tasks_run']} of "
-            f"{stop['tasks_planned']} tasks (spent ${stop['spent_usd']:.2f}{lost_words(stop)})."
+            f"{stop['tasks_planned']} tasks (spent {_spent_text(report, stop['spent_usd'])}{lost_words(stop)})."
         )
     if problems:
         notify(alert_text(report, problems))
@@ -1814,7 +1910,8 @@ def _entry_correction(entry: dict, summary: dict) -> _Correction | None:
     new = entry["set_usd"]
     bucket = (summary.get("by_model") or {}).get(REPRICE_MODEL) or {}
     model_cost = bucket["cost_usd"] + new - old if bucket.get("cost_usd") is not None else None
-    others = any(b.get("cost_usd") for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
+    # A nulled cost (an unpriced model, KAN-608) is another paid model too.
+    others = any(b.get("cost_usd", 0) != 0 for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
     estimate = {"estimate": True} if entry.get("estimate") else {}
     changed = _with_cost(summary, new, model_cost, {"set_usd": new, "why": entry["why"], **estimate})
     if estimate:
@@ -1834,7 +1931,7 @@ def _repriced(row: dict) -> _Correction | None:
         return None
     new = _token_cost(bucket, _real_price(stamp))
     assert new is not None  # it has the tokens the old price was computed from
-    others = any(b.get("cost_usd") for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
+    others = any(b.get("cost_usd", 0) != 0 for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
     changed = _with_cost(summary, summary["cost_usd"] - stored + new, new, {
         "why": "Priced at the old Gemini 3.5 Flash price; Google charges the Gemini 3.6 Flash price (KAN-543)."})
     return _Correction(changed, reprice_tasks=True, factor=None if others else new / stored)

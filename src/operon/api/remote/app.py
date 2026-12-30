@@ -21,7 +21,7 @@ from pydantic import Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from operon.agent.loop import QuestionChangedError, StartUrlBlockedError, check_question
-from operon.api import frontdoor
+from operon.api import frontdoor, run_state
 from operon.api.auth import _host_name, configured_allowed_hosts
 from operon.api.dependencies import (
     checked_run_id,
@@ -31,6 +31,7 @@ from operon.api.dependencies import (
 from operon.api.remote import pairing
 from operon.api.remote.server import no_limit_reason
 from operon.api.runtime import loops
+from operon.core.answer_text import plain_answer
 from operon.core.secret_text import error_for_api
 from operon.core.settings import get_settings
 from operon.models.common import MAX_INTENT_CHARS, RunTaskRequest, StrictModel
@@ -188,12 +189,21 @@ def _pc_only(record: AgentState) -> str | None:
     return None
 
 
+def _shown(text: str | None) -> str | None:
+    """An answer without the model's markdown marks (KAN-622); None stays None."""
+    return None if text is None else plain_answer(text)
+
+
 async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     record = await _phone_run(status["run_id"])
     waiting = status["waiting"]
     if waiting is not None:
         waiting = {key: waiting.get(key) for key in ("kind", "gate", "reason", "question", "category", "verdict")}
         waiting["pc_only"] = _pc_only(record) is not None
+        if until := status["waiting"].get("until"):  # KAN-634: when a give-up wait ends
+            waiting["until"] = until
+        if choices := status["waiting"].get("choices"):  # KAN-633: shown as text, no buttons on the phone
+            waiting["choices"] = choices
     keys = (
         "run_id", "intent", "status", "outcome", "done", "over", "state", "state_label", "step_count",
         "max_steps", "permission_mode", "in_takeover",
@@ -201,13 +211,16 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     return {
         **{key: status[key] for key in keys},
         "waiting": waiting,
+        # KAN-635: what happened and what to do, sent only for a task that couldn't finish.
+        # The phone shows no error text, so no sentence may point to it.
+        **({"state_note": run_state.for_phone(status["state_note"])} if status["state"] == "couldnt_finish" else {}),
         "steps": [
             {
                 "step": step["step"],
                 "label": step.get("label"),
                 "ok": step["ok"],
                 "thought": step.get("thought"),
-                "answer": step.get("answer"),
+                "answer": _shown(step.get("answer")),
                 "screenshot": bool(step.get("screenshot_url")),
             }
             for step in status["recent_steps"]
@@ -221,9 +234,13 @@ def _report_view(report: dict[str, Any]) -> dict[str, Any]:
         "approvals", "takeovers", "duration_s", "cost_usd", "stop_reason", "failure_cause",
     )
     view = {key: report[key] for key in keys}
-    # An executor's own detail may name a folder on the PC, so it is never the last word here.
-    if view["final_message"] in {step["detail"] for step in report["timeline"]}:
-        view["final_message"] = None
+    # An executor's own detail may name a folder on the PC, so it is never the last word here, unless
+    # the model wrote those words itself. Compared before the marks are taken off.
+    said = view["final_message"]
+    timeline = report["timeline"]
+    if said in {step["detail"] for step in timeline} - {step.get(key) for step in timeline for key in ("text", "why")}:
+        said = None
+    view["final_message"] = _shown(said)
     return view
 
 
@@ -368,6 +385,11 @@ def create_remote_app() -> FastAPI:
     async def answer(run_id: str, body: AnswerBody) -> dict[str, Any]:
         await _phone_run(run_id)
         return await _act(frontdoor.answer, run_id, body.text, body.question)
+
+    @app.post(run + "/end", dependencies=paired)
+    async def end(run_id: str, body: QuestionBody) -> dict[str, Any]:
+        await _phone_run(run_id)
+        return await _act(frontdoor.end_gave_up, run_id, body.question)
 
     @app.post(run + "/approve", dependencies=paired)
     async def approve(run_id: str, body: QuestionBody) -> dict[str, Any]:

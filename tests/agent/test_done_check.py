@@ -18,7 +18,7 @@ from operon.agent.done_check import (
     rejection_note,
 )
 from operon.api.run_usage import summarize_run_usage
-from operon.models.common import RunTaskRequest
+from operon.models.common import RunTaskRequest, StopReason
 from operon.models.usage import ModelUsage
 
 ACCEPT = json.dumps({"done": True, "reason": "The page shows the result."})
@@ -247,7 +247,7 @@ def test_a_done_the_checker_sent_back_is_not_shown_as_the_final_answer(monkeypat
     steps = frontdoor._steps(loop, run_dir.name)
     assert (steps[1]["answer"], steps[1]["label"]) == ("", "Done not accepted")
     assert "I submitted the form (1)" in steps[1]["thought"]
-    assert "I submitted the form (2)" in steps[2]["answer"] and steps[2]["label"] == "Stopped"
+    assert "I submitted the form (2)" in steps[2]["answer"] and steps[2]["label"] == "Gave the answer"
 
 
 def test_the_second_rejection_still_leaves_the_third_done_standing(monkeypatch, tmp_path: Path) -> None:
@@ -273,8 +273,79 @@ def test_a_checker_failure_leaves_the_done_standing_and_unverified(monkeypatch, 
     (path,) = _check_files(tmp_path)
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["verdict"] == "error" and saved["done"] is None and "quota" in saved["error"]
-    # No reply arrived: no raw answer, no prompt file, nothing to flag as a cost gap.
-    assert not (path.parent / "done_check_raw.txt").exists()
+    # The call went out and nothing says what it cost: a gap, not a $0 step (KAN-443).
+    assert (path.parent / "done_check_raw.txt").read_text(encoding="utf-8").startswith("(no answer: RuntimeError")
+    assert (path.parent / "done_check_prompt.txt").exists()
+    assert not (path.parent / "done_check_usage.json").exists()
+    _assert_cost_unknown(monkeypatch, tmp_path, path.parents[1].name)
+
+
+def _assert_cost_unknown(monkeypatch, tmp_path: Path, run_id: str) -> None:
+    from operon.api import run_usage
+
+    for raw in (tmp_path / "runs" / run_id).glob("step_*/*_raw.*"):
+        if not raw.name.startswith("done_check"):
+            raw.unlink()  # the scripted model reports no usage either: leave only the check's own gap
+    monkeypatch.setattr(run_usage, "_runs_root", lambda: tmp_path / "runs")
+    total = summarize_run_usage(run_id)
+    assert total.steps_without_usage == 1 and run_usage.known_cost(total, 8) is None
+
+
+def test_a_billed_call_with_no_usable_text_keeps_its_cost(monkeypatch, tmp_path: Path) -> None:
+    class Billed(FakeChecker):
+        async def generate_perception(self, prompt, screenshot_path):
+            self._usage = _usage()  # the client records usage, then raises on the empty reply
+            raise RuntimeError("no text")
+
+    _run(monkeypatch, tmp_path, _scenario(), Billed())
+    (path,) = _check_files(tmp_path)
+    saved = ModelUsage.model_validate_json((path.parent / "done_check_usage.json").read_text(encoding="utf-8"))
+    assert saved == _usage()
+    step_log = (path.parents[1] / "run.jsonl").read_text(encoding="utf-8")
+    assert "done_check_usage.json" in step_log
+
+
+def test_a_failed_call_does_not_reuse_an_earlier_calls_usage() -> None:
+    result = asyncio.run(check_done(FakeChecker(RuntimeError("boom"), usage=_usage()), "t", "d", "s.png"))
+    assert result.usage is None and result.prompt
+
+
+def test_a_stop_during_the_check_is_saved_as_a_cost_gap(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from operon.agent.loop import AgentLoop
+    from operon.api import run_usage
+    from operon.models.policy import ActionType, AgentAction, PolicyDecision
+    from operon.models.verification import VerificationStatus
+
+    monkeypatch.setenv("OPERON_DONE_CHECK", "on")
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"png")
+    step = tmp_path / "runs" / "r1" / "step_2"
+    loop = AgentLoop.__new__(AgentLoop)
+    loop.done_check_client = FakeChecker(asyncio.CancelledError())
+    loop._artifacts = SimpleNamespace(before_path=lambda run_id, index: str(step / "before.png"))
+    ctx = SimpleNamespace(
+        run_id="r1",
+        step_index=2,
+        decision=PolicyDecision(
+            action=AgentAction(action_type=ActionType.STOP), rationale="Done.", confidence=1, active_subgoal="stop"
+        ),
+        verification=SimpleNamespace(
+            status=VerificationStatus.SUCCESS, stop_condition_met=True, stop_reason=StopReason.TASK_COMPLETED
+        ),
+        state=SimpleNamespace(done_checks={}, max_steps=8, intent="Submit the form", task_files=[], work_folder=None),
+        plan_answer=None,
+        last_attempt=SimpleNamespace(artifact_path=str(shot)),
+        frame=SimpleNamespace(artifact_path=str(shot)),
+        before_artifact_path=str(shot),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(loop._check_done_claim(ctx))
+    assert "stopped during the call" in (step / "done_check_raw.txt").read_text(encoding="utf-8")
+    assert "Submit the form" in (step / "done_check_prompt.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(run_usage, "load_run_replay", lambda run_id, root_dir: [])
+    _assert_cost_unknown(monkeypatch, tmp_path, "r1")
 
 
 def test_an_unusable_answer_is_a_recorded_error(monkeypatch, tmp_path: Path) -> None:
@@ -350,6 +421,7 @@ def test_a_checker_that_cannot_be_built_is_a_recorded_error(monkeypatch, tmp_pat
     assert state["verification_history"][-1]["unchecked"] is True
     (path,) = _check_files(tmp_path)
     assert "no project" in json.loads(path.read_text(encoding="utf-8"))["error"]
+    assert not (path.parent / "done_check_raw.txt").exists()  # no call was made: no cost gap
 
 
 def test_the_checker_is_told_about_given_files(monkeypatch, tmp_path: Path) -> None:

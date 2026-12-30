@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -174,13 +175,6 @@ def test_settings_module_has_no_import_time_reads() -> None:
     assert settings_mod._ENV_NAMES and "OPERON_ZOOM" in settings_mod._ENV_NAMES
 
 
-def test_expect_check_flag_defaults_off_and_parses_on():
-    from operon.core.settings import Settings
-
-    assert Settings.from_env({}).expect_check is False
-    assert Settings.from_env({"OPERON_EXPECT_CHECK": "on"}).expect_check is True
-
-
 # --- Experimental flags default to off (CLAUDE.md invariant) ------------------------------
 # Settings.from_env({}) reads only the dict it is given, so this is a clean environment.
 # Every Settings field must be in exactly one list below, so adding a setting forces a
@@ -188,7 +182,6 @@ def test_expect_check_flag_defaults_off_and_parses_on():
 _EXPERIMENTAL_OFF = [
     ("task_files", False),
     ("claude_zoom", False),
-    ("progress_revisit", False),
     ("settle_detect", False),
     ("browser_har_dir", None),
     ("browser_extra_headers", {}),
@@ -205,10 +198,7 @@ _EXPERIMENTAL_OFF = [
     ("secrets", False),
     ("capture_backend", "mss"),
     ("dpi_aware", False),
-    ("planner", False),
-    ("task_note", False),
     ("click_text", False),
-    ("expect_check", False),
     ("done_check", False),
     ("intent_check", False),
     ("lessons", False),
@@ -217,6 +207,7 @@ _EXPERIMENTAL_OFF = [
     ("batch_hint", False),
     ("give_up_line", False),
     ("ask_user", False),
+    ("wait_before_giving_up", False),
     ("keep_screenshots", 0),
     ("short_context", False),
     ("model_profile", ""),
@@ -232,7 +223,6 @@ _PLAIN_SWITCHES_OFF = [
     "test_safe_mode",
     "strict_errors",
     "trace",
-    "w365_power",
     "benchmark",
     "remote",  # KAN-557
 ]
@@ -252,7 +242,7 @@ _PLAIN_CONFIG = {
     "gemini_api_base_url", "vertex_project", "vertex_location", "model_registry", "anthropic_api_key",
     "anthropic_api_base_url", "openai_api_key", "openweight_api_key", "openai_api_base_url", "desktop_backend", "desktop_model",
     "desktop_thinking", "browser_backend", "browser_model", "browser_thinking", "settle_max_s",
-    "planner_model", "done_check_model", "intent_check_model", "lesson_model", "subtask_planner_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
+    "done_check_model", "intent_check_model", "lesson_model", "subtask_planner_model", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
     "permission_mode", "keyring",
     "allowed_file_roots", "work_folder", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
@@ -260,8 +250,6 @@ _PLAIN_CONFIG = {
     "dockur_disk", "dockur_version", "dockur_storage", "dockur_python_url", "dockur_boot_timeout", "osworld_url", "osworld_post_action_wait_s", "waa_url", "waa_post_action_wait_s", "browser_width", "browser_height",
     "azure_vm_name", "azure_resource_group", "azure_ssh_user", "azure_ssh_known_hosts", "azure_ssh_key",
     "azure_guest_port", "azure_local_port", "azure_start_timeout", "azure_guest_timeout",
-    "w365_graph_token", "w365_guest_token", "w365_cloud_pc_id", "w365_guest_url",
-    "w365_start_timeout",
 }
 
 
@@ -347,14 +335,14 @@ def test_the_test_suite_turns_the_paid_model_switches_off_whatever_the_shell_say
     import sys
     from pathlib import Path
 
-    names = ["OPERON_SUBTASK_PLANNER", "OPERON_PLANNER", "OPERON_DONE_CHECK", "OPERON_INTENT_CHECK"]
+    names = ["OPERON_SUBTASK_PLANNER", "OPERON_DONE_CHECK", "OPERON_INTENT_CHECK"]
     done = subprocess.run(
         [sys.executable, "-c", f"import os, tests.conftest; print(*[os.environ[n] for n in {names}])"],
         cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, **dict.fromkeys(names, "on")},
         capture_output=True, text=True, check=True,
     )
-    assert done.stdout.split() == ["off"] * 4
+    assert done.stdout.split() == ["off"] * 3
 
 
 def test_a_keyring_loaded_key_is_masked(memory_keyring, monkeypatch, tmp_path) -> None:
@@ -373,3 +361,7 @@ def test_a_keyring_loaded_key_is_masked(memory_keyring, monkeypatch, tmp_path) -
         assert "keyring-sekrit" not in json.dumps(effective)
     finally:
         os.environ.pop("GEMINI_API_KEY", None)
+
+
+def test_the_suite_never_waits_after_a_give_up() -> None:
+    assert os.environ["OPERON_WAIT_BEFORE_GIVING_UP"] == "off"  # forced in tests/conftest.py (KAN-634)

@@ -55,11 +55,14 @@ from evals.bench_runner import (
     call_usage,
     checkout_version,
     current_gemini_model,
+    known_cost_text,
     lost_stop,
     lost_words,
     merge_usage,
+    require_price,
     run_prices,
     task_timing,
+    usd,
     write_atomically,
 )
 from evals.failure_cause import no_score_line
@@ -327,6 +330,7 @@ class BackendFactory:
     """One backend per sample (fresh conversation), sharing one HTTP client."""
 
     def __init__(self, model: str, effort: str | None) -> None:
+        require_price(model)  # KAN-513
         self.model, self.effort = model, effort
         self._client: Any = None
 
@@ -518,8 +522,10 @@ def format_report(summary: dict) -> str:
         lines.append(row(set_name, "all", s))
     lines.append(row("all", "", summary))
     lines.append("")
+    unpriced = summary.get("unpriced_calls", 0)  # one call per sample, so these are samples
     lines.append(
-        f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_sample_usd']:.4f} per sample) · "
+        f"cost {known_cost_text(summary['cost_usd'], unpriced, noun='sample')} "
+        f"(${summary['cost_per_sample_usd']:.4f}{' known' if unpriced else ''} per sample) · "
         f"{summary['mean_seconds']} s per sample · median miss {summary['median_miss_distance_px']} px from the target's centre"
     )
     return "\n".join(lines)
@@ -532,8 +538,8 @@ def _default_model() -> str:
 def _max_cost_default() -> float:
     raw = os.getenv("MAX_RUN_COST_USD", "").strip()
     try:
-        return float(raw) if raw else DEFAULT_MAX_COST_USD
-    except ValueError:
+        return usd(raw) if raw else DEFAULT_MAX_COST_USD
+    except argparse.ArgumentTypeError:
         sys.exit(f"MAX_RUN_COST_USD must be a number of US dollars, not {raw!r}")
 
 
@@ -545,7 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
-        "--max-cost-usd", type=float, default=_max_cost_default(),
+        "--max-cost-usd", type=usd, default=_max_cost_default(),
         help="stop once the run has spent this much (default $MAX_RUN_COST_USD or 5; 0: no cap)",
     )
     parser.add_argument("--cache-dir", default=str(CACHE_DIR))
@@ -679,7 +685,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         print(format_report(summary))
         if stopped:
             print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples "
-                  f"(spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}).")
+                  f"(spent {known_cost_text(stopped['spent_usd'], summary['unpriced_calls'], 2, 'sample')}{lost_words(stopped)}).")
         print(f"\nsaved {path}")
     if all(r.outcome == "error" for r in results):  # also when no sample ran
         print(f"::error::{no_score_line(results, 'sample')}", file=sys.stderr)  # stderr: stdout may be the JSON

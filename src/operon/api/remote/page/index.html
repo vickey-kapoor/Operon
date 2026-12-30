@@ -34,9 +34,14 @@
     <button id="back" type="button">Back</button>
     <h2 id="run-intent"></h2>
     <p id="run-state"></p>
+    <div id="state-note" hidden>
+      <p id="state-note-title"></p>
+      <p id="state-note-text"></p>
+    </div>
 
     <div id="waiting" hidden>
       <p id="waiting-reason"></p>
+      <p id="waiting-choices" hidden></p>
       <p id="pc-only" hidden>This step can only be approved on the PC.</p>
       <div id="yes-no">
         <button id="approve" type="button">Yes, do it</button>
@@ -46,6 +51,8 @@
         <input id="answer" placeholder="Your answer" maxlength="1000" required>
         <button>Answer</button>
       </form>
+      <p id="ends-at" hidden></p>
+      <button id="end-task" type="button" hidden>End task</button>
     </div>
 
     <div id="controls">

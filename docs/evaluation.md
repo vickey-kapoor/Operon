@@ -84,6 +84,8 @@ Start the server for the browser suites (and `evals.live_view_check`) with `OPER
 starts with the sign-ins another one left. They stop unless the server reports it off (KAN-573).
 `evals.live_bench`, `evals.live_smoke` and `evals.live_view_check` also stop unless the server reports `OPERON_LESSONS` off, in every mode, so no
 task learns from another (KAN-572).
+They need `OPERON_WAIT_BEFORE_GIVING_UP=off` too, and stop unless the server reports it off: nobody is there to help a task
+that gave up (KAN-634).
 
 | Suite | Command | What it checks |
 |---|---|---|
@@ -174,7 +176,7 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 
 Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
-The one exception is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
+There are two exceptions. One is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
 real models (paid)" (`sanity.yml`), started by hand after Vickey's OK. It runs 15 tasks of our own (documents, web,
 spreadsheets, files and judgment; one easy, medium and hard each; browser and desktop) with Gemini, Claude and GPT on
 OSWorld's desktop on the shared Google Cloud VM and checks each with plain code. The five easy tasks are the stop sign
@@ -183,6 +185,11 @@ It is never a public score: the dashboard records only its cost, and it is never
 OSWorld numbers. A run with all three models is estimated, never measured, at $1 to $2 of model credits (cap $2 at most)
 plus about $0.50 to $1 of machine time. It needs two Approve clicks. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
+The other is "Run the Run room with live models (paid)" (`run-room-live.yml`, KAN-603), started by hand after Vickey's OK
+with one Approve click: nine tasks done in the app's page with Gemini, Claude and GPT on made-up local pages. It is a UI
+test, never a public score; the dashboard records only its cost. It is capped at $0.50: rounds stop before the cap, and
+one very long answer could pass it slightly, and several timed-out Claude or Gemini calls in one turn
+are bounded only by the 5-minute limit and charged a flat $0.07. See [benchmarks-reference.md](benchmarks-reference.md).
 
 Paid runs start by hand in the Actions tab only; a comment on a pull request starts nothing. Grounding, OSWorld, Mind2Web,
 WebArena and WebGames cells run as a batch (below). A grounding cell with `pr=<n>` or `ref=` measures that PR or ref.
@@ -220,7 +227,7 @@ front. Grounding cells run side by side on hosted runners; OSWorld cells run one
 shows) take `limit=<0..52>`, `only=<task id prefix>`, `steps=<1..200>` (default 30), `model=` (as `osworld`) and `cap=<USD>`
 (default $2), and run the default branch only, on hosted runners (`webgames.yml`). What a WebGames run costs is not measured yet.
 
-`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers), `steps=<1..200>` (default 30),
+`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers; Mind2Web: 1 to 32 hex characters that start one of its 25 ids), `steps=<1..200>` (default 30),
 `model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
 runners (`mind2web.yml`, `webarena.yml`). WebArena-Verified runs 25 fixed tasks on one site (shop admin), each on a fresh
 local copy of the site, graded by the benchmark's official checker, which calls no model. One site (shop admin) only:
@@ -382,7 +389,8 @@ tasks that did not pass), adds each run's score range and change vs the previous
 cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), and posts a Slack alert only for critical problems: a run that hit its
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
-Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
+Run the workflow by hand to import older runs. Scores are imported only from runs on `main` of this repository: a run on another
+branch or from a fork has no report imported (only its cost record is saved). The dashboard's Cost tab shows what Operon is charged each
 month, typed into the bill storage (KAN-514); it does not count test runs. See
 [dashboard/README.md](../dashboard/README.md).
 

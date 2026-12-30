@@ -25,7 +25,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
-from operon.agent.app_catalog import launch_targets
+from operon.agent.app_catalog import (
+    launch_targets,
+    on_osworld_machine,
+    on_xfce_machine,
+)
 from operon.agent.ask_user import (
     ASK_USER,
     ASKED,
@@ -65,6 +69,7 @@ from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
+    plan_ends_task,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -120,10 +125,16 @@ def _custom_tools(environment: str) -> list[dict[str, Any]]:
 
 def _environment_tools(environment: str) -> list[dict[str, Any]]:
     if environment == "desktop":
+        if on_osworld_machine():
+            instead = "clicking Activities, the dock or desktop icons"
+        elif on_xfce_machine():
+            instead = "using the Applications menu or panel"
+        else:
+            instead = "using the Start menu or panel"
         return [{
             "type": "function",
             "name": "launch_app",
-            "description": "Open a desktop application by name, instead of using the Start menu or panel.",
+            "description": f"Open a desktop application by name, instead of {instead}.",
             "parameters": {
                 "type": "object",
                 "properties": {"app": {"type": "string", "enum": sorted(launch_targets())}},
@@ -539,7 +550,9 @@ class OpenAIComputerUseBackend(AgentBackend):
         if decision is None:
             ended = not calls and response.get("status") in (None, "completed")
             # A give-up in words ends the run even before the model has acted (KAN-524).
-            if (_has_acted(state) and not is_plan_only(text)) or (ended and says_gave_up(text)):
+            # A reply that is only a plan is a done only when it finished cleanly and holds the answer (KAN-627).
+            answered = not is_plan_only(text) or (ended and plan_ends_task(text))
+            if (_has_acted(state) and answered) or (ended and says_gave_up(text)):
                 # This reply's words are the answer itself, so they are kept whole, as Gemini's and Claude's are.
                 decision = _stop(text or "", None, limit=FINAL_WORDS_LIMIT)
             else:

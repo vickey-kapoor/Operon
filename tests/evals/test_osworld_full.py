@@ -6,6 +6,7 @@ import collections
 import json
 import subprocess
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -429,6 +430,15 @@ def test_merge_counts_a_task_once_and_all_the_money(tmp_path, capsys) -> None:
     assert dashboard.find_reports([out]) == []
 
 
+def test_kan_513_merge_says_which_costs_are_missing(tmp_path, capsys) -> None:
+    a = _write(tmp_path, "a", [(0, "passed"), (1, "passed")])
+    report = json.loads(a.read_text(encoding="utf-8"))
+    report["results"][0].update(cost_usd=0.0, unpriced_model="new-model")
+    a.write_text(json.dumps(report), encoding="utf-8")
+    assert osworld_full.main(["merge", str(a)]) == 0
+    assert "cost of all runs: $0.50 known, 1 task's cost not recorded" in capsys.readouterr().out
+
+
 def test_merge_of_every_task_is_a_full_score(tmp_path, capsys) -> None:
     a = _write(tmp_path, "a", [(i, "passed") for i in range(0, 360, 2)])
     b = _write(tmp_path, "b", [(i, "failed") for i in range(1, 360, 2)])
@@ -555,3 +565,101 @@ def test_a_part_report_written_before_the_cost_record_still_resumes_merges_and_i
     run = dashboard.prepare(json.loads(old.read_text(encoding="utf-8")), {})
     assert run["summary"]["cost_usd"] == 0.5 and run["summary"]["tasks"] == 2
     assert len(dashboard.to_rows(run)[1]) == 2
+
+
+# KAN-579: the list split across several machines.
+def _split(capsys, machines: int, cap: str, *extra: str) -> list[dict]:
+    assert osworld_full.main(["split", "--machines", str(machines), "--max-cost-usd", cap, *extra]) == 0
+    return json.loads(capsys.readouterr().out)["include"]
+
+
+def _run_parts(repo: Path, tmp_path: Path, parts: list[dict], *extra: str) -> list[Path]:
+    operon, reports = _SpendingOperon(), []
+    for part in parts:
+        out = tmp_path / f"part{part['k']}"
+        _run(repo, out, "--part", part["part"], "--limit", str(part["limit"]), "--max-cost-usd", part["max_cost_usd"],
+             *extra, operon=operon)
+        reports += out.glob("osworld-*.json")
+    return reports
+
+
+def _joined(tmp_path: Path, name: str, reports: list[Path]) -> dict:
+    out = tmp_path / f"{name}.json"
+    assert osworld_full.main(["merge", *map(str, reports), "--out", str(out)]) == 0
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("machines", [2, 4, 8])
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_split_run_gives_the_same_joined_report_as_one_run(repo, tmp_path, capsys, machines: int,
+                                                              resumed: bool) -> None:
+    extra = []
+    if resumed:
+        extra = ["--resume", str(_write(tmp_path, "old", [(0, "passed"), (1, "error"), (5, "failed")]))]
+    _run(repo, tmp_path / "one", "--limit", "11", "--max-cost-usd", "8", *extra, operon=_SpendingOperon())
+    capsys.readouterr()
+    parts = _split(capsys, machines, "8", "--limit", "11", *extra)
+    assert sum(p["limit"] for p in parts) == 11 and 1 < len(parts) <= machines
+    reports = _run_parts(repo, tmp_path, parts, *extra)
+    one = _joined(tmp_path, "single", list((tmp_path / "one").glob("osworld-*.json")))
+    split = _joined(tmp_path, "split", reports)
+    ids = [r["id"] for r in split["rows"]]
+    assert len(set(ids)) == len(ids) == 11 and ids == [r["id"] for r in one["rows"]]
+    for key in ("totals", "by_domain", "by_group"):
+        assert split[key] == one[key], key
+    # Parts started in the same second stay apart on the dashboard, and each cost counts once.
+    runs = [dashboard.prepare({**json.loads(r.read_text(encoding="utf-8")), "started_at": "20261229T000000Z"}, {})
+            for r in reports]
+    assert len({dashboard.run_key(run) for run in runs}) == len(parts)
+    assert sum(run["summary"]["cost_usd"] for run in runs) == split["totals"]["cost_usd"] == 2.75
+
+
+@pytest.mark.parametrize("machines", [2, 4, 8])
+def test_the_parts_share_one_cost_cap(repo, tmp_path, capsys, machines: int) -> None:
+    parts = _split(capsys, machines, "2")
+    assert sum(p["limit"] for p in parts) == 360 and sum(float(p["max_cost_usd"]) for p in parts) <= 2
+    spent = _joined(tmp_path, "split", _run_parts(repo, tmp_path, parts))["totals"]["cost_usd"]
+    assert 0 < spent <= 2 + machines * 0.25  # each part may pass its share by the task in progress
+
+
+@pytest.mark.parametrize("cap", ["0.29", "0.57", "1.999", "10", "2.01"])
+@pytest.mark.parametrize("machines", [1, 2, 4, 8])
+def test_the_shares_never_add_up_to_more_than_the_cap(capsys, cap: str, machines: int) -> None:
+    parts = _split(capsys, machines, cap, "--limit", "13")
+    assert sum(Decimal(p["max_cost_usd"]) for p in parts) <= Decimal(cap)
+
+
+def test_a_part_with_nothing_left_is_dropped(tmp_path, capsys) -> None:
+    # Part 1 of 2 holds the even positions of the list.
+    done = _write(tmp_path, "a", [(i, "passed") for i in range(0, 360, 2)])
+    assert [p["part"] for p in _split(capsys, 2, "5", "--resume", str(done))] == ["2/2"]
+
+
+@pytest.mark.parametrize("args, word", [
+    (["--machines", "0", "--max-cost-usd", "2"], "--machines"),
+    (["--machines", "9", "--max-cost-usd", "2"], "--machines"),
+    (["--machines", "2", "--max-cost-usd", "0"], "--max-cost-usd"),
+    (["--machines", "2", "--max-cost-usd", "nan"], "--max-cost-usd"),
+    (["--machines", "2"], "--max-cost-usd"),
+    (["--machines", "2", "--max-cost-usd", "2", "--limit", "-1"], "--limit"),
+    (["--machines", "8", "--max-cost-usd", "0.05"], "too low"),
+])
+def test_split_refuses_what_it_cannot_share_out(capsys, args: list[str], word: str) -> None:
+    _refused(capsys, lambda: osworld_full.main(["split", *args]), word)
+
+
+def test_split_refuses_another_kind_of_run_and_a_finished_list(tmp_path, capsys) -> None:
+    other = _write(tmp_path, "a", [(0, "passed")], max_steps=100)
+    split = ["split", "--machines", "2", "--max-cost-usd", "2", "--resume"]
+    _refused(capsys, lambda: osworld_full.main([*split, str(other)]), "max_steps")
+    done = _write(tmp_path, "b", [(i, "passed") for i in range(360)])
+    _refused(capsys, lambda: osworld_full.main([*split, str(done)]), "already has a score")
+
+
+def test_kan_507_each_task_is_given_its_cost_cap(repo, tmp_path, monkeypatch) -> None:
+    caps: list[float] = []
+    monkeypatch.setattr(bench_runner, "task_runner", lambda run, root, cap, hit: caps.append(cap) or run)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    _run(repo, tmp_path / "out", "--limit", "1", "--max-task-cost-usd", "0.5")
+    assert caps == [0.5]

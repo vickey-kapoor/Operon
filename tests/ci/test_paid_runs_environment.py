@@ -397,6 +397,7 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("waa-bench.yml", "waa_image"),
         ("waa-bench.yml", "waa"),
         ("osworld-full-bench.yml", "bench"),
+        ("osworld-full-bench.yml", "split"),
         ("grounding.yml", "grounding"),
         ("grounding.yml", "dry-run"),
         ("mind2web.yml", "check-grader"),
@@ -408,10 +409,16 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("sanity.yml", "run"),
         ("webgames.yml", "run"),
         ("webgames.yml", "dry-run"),
+        ("run-room-live.yml", "run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
     assert _environment_name(_workflows()[file]["jobs"][job]) == "paid-runs"
+
+
+def _key_env(job: dict, step: str) -> dict:
+    """The env of the step that calls the model: KAN-507 set the keys there, not on the whole job."""
+    return next(s for s in job["steps"] if s.get("name") == step)["env"]
 
 
 def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
@@ -423,7 +430,7 @@ def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
         assert env["OPENAI_API_KEY"] == "${{ secrets.OPENAI_API_KEY }}"
         assert "GEMINI_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
         assert "secrets.GEMINI_API_KEY" not in json.dumps(jobs[job]) and "secrets.ANTHROPIC_API_KEY" not in json.dumps(jobs[job])
-    env = jobs["run"]["env"]
+    env = _key_env(jobs["run"], "Run the web tasks")
     assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
     assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
     assert env["OPENAI_API_KEY"] == (
@@ -457,7 +464,8 @@ def test_mind2web_checks_the_run_settings_before_any_approve_or_spend() -> None:
     assert "environment" not in check and check["permissions"] == {}
     assert "secrets." not in json.dumps(check)
     script = check["steps"][0]["run"]
-    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+    for name in ("$MIND2WEB_MODEL", "$MIND2WEB_GEMINI_MODEL", "$MIND2WEB_LIMIT", "$MIND2WEB_ONLY",
+                 "$MIND2WEB_STEPS", "$MAX_RUN_COST_USD"):
         assert name in script, name
     assert jobs["check-grader"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "check-grader"
 
@@ -492,13 +500,14 @@ def test_the_webgames_page_is_built_without_any_key_outside_paid_runs() -> None:
 
 def test_the_webgames_run_holds_only_its_models_key() -> None:
     jobs = _workflows()["webgames.yml"]["jobs"]
-    env = jobs["run"]["env"]
+    env = _key_env(jobs["run"], "Run the puzzles")
     assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
     assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
     assert env["OPENAI_API_KEY"] == (
         "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
     )
-    assert "secrets." not in json.dumps(jobs["run"]["steps"])
+    keyed = [s["name"] for s in jobs["run"]["steps"] if "secrets." in json.dumps(s)]
+    assert keyed == ["Check the key before anything is installed", "Run the puzzles"]
     holders = [s["name"] for s in jobs["run"]["steps"] if "github.token" in json.dumps(s)]
     assert holders == ["Download the built page"]
     assert set(jobs["dry-run"]["env"]) == {"GEMINI_API_KEY"}
@@ -518,6 +527,20 @@ def test_webgames_runs_the_default_branch_only_and_checks_the_settings_first() -
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
     for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
         assert name in check["steps"][0]["run"], name
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
+@pytest.mark.parametrize(("steps", "ok"), [
+    ("1", True), ("30", True), ("200", True), ("0", False), ("201", False), ("999", False), ("030", False),
+    ("", False), ("-1", False), ("30\nx", False), ("x\n30", False),
+])
+def test_the_webgames_settings_check_bounds_the_step_cap(steps: str, ok: bool) -> None:
+    script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    env = {"PATH": os.environ["PATH"], "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.6-flash", "LIMIT": "5", "ONLY": "",
+           "STEPS": steps, "MAX_RUN_COST_USD": "2"}
+    result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    assert ("steps must be a number from 1 to 200" in result.stdout) is not ok
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
@@ -672,7 +695,8 @@ def test_sanity_starts_and_stops_the_shared_vm_as_the_osworld_benchmark_does() -
     assert start["secrets"] == bench["start-vm"]["secrets"] and start["needs"] == "check-inputs"
     assert start["with"]["dry_run"] == stop["with"]["dry_run"] == "${{ inputs.dry_run }}"
     assert stop["needs"] == ["start-vm", "run"] and "secrets" not in stop
-    assert stop["if"] == bench["stop-vm"]["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
+    assert stop["if"] == bench["stop-vm"]["if"] == (
+        "${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}")
     assert stop["with"]["result"] == "${{ needs.run.result }}"
     assert stop["with"]["show_memory_log"] == "${{ needs.run.result != 'success' && 'true' || 'false' }}"
     assert "!cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true'" in jobs["run"]["if"]
@@ -857,22 +881,134 @@ def test_a_rerun_of_the_sanity_test_never_pays_again(file: str) -> None:
         "start-vm", "run"]
 
 
+START_WORKFLOW = "osworld-vm-start.yml"
+DRY_RUN_ONLY = "${{ inputs.dry_run == 'true' }}"
+
+
+def _paid_jobs(wf: dict) -> list[tuple[str, dict, bool]]:
+    """The jobs that can spend: (id, job, whether it starts the VM). Dry-run-only jobs spend nothing."""
+    paid = []
+    for job_id, job in wf["jobs"].items():
+        starts_vm = str(job.get("uses", "")).endswith(f"/{START_WORKFLOW}")
+        if (starts_vm or _environment_name(job) == "paid-runs") and str(job.get("if", "")) != DRY_RUN_ONLY:
+            paid.append((job_id, job, starts_vm))
+    return paid
+
+
+def _refusals(wf: dict) -> list[tuple[str, dict]]:
+    """The (job id, step) that say why a second attempt ran nothing: no key, no Approve, and no step `if`."""
+    return [(job_id, step) for job_id, job in wf["jobs"].items()
+            if "environment" not in job and "uses" not in job and "secrets." not in json.dumps(job)
+            for step in job.get("steps", [])
+            if "if" not in step and all(part in step.get("run", "") for part in ("GITHUB_RUN_ATTEMPT", "Nothing ran"))]
+
+
+# The shared start is only ever called, so its callers say why.
+_PAID_WORKFLOWS = [name for name, wf in _workflows().items() if name != START_WORKFLOW and _paid_jobs(wf)]
+_REFUSERS = [(name, job_id) for name in _PAID_WORKFLOWS for job_id, _ in _refusals(_workflows()[name])]
+# Their free job also runs in a dry run, so the step lets a dry run through (the OSWorld full list's refuses that too).
+_REFUSERS_RUN_IN_A_DRY_RUN = ["sanity.yml", "osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml",
+                              "run-room-live.yml"]
+
+
+def _refusal_step(file: str, job: str) -> dict:
+    return next(step for job_id, step in _refusals(_workflows()[file]) if job_id == job)
+
+
+def test_every_paid_workflow_says_why_a_rerun_ran_nothing() -> None:
+    assert [name for name in _PAID_WORKFLOWS if not _refusals(_workflows()[name])] == []
+    assert {"run-room-live.yml", "osworld-full-bench.yml", *_REFUSERS_RUN_IN_A_DRY_RUN} <= set(_PAID_WORKFLOWS)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
-def test_a_sanity_dry_run_may_be_run_again() -> None:
-    step = next(s for s in _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"] if s["name"] == "Refuse to run again")
+@pytest.mark.parametrize("file", _REFUSERS_RUN_IN_A_DRY_RUN)
+def test_a_dry_run_may_be_run_again(file: str) -> None:
+    step = _refusal_step(file, dict(_REFUSERS)[file])
     done = _bash(step["run"], {"GITHUB_RUN_ATTEMPT": "2", "DRY_RUN": "true", "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
-@pytest.mark.parametrize("file", ["sanity.yml", "webgames.yml"])
+@pytest.mark.parametrize(("file", "job"), _REFUSERS)
 @pytest.mark.parametrize(("attempt", "ok"), [("1", True), ("2", False)])
-def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(file: str, attempt: str, ok: bool) -> None:
-    steps = _workflows()[file]["jobs"]["check-inputs"]["steps"]
-    script = next(s for s in steps if s["name"] == "Refuse to run again")["run"]
-    done = _bash(script, {"GITHUB_RUN_ATTEMPT": attempt, "PATH": "/usr/bin:/bin"})
+def test_a_paid_workflow_rerun_says_why_nothing_ran(file: str, job: str, attempt: str, ok: bool) -> None:
+    step = _refusal_step(file, job)
+    assert "if" not in step and "${{" not in step["run"]
+    env = {"GITHUB_RUN_ATTEMPT": attempt, "GITHUB_RUN_ID": "4711", "PATH": "/usr/bin:/bin"}
+    if file in _REFUSERS_RUN_IN_A_DRY_RUN:
+        # The dry run input reaches bash through env only (sanity.yml sets it for the whole job).
+        given = {**_workflows()[file]["jobs"][job].get("env", {}), **step.get("env", {})}
+        assert given["DRY_RUN"] == "${{ inputs.dry_run }}"
+        env["DRY_RUN"] = "false"
+    done = _bash(step["run"], env)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     assert ("Nothing ran" in done.stdout) is not ok
+
+
+def _refuses_a_second_attempt(condition: str, starts_vm: bool = False) -> bool:
+    """Whether no real run can pass this job `if` on attempt 2: the attempt check is one of its `&&` terms."""
+    text = condition.strip().removeprefix("${{").removesuffix("}}").strip()
+    # The shared start starts nothing in a dry run; any other paid job would run on a dry_run "true" re-run.
+    if starts_vm and text == "inputs.dry_run == 'true' || github.run_attempt == 1":
+        return True
+    while (shorter := re.sub(r"\([^()]*\)", "", text)) != text:  # a check inside brackets does not count
+        text = shorter
+    return "||" not in text and "github.run_attempt == 1" in [term.strip() for term in text.split("&&")]
+
+
+def _can_pay_again(workflows: dict[str, dict]) -> list[str]:
+    problems = []
+    for name, wf in workflows.items():
+        for job_id, job, starts_vm in _paid_jobs(wf):
+            # The shared start's own job has no gate of its own: its callers are gated (checked here as `starts_vm`).
+            if (name, job_id) == (START_WORKFLOW, "start-vm"):
+                continue
+            if not _refuses_a_second_attempt(str(job.get("if", "")), starts_vm):
+                problems.append(f"{name}:{job_id}")
+    return problems
+
+
+def test_no_paid_job_of_any_workflow_can_run_on_a_second_attempt() -> None:
+    workflows = _workflows()
+    assert _can_pay_again(workflows) == []
+    # The one job left to its callers can only be reached through them.
+    start = workflows[START_WORKFLOW]
+    assert list(start.get("on", start.get(True))) == ["workflow_call"]
+
+
+def test_a_rerun_skips_no_stop_of_a_vm_the_first_attempt_left_up() -> None:
+    found = []
+    for name, wf in _workflows().items():
+        for job_id, job in wf["jobs"].items():
+            if str(job.get("uses", "")).endswith("/osworld-vm-stop.yml") and any(
+                    str(other.get("uses", "")).endswith(f"/{START_WORKFLOW}") for other in wf["jobs"].values()):
+                found.append(name)
+                assert job["if"] == ("${{ always() && (needs.start-vm.result != 'skipped' || "
+                                     "github.run_attempt > 1) }}"), f"{name}:{job_id}"
+    assert len(found) >= 5, found
+
+
+_DRY_OR_FIRST = "${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}"
+
+
+@pytest.mark.parametrize(("condition", "starts_vm", "refuses"), [
+    ("github.run_attempt == 1", False, True),
+    ("${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}", False, True),
+    ("github.run_attempt == 1 && inputs.machines == '1'", True, True),
+    (_DRY_OR_FIRST, True, True),
+    (_DRY_OR_FIRST, False, False),
+    ("", False, False),
+    ("", True, False),
+    ("${{ inputs.dry_run != 'true' }}", False, False),
+    ("${{ inputs.task == 'run' || github.run_attempt == 1 }}", True, False),
+    ("${{ always() && (needs.a.result == 'success' || github.run_attempt == 1) }}", False, False),
+    ("${{ !(inputs.a && github.run_attempt == 1) }}", False, False),
+    ("github.run_attempt == 1 || always()", False, False),
+])
+def test_the_second_attempt_guard_reads_conditions_strictly(condition: str, starts_vm: bool, refuses: bool) -> None:
+    assert _refuses_a_second_attempt(condition, starts_vm) is refuses
+    job = {"uses": f"./.github/workflows/{START_WORKFLOW}"} if starts_vm else {"environment": "paid-runs"}
+    assert _can_pay_again({"x.yml": {"jobs": {"j": {**job, "if": condition}}}}) == ([] if refuses else ["x.yml:j"])
 
 
 def test_the_free_sanity_check_installs_an_exact_uv() -> None:
@@ -1303,7 +1439,7 @@ def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
     steps = _workflows()["webarena.yml"]["jobs"]["run"]["steps"]
     script = next(s["run"] for s in steps if "python -m evals.webarena run" in s.get("run", ""))
     values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "344", "$MODEL": "gpt-6.3-astra",
-              "$GEMINI_MODEL_ID": "gemini-3.5-flash"}
+              "$GEMINI_MODEL_ID": "gemini-3.5-flash", "$MAX_TASK_COST": "1"}
     argv = ["run"]
     for group in re.findall(r"args\+?=\((.*?)\)", script):
         argv += [values.get(word, word) for word in shlex.split(group)]

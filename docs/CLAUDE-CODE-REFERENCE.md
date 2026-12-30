@@ -18,7 +18,8 @@ Approve), `~/.operon` and a local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
-- **Stories are built in the claude.ai project's threads (Vickey, 2026-12-27: "It can happen here").** The project also
+- **Stories are built in the claude.ai project's threads (Vickey, 2026-12-27: "It can happen here").** The project chat
+  runs the work and the threads do the building (Vickey, 2026-12-28). The project also
   does research, planning, specs, Jira, Confluence, health checks and summaries. Vickey's own Claude Code sessions take
   only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
@@ -45,7 +46,11 @@ Approve), `~/.operon` and a local `.env`.
   in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in project threads.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
-- One story at a time; a story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
+- **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
+  what's next, and ask for missing approvals before it runs out. The approval limits do not change.
+- At most five builds at once, one story each (Vickey, 2026-12-28), within at most two epics at a time (Vickey,
+  2026-12-29; small bug fixes can run alongside, and an epic waiting only on a paid run she has not approved does not
+  count). A story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
@@ -68,6 +73,9 @@ Approve), `~/.operon` and a local `.env`.
   [Project chat role card](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20480245), the one exception to
   "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her. It decides the rest, including
   extra review rounds and when to merge, without skipping any check (her spoken yes, 2026-12-27).
+  It approves small reviews and suggestions for her once checks and reviews pass, never on its own read alone, and she can
+  undo any with one word. Small means no money, no change to security, secrets or the merge gate, and no data deleted;
+  if unsure, it asks. It checks stuck threads and unsticks them itself (Vickey, 2026-12-28).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Close (resolve) a thread without asking when its work is done and there is no action item for Vickey; otherwise leave
   it open (Vickey, 2026-12-27). Before closing, confirm nothing was skipped.
@@ -115,7 +123,8 @@ Approve), `~/.operon` and a local `.env`.
   it, with no second approval in Jira. An epic with no spec (none exists or it cannot have one) she approves by writing
   her approval on the epic itself, which covers its stories the same way; she never has to approve story by story. A story added after her approval needs a new yes. Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
-  a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). Other work with no spec stays under
+  a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). When nothing else can start,
+  the project chat may go past 5, keeping up to two small fixes running (Vickey, 2026-12-28). Other work with no spec stays under
   KAN-380 "Operon open work".
 - **One home per thing (Vickey, 2026-12-27).** Rules live only in this repo, Jira holds the work and its state,
   Confluence holds specs and a short home page. A task file outside the repo says how to run its task and links here.
@@ -134,13 +143,19 @@ Approve), `~/.operon` and a local `.env`.
   earlier "merge" is not enough.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
-  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`; one part of its full list, `osworld-full-bench.yml`, KAN-524), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), WebGames (`webgames.yml`, KAN-483; no grader), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
-  The one exception is our sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526; 2026-12-27,
+  are public benchmarks only (KAN-184), with the two exceptions below: OSWorld (`osworld-bench.yml`; one part of its full list, `osworld-full-bench.yml`, KAN-524), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), WebGames (`webgames.yml`, KAN-483; no grader), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
+  The first exception is our sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526; 2026-12-27,
   KAN-605): 15 tasks of our own (documents, web, spreadsheets, files, judgment; one easy, medium and hard each; browser
   and desktop) on the Google Cloud VM, started by hand after her OK. It counts as that day's one paid run, needs her OK
   for the run and its cost and her Approve each time (two clicks), and its results are never a public score, never on
   the leaderboard or compared with OSWorld numbers. With all three models, estimated and never measured: $1 to $2 for
   models (cap $2 at most) plus about $0.50 to $1 of machine time.
+  The second exception is the live Run room tasks (`run-room-live.yml`, `evals/run_room_live.py`; KAN-603): nine tasks
+  of our own done in the app's page by a headless browser with Gemini, claude-haiku-5-5 and gpt-6-luna, on made-up local
+  pages. It is a UI test, never a public score. It is started by hand after her OK and waits for her Approve; the whole
+  run is capped at $0.50: a round starts only if it should end under the cap, though one very long answer (Gemini
+  has no output limit) could pass it slightly, and several timed-out Claude or Gemini calls in one turn
+  are bounded only by the 5-minute limit and charged a flat $0.07.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Move to a dearer model only when the same tasks on both models show the extra passes are worth the extra cost; never
@@ -153,6 +168,8 @@ Approve), `~/.operon` and a local `.env`.
   still needs her OK for that run and its cost, and her Approve. If a model fails one of the five easy tasks of Monday's sanity test,
   skip its benchmarks that week until it is fixed (a failed medium or hard task is information about the model, not a
   sign that something is broken); if nothing important changed in Operon since the last run, skip the day.
+  Tuesday: the live Run room tasks (`run-room-live.yml`, KAN-603), at most $0.50. Skip the week if nothing changed in the
+  Run room or the browser tasks since the last live run; hold it if a model fails Monday's sanity test.
 - Never add a scheduled starter for paid runs.
 - $0 extra cost for CI and free automation: GitHub free runners only, no paid fallback (the benchmark VMs belong to an
   approved paid run). Free automation may break and be fixed forward; a paid run cannot be undone.
@@ -160,39 +177,42 @@ Approve), `~/.operon` and a local `.env`.
 - Cloud: Google Cloud first. All infra through Terraform in a PR, no console clicks; she runs `terraform apply`.
 
 ### Working with Vickey
+- **Keeping her informed (Vickey, 2026-12-28).** A daily digest at 6 PM Chicago, with anything that needs her first
+  (labelled `needs-you` in Jira), then what was approved and built. Anything of hers stuck for more than a day is flagged.
+  Every call the chat makes on its own gets one line in the
+  [decision log](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20250855). Warn her when the month's costs
+  pass $100. Review these rules with her after two weeks (about 2027-01-10), then monthly.
 - **"Only bug me for paid runs" (Vickey, 2026-12-21).** This wins over the list in the next bullet: right away, message her only
   about a paid run or something that could cost money. Everything else waits for the scheduled reports. Always answer her own messages.
 - Between weekly summaries (KAN-223), message her only when something needs her right away: main is broken and needs
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
-  secret or open a security hole. A merged PR or a finished story waits for the summary. Four things stay: the
-  Saturday weekly review, the pipeline health
-  report (Mondays) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
+  secret or open a security hole. A merged PR or a finished story waits for the digest. Three things stay: the
+  Saturday weekly review, the one-line start of each new thread, and Jira "(from Claude)" comments.
   The summary includes Substack and LinkedIn drafts of the week for her to edit and post; Claude never posts them.
   Always answer her own messages.
-- Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
+- Scheduled messages (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
   summary (Sundays 6:34 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
   flaky results, and the Substack and LinkedIn drafts. It lists no
-  open threads and nothing waiting on her except those specs and epics. The daily 7 AM check is no longer scheduled, and no
-  other report lists everything that needs her; when to message her is the "Only bug me for paid runs" rule above. The check's
+  open threads and nothing waiting on her except those specs and epics. The daily 7 AM check is no longer scheduled; its
+  place is taken by the 6 PM digest above, and when to message her is the "Only bug me for paid runs" rule above. The check's
   rules, if she asks for it back: "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
   "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that
   look finished but still have an action item for her, and anything in the project file `right-away.md` still unanswered. Below
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
   activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
   item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
-  dropped, only shortened). Other task times (Chicago), one task per day (Vickey, 2026-12-21: "spread my tasks over entire week", "no 2
-  task should fall on same day"; cut to four a week on 2026-12-26 to save tokens, her "Do A to G" on the token audit): pipeline health
-  Mondays 6:07 PM (posts in its own thread), weekly tidy Wednesdays 9:22 PM (inbox, Confluence and memory in one task;
-  posts nothing to her), Saturday weekly review Saturdays 6 AM, and the Sunday summary above.
+  dropped, only shortened). One daily task, about 6 PM Chicago, sends the digest and runs the weekly jobs on their day (Vickey,
+  2026-12-27): the weekly tidy on Wednesdays (inbox, Confluence and memory; posts nothing to her), the weekly review on
+  Saturdays and the weekly summary on Sundays. The Monday pipeline health check is no longer scheduled.
 - Names say the scope (Vickey, 2026-12-09: "so that I know what each workflow is doing"): plain, short, verb-led,
   sentence case, with the day or time first for a scheduled task. Scheduled tasks: "Saturday: weekly review and
   next-initiative options" (its thread: "Weekly review and next-initiative options: <date>"; the thread after she
   picks: "Pick next initiative and write its spec: <date>"), "Sunday: weekly summary and Substack draft",
-  "Monday 6 PM: check the pipeline is healthy" (thread "Pipeline health: <date>"), "Wednesday 9 PM: weekly tidy
-  (inbox, Confluence, memory)" (thread "Weekly tidy: <date>"), "Start next approved story (timer off, runs after each
+  "Daily 6 PM: digest and weekly jobs", "Wednesday: weekly tidy (inbox, Confluence, memory)" (thread "Weekly tidy:
+  <date>"), "Start next approved story (timer off, runs after each
   merge)". A new scheduled task or thread gets a name of this kind. GitHub workflow names that are required checks
   (Check code, Security, Red test) stay as they are, since the merge gate and the main branch rule list them by name.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple
@@ -235,10 +255,10 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 | Jira | Project **KAN**, board 1. One epic per approved spec; bugs under KAN-585 "Bug fixes"; other work under KAN-380 "Operon open work". Done stories stay on the board (Vickey, 2026-12-27). |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). `HF_TOKEN` there is a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by the download step of a paid `osworld-v2` run, which waits for Approve. Actions: approval required for all external contributors. |
-| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`) only; no PR comment starts it. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the sanity test, `sanity.yml`: 15 tasks of our own on the Google Cloud VM, started by hand, with two Approve clicks (start-vm and run) (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605). Syntax in `docs/benchmarks-reference.md`. |
+| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`) only; no PR comment starts it. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the sanity test, `sanity.yml`: 15 tasks of our own on the Google Cloud VM, started by hand, with two Approve clicks (start-vm and run) (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605). The second is the live Run room tasks, `run-room-live.yml`: a UI test, started by hand, one Approve, at most $0.50 (KAN-603). Syntax in `docs/benchmarks-reference.md`. |
 | Codex review | `codex-review-trigger.yml` posts `@codex review` on each non-draft pull request whose head is this repo, using the repo secret `CODEX_TRIGGER_TOKEN`. Not a required check. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
-| OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). OSWorld 2.0 (`osworld-v2-bench.yml`) and Windows Agent Arena (`waa-bench.yml`) are started by hand only (never a batch cell), report artifacts `osworld-report-v2` and `waa-report`. One part of the full list (`osworld-full-bench.yml`, KAN-524) is also started by hand only, report artifact `osworld-report-full` (kept 90 days). All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`. |
+| OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). OSWorld 2.0 (`osworld-v2-bench.yml`) and Windows Agent Arena (`waa-bench.yml`) are started by hand only (never a batch cell), report artifacts `osworld-report-v2` and `waa-report`. One part of the full list (`osworld-full-bench.yml`, KAN-524) is also started by hand only, report artifact `osworld-report-full` (kept 90 days); with `machines` above 1 (KAN-579) it runs the whole list split on free GitHub runners instead, with no VM, artifacts `osworld-report-full-part-K`. All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`. |
 | Azure Windows VM | `operon-desktop` (westus2, resource group `operon-bench`), no workflow uses it now (it was the one-job desktop bench runner, KAN-195); logged in via OIDC. Clean snapshot `operon-desktop-clean` (manual restore point; `az snapshot create` needs `-l westus2`). |
 | Google Cloud | Project `propane-cubist-479515-c5`, VM `operon-osworld` (us-central1-a, n2-standard-4, made by Terraform in `infra/gcp`, see `infra/gcp/README.md`): the OSWorld runner (a one-job runner minted per run, label `operon-osworld-<run>-<attempt>-<random>`, delivered through the metadata key `operon-jit-script`; needs the `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (only start-vm reads it; the next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started) and repo variables `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`; KAN-195, KAN-224). The workflow signs in with OIDC as `operon-osworld-ci`. `cloud-costs.yml` signs in as `operon-cost-reader`, which only reads the billing export (KAN-545). |
 | Azure Linux VM | `operon-linux` was deleted; the OSWorld runner moved to Google Cloud (KAN-224). |

@@ -25,7 +25,7 @@ from operon.models.usage import estimate_usage_cost
 
 REPO = Path(__file__).resolve().parents[2]
 LITE, HAIKU, LUNA = "gemini-3.5-flash-lite", "claude-haiku-5-5", "gpt-6-luna"
-ACTING = ("gemini_model", "desktop_model", "browser_model", "done_check_model", "intent_check_model", "lesson_model", "planner_model")
+ACTING = ("gemini_model", "desktop_model", "browser_model", "done_check_model", "intent_check_model", "lesson_model")
 
 
 def test_every_acting_default_is_the_new_cheap_model(monkeypatch) -> None:
@@ -35,8 +35,8 @@ def test_every_acting_default_is_the_new_cheap_model(monkeypatch) -> None:
         assert {field: getattr(settings, field) for field in ACTING} == dict.fromkeys(ACTING, LITE)
         assert settings.subtask_planner_model == HAIKU
     assert runtime_config._DEFAULT_MODEL == LITE
-    assert (bench_runner.DONE_CHECK_MODEL, bench_runner.INTENT_CHECK_MODEL, bench_runner.PLANNER_MODEL,
-            bench_runner.LESSON_MODEL) == (LITE,) * 4
+    assert (bench_runner.DONE_CHECK_MODEL, bench_runner.INTENT_CHECK_MODEL,
+            bench_runner.LESSON_MODEL) == (LITE,) * 3
     assert bench_runner.SUBTASK_PLANNER_MODEL == HAIKU and bench_runner.DEFAULT_GEMINI_MODEL == LITE
     monkeypatch.delenv("OPERON_BROWSER_MODEL", raising=False)
     assert grounding._default_model() == LITE
@@ -164,7 +164,8 @@ MODEL_WORKFLOWS = ("osworld-bench", "osworld-full-bench", "osworld-v2-bench", "m
 @pytest.mark.parametrize("name", MODEL_WORKFLOWS)
 def test_each_benchmark_workflow_offers_the_three(name: str) -> None:
     text = (REPO / ".github" / "workflows" / f"{name}.yml").read_text(encoding="utf-8")
-    allowed = [line for line in text.splitlines() if 'case "$MODEL" in' in line]
+    model = "MIND2WEB_MODEL" if name == "mind2web" else "MODEL"  # KAN-408: Mind2Web's own name
+    allowed = [line for line in text.splitlines() if f'case "${model}" in' in line]
     assert allowed and all(HAIKU in line and LUNA in line for line in allowed)
     gemini = [line for line in text.splitlines() if re.search(r'case "\$\w*GEMINI_MODEL\w*" in', line)]
     assert gemini and all(f"| {LITE} " in line or f"({LITE} " in line or f'"" | {LITE}' in line for line in gemini)

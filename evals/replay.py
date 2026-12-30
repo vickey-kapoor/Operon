@@ -68,11 +68,16 @@ _ADAPTER_FORMATS = {"claude_native": "claude", "openai_native": "openai_response
 # Settings a recording does not carry: secrets, storage paths, hosts and URLs of the
 # machine that ran it, and test-only switches (OPERON_ALLOWED_FILE_ROOTS is kept: it
 # decides which file actions need approval). Every other setting the run had (trust gate,
-# permission mode, tools, zoom, platform, ...) is restored for the replay.
+# permission mode, tools, zoom, platform, ...) is restored for the replay. OPERON_ENVIRONMENT
+# names the machine's host or provider and is skipped, except for the benchmark machines in
+# _WORDING_ENVIRONMENTS, which have their own prompt, launch_app text or app list (KAN-615).
+# Any other provider but live has its own platform, which is recorded as
+# OPERON_DESKTOP_PLATFORM in place of the host's setting (KAN-621).
 _SETTINGS_SKIPPED = re.compile(
     r"(KEY|KEYS|TOKEN|ROOT|DIR|URL|BUNDLE|IMAGE|HOSTS|ORIGINS|VERTEX|TRACE|"
     r"TEST_SAFE_MODE|STRICT_ERRORS|ALLOW_UNAUTHENTICATED|ENVIRONMENT|TIMEOUT|RETAIN_DAYS|TTL_S)$|VERTEX"
 )
+_WORDING_ENVIRONMENTS = ("osworld", "waa")
 # The action fields compared between the recording and the replay. ``modifiers`` are the keys
 # held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
 # change in behavior (KAN-313). They are compared by canonical name in any order ("Shift" and
@@ -80,7 +85,7 @@ _SETTINGS_SKIPPED = re.compile(
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
-    "target_element_id", "selector", "proof_steps",
+    "target_element_id", "selector", "proof_steps", "choices",
 )
 # AgentAction fields left out of the comparison: ``actions`` is compared child by child in
 # ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.
@@ -102,14 +107,13 @@ class RecordingError(ValueError):
     """The run folder cannot be turned into a recording that replays."""
 
 
-# Settings that make the loop call a model outside the backend's own turn (the planner at the start,
-# the done checker at each done, the intent check before a risky auto-approved action, the planner model, the lesson after a failed run). A recording holds only the backend's answers, so a replay with one on
-# would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
-# and ``AnthropicHttpClient``
+# Settings that make the loop call a model outside the backend's own turn (the done checker at each done,
+# the intent check before a risky auto-approved action, the planner model, the lesson after a failed run).
+# A recording holds only the backend's answers, so a replay with one on would build a real Gemini client and
+# make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient`` and ``AnthropicHttpClient``
 # in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
 _UNRECORDED_MODEL_CALLS = {
     "OPERON_DONE_CHECK": "the done check",
-    "OPERON_PLANNER": "the planner",
     "OPERON_INTENT_CHECK": "the intent check",
     "OPERON_SUBTASK_PLANNER": "the planner model",
     "OPERON_LESSONS": "the lesson writer",
@@ -195,7 +199,8 @@ def _step_logs(run_dir: Path) -> list[dict]:
     if not path.is_file():
         raise RecordingError(f"{run_dir}: no run.jsonl")
     steps = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         record = json.loads(line)
@@ -265,7 +270,8 @@ def recordable_settings(settings: dict) -> dict[str, str]:
             or value == "<set>"
             or name in ("harness_profile_resolved", "operon_version", "code_commit", "code_modified",
                         "prompt_fingerprint")
-            or _SETTINGS_SKIPPED.search(name)
+            or (_SETTINGS_SKIPPED.search(name)
+                and not (name == "OPERON_ENVIRONMENT" and value in _WORDING_ENVIRONMENTS))
         ):
             continue
         if isinstance(value, bool):
@@ -274,6 +280,14 @@ def recordable_settings(settings: dict) -> dict[str, str]:
             out[name] = ",".join(str(v) for v in value)
         else:
             out[name] = str(value)
+    machine = str(settings.get("OPERON_ENVIRONMENT") or "")
+    if machine not in ("", "live", *_WORDING_ENVIRONMENTS):
+        from operon.environments import get_provider
+
+        try:
+            out["OPERON_DESKTOP_PLATFORM"] = get_provider(machine).platform()
+        except ValueError:  # an unknown name: the recorded setting is all there is
+            pass
     return out
 
 
@@ -1048,6 +1062,14 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
         response = await loop.step_run(StepRequest(run_id=run.run_id))
         steps, status = response.step_count, response.status
         if status is RunStatus.WAITING_FOR_USER:
+            waiting = await run_store.get_run(run.run_id)
+            if waiting is not None and waiting.give_up_wait is not None:  # KAN-634: the run gave up here
+                if client.used >= len(turns):  # nobody helped: the recording ends at the wait
+                    break
+                # A person helped. Their words are not recorded, and any words let the run go on.
+                await loop.resume_run(run.run_id, answer="Go on.")
+                status = RunStatus.RUNNING
+                continue
             if resumes >= resumes_allowed:  # the real run stopped at this pause
                 break
             resumes += 1
@@ -1086,6 +1108,8 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
         # A setting the run did not have must not leak in from this machine.
         for name in recordable_settings(get_settings().effective()):
             os.environ.pop(name, None)
+        # Nor may this machine's provider, which would pick the platform over the recording (KAN-621).
+        os.environ.pop("OPERON_ENVIRONMENT", None)
         stack.enter_context(patch.dict(os.environ, env))
         # This patches the asyncio module's sleep (loop.asyncio is that module), so every
         # asyncio.sleep in the process is a no-op while the replay runs.

@@ -544,6 +544,7 @@ class OSWorldExecutor:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self.batch_child_check = None
+        self._current_run_id: str | None = None  # the run stepping on the VM, whose live picture this is
         # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
         self._seen_png: bytes | None = None
         self._structure_backend: StructureBackend | None = None
@@ -917,7 +918,6 @@ class OSWorldExecutor:
         ).model_copy(update={"visual_variance": variance})
 
     # Surface the loop calls that has nothing to do on a task VM OSWorld resets itself.
-    def set_current_run_id(self, run_id: str) -> None: ...
     async def reset_desktop(self) -> None: ...
     async def context_reset(self) -> None: ...
     async def session_reset(self, start_url: str | None = None) -> None: ...
@@ -925,7 +925,13 @@ class OSWorldExecutor:
     async def aclose_run(self, run_id: str) -> int:
         return 0
 
+    def set_current_run_id(self, run_id: str) -> None:
+        self._current_run_id = run_id
+
     async def live_frame_png(self, run_id: str) -> bytes | None:
+        """The VM's screen for the run on it, or None for any other run (KAN-606)."""
+        if run_id is None or run_id != self._current_run_id:
+            return None
         try:
             response = await self._http().get("/screenshot")
         except httpx.HTTPError:

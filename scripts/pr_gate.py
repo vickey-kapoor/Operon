@@ -172,6 +172,12 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-227", "src/operon/clients/**", "paid", "cost or model file"),
     ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid", "cost or model file"),
     ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
+    # KAN-603: the paid Run room job imports these with a model key in its environment.
+    ClassRule("KAN-603", "tests/__init__.py", "paid", "code a paid run imports"),
+    ClassRule("KAN-603", "tests/browser_e2e/__init__.py", "paid", "code a paid run imports"),
+    ClassRule("KAN-603", "tests/browser_e2e/site.py", "paid", "code a paid run imports"),
+    ClassRule("KAN-603", "tests/browser_e2e/task_pages.py", "paid", "code a paid run imports"),
+    ClassRule("KAN-603", "tests/run_room_report.py", "paid", "code a paid run imports"),
     ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
     ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
     # KAN-343: GitHub reads the code owners file from these three places, in this order. It would decide who must approve a
@@ -264,7 +270,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint
-    # KAN-319: every check that runs on a PR is required.
+    # KAN-319: every check that runs on a PR is required, except for now (KAN-603) the three "Run room tasks"
+    # jobs and "Run room tasks report", until a follow-up PR; a failed one still blocks.
     "Desktop (Linux container)",
     "Desktop (Windows runner)",
     "Browser end to end (Chromium)",

@@ -466,9 +466,9 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
     with tempfile.TemporaryDirectory(prefix=f"operon-eval-{scenario.name}-") as tmp, ExitStack() as stack:
         root = root if root is not None else Path(tmp)
         (root / "frames").mkdir(parents=True, exist_ok=True)
-        # The done check and the planner call a real model: off unless the scenario turns them on, never
+        # The done check calls a real model: off unless the scenario turns it on, never
         # inherited from the shell.
-        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off", "OPERON_PLANNER": "off",
+        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off",
                "OPERON_STUCK_MODEL": "", **scenario.env}
         if scenario.intent_check is None:
             # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
@@ -477,6 +477,8 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         env["OPERON_SUBTASK_PLANNER"] = "off"
         # Nor a lesson call, and no scenario learns from another (KAN-572).
         env["OPERON_LESSONS"] = "off"
+        # Nor anyone to help after a give-up (KAN-634).
+        env["OPERON_WAIT_BEFORE_GIVING_UP"] = "off"
         stack.enter_context(patch.dict(os.environ, env))
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.

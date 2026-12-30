@@ -32,6 +32,9 @@ HAND_BACK_HINT = (
     "may have changed: look at it again before acting."
 )
 HAND_BACK_SAYS = " The user says: "
+# KAN-634: what the model reads when a give-up that waited for the person goes on.
+GAVE_UP_NOT_ENDED = "giving up did not end the task: a person is helping. Look at the screen and go on."
+GAVE_UP_ANSWERED = "You gave up, and the person answered with their words in this turn's notes. Go on with the task."
 # KAN-393: the answers to a plan pause.
 PLAN_DECLINE_HINT = "The user read your plan and wants a different one. Write a new plan before you act."
 PLAN_EDIT_HINT = "The user edited your plan before the start. Follow this edited plan as your plan."
@@ -91,6 +94,15 @@ def set_override_hint(run_id: str, hint: str | None) -> None:
         active.override_hint = hint
         active.override_hint_seq = _arrival(active)
     elif (context := runtime.peek_run(run_id)) is not None:
+        context.override_hint = None
+
+
+def set_aside_hint(run_id: str) -> None:
+    """A give-up begins to wait (KAN-634): a correction still unread was not sent as a reply to it, so it is kept
+    apart, where ``peek_override_hint`` does not see it."""
+    context = current_runtime().peek_run(run_id)
+    if context is not None and context.override_hint:
+        context.earlier_hint = (context.override_hint_seq, context.override_hint)
         context.override_hint = None
 
 
@@ -168,6 +180,8 @@ def pending_items(run_id: str) -> list[tuple[int, bool, str]]:
     if context is None:
         return []
     items = [(seq, False, text) for seq, text in context.person_notes]
+    if context.earlier_hint:
+        items.append((context.earlier_hint[0], True, context.earlier_hint[1]))
     if context.override_hint:
         items.append((context.override_hint_seq, True, context.override_hint))
     return sorted(items)
@@ -289,8 +303,9 @@ def consume_override_hint(run_id: str) -> str | None:
     context = current_runtime().peek_run(run_id)
     if context is None:
         return None
+    earlier, context.earlier_hint = context.earlier_hint, None
     hint, context.override_hint = context.override_hint, None
-    return hint
+    return "\n".join(text for text in (earlier and earlier[1], hint) if text) or None
 
 
 def reset() -> None:
@@ -298,5 +313,5 @@ def reset() -> None:
     runtime = current_runtime()
     runtime.control.confidence_threshold = 0.0
     for context in runtime.runs.values():
-        context.override_hint = None
+        context.override_hint = context.earlier_hint = None
         context.decisions.clear()

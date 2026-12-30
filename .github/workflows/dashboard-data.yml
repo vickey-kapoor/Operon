@@ -12,6 +12,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # previous run of the same grid cell (KAN-60).
 # The sanity test is followed too (KAN-543): one row per model, mode "sanity", always flagged, so only its
 # cost counts; a failed task there is no failed benchmark and sends no Slack message.
+# The live Run room tasks are followed too (KAN-603): mode "runroom", always flagged; a failed run there does send one.
 # The nightly free score (KAN-248): a schedule (04:23 and 05:23 UTC, after the 02:23 nightly "Check code (tests, lint, types)"
 # run on main, which takes about 12-17 minutes) makes the "free-score" job look up the newest completed scheduled run of
 # ci.yml on main and save its scorecard and better-or-worse line to the free_scores table. The second cron catches a slow
@@ -19,6 +20,9 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # Every run it follows also gets one row in the run_costs table (KAN-521): its jobs, the benchmark VM's time and list
 # price, and the model cost of the reports imported from it, with a report or without.
 # Both secrets are optional: without them the results are imported on their own.
+# Scores come only from runs on main (KAN-408, Vickey): a followed run, or one in run_ids, whose head branch is not the
+# default branch has no report imported (a warning, not a failure). Its run_costs row is still saved. A fork's branch
+# can be named main too, so a run_ids run must also have this repository as its head repository.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
 # last: 14 days, OSWorld full list reports 90) or reports committed at a git ref (backfill_ref;
@@ -36,7 +40,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)", "Run the Run room with live models (paid)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -128,10 +132,17 @@ jobs:
           # A Benchmark run's head_sha is not the commit that was measured: its cells can each run a different
           # PR or ref. Nor is that of an older run started by a PR comment (issue_comment), which measured the PR's head.
           GIT_SHA: ${{ github.event.workflow_run.event != 'issue_comment' && github.event.workflow_run.path != '.github/workflows/benchmark.yml' && github.event.workflow_run.head_sha || '' }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          # A branch's run wrote its report with the branch's own code, so no report of it is imported (KAN-408).
+          if [ -z "$HEAD_BRANCH" ] || [ "$HEAD_BRANCH" != "$DEFAULT_BRANCH" ]; then
+            echo "::warning::Run $RUN_ID did not run on the default branch, so its reports are not imported."
+            exit 0
+          fi
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
           dir="$RUNNER_TEMP/artifacts/$RUN_ID"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --dir "$dir" || true
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --pattern 'runroom-report*' --dir "$dir" || true
           RID="$RUN_ID"
           # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
           # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
@@ -172,17 +183,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_IDS: ${{ inputs.run_ids }}
           SCREENS: ${{ inputs.screens }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # Without screens nothing is uploaded and this import skips the blob store; links a stored run already has are kept.
           blob=(--blob --blob-cleanup "$BLOB_CLEANUP")
           if [ "$SCREENS" = "false" ]; then blob=(); echo "Importing without screenshots and traces."; fi
           for run_id in $RUN_IDS; do
-            read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
+            # An empty branch becomes "?" (no branch can be named that): read would drop an empty tab field.
+            read -r run_url event head_sha head_branch workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,headBranch,workflowName --jq '[.url, .event, .headSha, (if (.headBranch // "") == "" then "?" else .headBranch end), .workflowName] | @tsv')
+            # Scores only from runs on main (KAN-408).
+            if [ "$head_branch" != "$DEFAULT_BRANCH" ]; then
+              echo "::warning::Run $run_id did not run on the default branch, so its reports are not imported."
+              continue
+            fi
+            # A fork PR's run from the fork's own main has that branch name too; the automatic import refuses forks as well.
+            head_repo=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.head_repository.full_name') || head_repo=""
+            if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+              echo "::warning::Run $run_id is from a fork, or its head repository could not be read, so its reports are not imported."
+              continue
+            fi
             # Click-accuracy keeps head_sha because it is the ref it ran. An OSWorld run takes the commit recorded in its own report instead.
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
             # A run with no matching artifact is fine (a Mind2Web run may have only mind2web-run*); any other
             # download error fails the step, as before KAN-263.
-            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
+            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --pattern 'runroom-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
               if ! printf '%s' "$out" | grep -qE 'no valid artifacts found|no artifact matches'; then echo "$out" >&2; exit 1; fi
               # Not an error (a Mind2Web run may have only mind2web-run*), but say so: expired artifacts look the same.
               echo "::warning::Run $run_id has no report artifact to download (none matched, or they expired)."

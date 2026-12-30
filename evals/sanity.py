@@ -45,6 +45,7 @@ from evals.bench_runner import (
     add_run_flags,
     benchmark_env,
     check_model_flags,
+    cost_text,
     desktop_env,
     pick_tasks,
     planning_settings,
@@ -111,7 +112,7 @@ READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
 # uncounted steps (``spent_before``).
 # sanity.yml refuses a smaller cap before the Approve. With a planner it is unchanged: a lost planner call is at most
 # about $0.10 (8000 output tokens of claude-sonnet-5-5 at $10 a million, and the prompt), inside this with a screen call.
-RESERVE_USD = 0.25
+RESERVE_USD = bench_runner.CUT_OFF_RESERVE_USD
 # Run states that are an ending; a run still "pending" or "running" was cut off, whatever cut it off.
 FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "waiting_for_user")
 KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -510,11 +511,7 @@ class LazyDesktop:
 # -- the run --------------------------------------------------------------------------------------
 
 
-def cut_off(row: dict[str, Any]) -> bool:
-    """A task stopped at the time limit, or with its run still going ("pending" until its first model call is saved):
-    its model call in flight leaves no usage."""
-    return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
-            or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+cut_off = bench_runner.call_cut_off
 
 
 def uncounted_calls(report: dict[str, Any]) -> bool:
@@ -585,8 +582,13 @@ def before(folder: Path) -> tuple[float, int]:
 
 def lost_before(folder: Path) -> dict[str, Any]:
     """``bench_runner.lost_stop`` of the rows of the reports already in ``folder`` (read by ``spent_before``)."""
-    return bench_runner.lost_stop([row for path in folder.rglob("sanity-*.json")
-                                   for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []])
+    return bench_runner.lost_stop(rows_before(folder))
+
+
+def rows_before(folder: Path) -> list[dict[str, Any]]:
+    """The task rows of the reports already in ``folder`` (read by ``spent_before``)."""
+    return [row for path in folder.rglob("sanity-*.json")
+            for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []]
 
 
 def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
@@ -618,7 +620,7 @@ def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str
     """The environment of one task, vision only as every benchmark (``SHARED_SETTINGS``): for ``operon run`` on the
     desktop VM at ``url``, or (``kind`` "browser") for the ``operon serve`` behind the app, which needs no ``url``.
     ``planner`` (a PLANNERS id) puts a planner model over the screen model."""
-    extra = {"OPERON_PLANNER": "off", **planning_settings(False, planner)}  # one place for what both kinds get
+    extra = planning_settings(False, planner)  # one place for what both kinds get
     if kind == "browser":
         return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model="", done_check=False,
                              gemini_base_url=gemini_base_url,
@@ -677,7 +679,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         lost = lost_before(folder)
         known = total_before - lost.get("lost_call_max_usd", 0.0)
         lost.update(reserved(count))
-        print(f"::warning::{name}: ${known:.3f}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
+        print(f"::warning::{name}: {bench_runner.total_cost_text(rows_before(folder), known, 3)}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
               "nothing started")
         write_stopped_report(folder / arm, args, tasks, total, known, lost)
         return 0
@@ -741,7 +743,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             return False
         known = sum(row["cost_usd"] for row in results)
         lost = {**bench_runner.lost_stop(results), **reserved(sum(cut_off(row) for row in results))}
-        print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{bench_runner.lost_words(lost)}; "
+        print(f"cost cap ${args.max_cost_usd} reached after {bench_runner.total_cost_text(results, known, 2)}{bench_runner.lost_words(lost)}; "
               f"stopping before {task['id']}")
         stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(known, 6), "tasks_run": len(results),
                    "tasks_planned": len(tasks), **lost}
@@ -758,7 +760,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     try:
         return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
                          run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True,
-                         stop_before=stop_before, amend=amend)
+                         stop_before=stop_before, amend=amend, charge_cut_offs=False)
     finally:
         try:
             scrub(Path(args.out))  # this process holds the keys, so their exact values go too
@@ -894,7 +896,7 @@ def summary_rows(folder: Path, reports: list[dict[str, Any]], names: list[str], 
                     video = (place.relative_to(folder) / video).as_posix()
                 lines.append(
                     f"| {name} | {planner or 'none'} | {task_id} | {task['kind']} | {task['level']} | {through} | "
-                    f"{result} | {why} | {row.get('steps', '')} | ${row.get('cost_usd') or 0.0:.3f} | "
+                    f"{result} | {why} | {row.get('steps', '')} | {cost_text(row)} | "
                     f"{row.get('seconds') or 0} | {_clean(str(video or 'none'))} |")
                 if result != "pass":
                     verdict = ("cut off" if result == "cut off" else _VERDICTS["app"] if faults
@@ -950,7 +952,7 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "",
                 ok = False
                 verdict = f"APP FAIL (task {'passed' if row.get('passed') else verdict.lower()})"
                 notes.append(f"- {name} {task['id']}: {_VERDICTS['app']}: {_clean('; '.join(faults))}")
-            cells[name, task["id"]] = f"{verdict} ${row.get('cost_usd') or 0.0:.3f} {row.get('seconds') or 0}s"
+            cells[name, task["id"]] = f"{verdict} {cost_text(row)} {row.get('seconds') or 0}s"
             if faults:
                 continue
             if row.get("cut_off"):  # never finished: neither passed nor failed, so no cause to name
@@ -987,12 +989,12 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "",
         lines.append(f"{len(every) - len(reports)} report(s) of the other arm (planner or not) are not in this table.")
     if notes:
         lines += ["", *notes]
-    lines += ["", f"Total cost: ${total:.3f}"]
+    rows = [row for report in every for row in report["results"]]
+    lines += ["", f"Total cost: {bench_runner.total_cost_text(rows, total, 3)}"]
     if uncounted:
         lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
     elif bad or killed_runs(folder) or any(may_cost_more(r) for r in every):
         lines.append("A run or task was cut off, so some calls may not be counted and the real cost may be higher.")
-    rows = [row for report in every for row in report["results"]]
     if count := bench_runner.lost_summary(rows).get("lost_calls"):
         most = bench_runner.lost_stop(rows).get("lost_call_max_usd")
         lines.append(f"{count} model call(s) may have been billed and returned no usage, so the real cost may be higher"
@@ -1031,7 +1033,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     runp = sub.add_parser("run", help="run one model on the fifteen tasks (paid)")
     add_list_flag(runp)
-    add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
+    add_run_flags(runp, SPEC, task_cap_flag=False, limit_help="run only the first N tasks",
                   job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     runp.set_defaults(max_steps=None, task_timeout=None)  # None: each task's own (its level's)
     runp.add_argument("--total-cost-usd", type=float, help="the cap shared by every model's run into --out")

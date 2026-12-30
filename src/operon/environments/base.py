@@ -62,7 +62,7 @@ class EnvironmentProvider(ABC):
     runs_on_host: bool = True
     #: True for a machine made for the run and wiped after (sandbox, container, benchmark VM):
     #: a run there hides open windows first, since there is nothing of yours to keep. False for
-    #: the live desktop and for a lasting machine such as a cloud VM or Cloud PC.
+    #: the live desktop and for a lasting machine such as a cloud VM.
     throwaway: bool = False
     #: True when the machine is managed outside Operon (the OSWorld VM at a URL): ``start()`` boots
     #: nothing and there is no guest agent to start, so ``GuestProvider`` and ``start_budget_s`` do not apply.
@@ -97,6 +97,11 @@ class EnvironmentProvider(ABC):
     @abstractmethod
     def build_executor(self):
         """The desktop executor that drives this machine."""
+
+    def alive(self) -> bool:
+        """Whether a started machine still answers, asked before a new task (KAN-607). False means
+        it is stopped and replaced. May block. True for a provider that cannot lose its machine this way."""
+        return True
 
     def stop(self) -> None:
         """Release the machine (close the sandbox, stop the container). No-op by default."""
@@ -188,3 +193,16 @@ class GuestProvider(EnvironmentProvider):
         from operon.environments.remote import RemoteDesktopExecutor
 
         return RemoteDesktopExecutor(self._endpoint, self._token, trusted_host=self.guest_trusted_host())
+
+    def alive(self) -> bool:
+        if self._endpoint is None or self._token is None:
+            return True  # never started: nothing to replace
+        from operon.environments import remote
+
+        return remote.probe_guest(self._endpoint, self._token)
+
+    def reconnect(self, executor) -> None:
+        """Point an executor built on an earlier machine at this started one (KAN-607)."""
+        if self._endpoint is None or self._token is None:
+            raise RuntimeError(f"{self.name}: start() must finish before reconnect()")
+        executor.reconnect(self._endpoint, self._token, trusted_host=self.guest_trusted_host())

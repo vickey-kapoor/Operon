@@ -612,7 +612,7 @@ class PracticeEnv(sanity.SanityEnv):
 def operon_env(url: str, runs_root: str | None, model: str, gemini_model: str = "",
                gemini_base_url: str = "") -> dict[str, str]:
     """``sanity.operon_env`` with the chosen Gemini model."""
-    return desktop_env(SPEC, url, runs_root, model, gemini_model=gemini_model, extra={"OPERON_PLANNER": "off"},
+    return desktop_env(SPEC, url, runs_root, model, gemini_model=gemini_model,
                        gemini_base_url=gemini_base_url)
 
 
@@ -656,7 +656,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             return False
         known = sum(row["cost_usd"] for row in results)
         lost = {**bench_runner.lost_stop(results), **sanity.reserved(sum(sanity.cut_off(row) for row in results))}
-        print(f"cost cap ${cap} reached after ${known:.2f}{bench_runner.lost_words(lost)}; stopping before {task['id']}")
+        print(f"cost cap ${cap} reached after {bench_runner.total_cost_text(results, known, 2)}{bench_runner.lost_words(lost)}; stopping before {task['id']}")
         stopped = {"limit_usd": cap, "spent_usd": round(known, 6), "tasks_run": len(results),
                    "tasks_planned": len(tasks), **lost}
         return True
@@ -670,7 +670,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 
     return run_suite(SPEC, args, tasks, suite_size=len(suite), model_id=model_id, env_factory=make,
                      run_task=run_task, reserve_usd=sanity.RESERVE_USD, fail_without_score=True,
-                     stop_before=stop_before, amend=amend)
+                     stop_before=stop_before, amend=amend, charge_cut_offs=False)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -681,7 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
             "expensive model that overshoot is large.")
     runp = sub.add_parser("run", help=f"run one part's tasks with one model (paid). {over}", description=over)
     add_list_flag(runp)
-    add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
+    add_run_flags(runp, SPEC, task_cap_flag=False, limit_help="run only the first N tasks",
                   job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     runp.set_defaults(max_steps=0, task_timeout=0.0, max_cost_usd=None)
     runp.add_argument("--part", required=True, choices=PARTS)

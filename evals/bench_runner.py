@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -23,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.failure_cause import (
+    NO_RUN_BEFORE_LIMIT,
     bench_cause,
     broke_off,
     by_cause,
@@ -41,9 +46,8 @@ _MODELS = json.loads(Path(__file__).with_name("osworld_models.json").read_text(e
 MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
-# Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
+# Operon's own defaults for the done check (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash-lite"
-PLANNER_MODEL = "gemini-3.5-flash-lite"
 INTENT_CHECK_MODEL = "gemini-3.5-flash-lite"  # KAN-407: Operon's own default, never the runner's
 LESSON_MODEL = "gemini-3.5-flash-lite"  # KAN-572: Operon's own default
 SUBTASK_PLANNER_MODEL = "claude-haiku-5-5"  # KAN-396: Operon's own default, never the runner's
@@ -69,21 +73,21 @@ RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
 NO_MODEL_CALL = "No model call"
 
 # Settings every benchmark runner sets for its ``operon run``, whatever the shell holds: a new runner setting is
-# one entry here. KAN-373: the done check and the planner keep Operon's own model defaults. KAN-401: the registry
+# one entry here. KAN-373: the done check keeps Operon's own model default. KAN-401: the registry
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
 # label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
 # KAN-396: nor does it take the shell's choice of the planner model; it runs only when OSWorld's --planner asks (KAN-516).
-# KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
+# KAN-516: the running plan is off the same way (--running-plan turns it on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 # KAN-572: no lesson is written or read, so one task never helps or misleads the next.
+# KAN-417: nor does a task go to Vertex AI (the shell's Google project and credentials), or take the shell's change
+# note, batch hint, loop flag or screenshot limit (other switches are still inherited: KAN-638).
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
     "OPERON_DONE_CHECK_MODEL": DONE_CHECK_MODEL,
-    "OPERON_PLANNER": "off",
-    "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
     "OPERON_LESSONS": "off",
@@ -102,6 +106,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_GIVE_UP_LINE": "off",
     "OPERON_STUCK_MODEL": "",  # KAN-574: no step goes to a model the label does not name
     "OPERON_ASK_USER": "off",  # KAN-575: nobody can answer a benchmark's question
+    "OPERON_WAIT_BEFORE_GIVING_UP": "off",  # KAN-634: nobody can help a benchmark, and its give-up is its result
     "OPERON_BROWSER_PROFILE": "off",  # KAN-573: no task starts with the sign-ins another one left
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
     "OPERON_BROWSER_HAR_DIR": "",
@@ -110,6 +115,11 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_MAX_TASK_USD": "0",
     "OPERON_MAX_TASK_MINUTES": "0",
     "OPERON_MAX_STEP_SECONDS": "0",
+    "OPERON_USE_VERTEX": "off",
+    "OPERON_CHANGE_NOTE": "off",
+    "OPERON_BATCH_HINT": "off",
+    "OPERON_LOOP_FLAG": "off",
+    "OPERON_KEEP_SCREENSHOTS": "0",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
@@ -129,6 +139,12 @@ def planning_settings(running_plan: bool, planner: str) -> dict[str, str]:
     if planner:
         settings |= {"OPERON_SUBTASK_PLANNER": "on", "OPERON_SUBTASK_PLANNER_MODEL": planner}
     return settings
+
+
+def stand_in_urls(url: str) -> dict[str, str]:
+    """The three model endpoints pointed at a local stand-in at ``url`` (the Run room dry run, KAN-603)."""
+    return {"GEMINI_API_BASE_URL": f"{url}/v1beta/models", "ANTHROPIC_API_BASE_URL": f"{url}/v1/messages",
+            "OPENAI_API_BASE_URL": f"{url}/v1/responses"}
 
 
 def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, model: str, gemini_model: str,
@@ -205,6 +221,54 @@ def run_cost(run_id: str | None, runs_root: str | Path | None = None) -> float:
         except (OSError, ValueError, AttributeError):
             continue
     return total
+
+
+COST_NOT_RECORDED = "cost not recorded"
+
+
+def is_unpriced(row: dict[str, Any]) -> bool:
+    """Whether a result row's ``cost_usd`` leaves out calls with no known price (KAN-608). The number stays what is
+    known, for caps and totals; where a row's cost is shown or stored, it is unknown. The judge's unpriced calls
+    (``judge_unpriced_calls``, counted in ``unpriced_calls``) are not part of ``cost_usd``."""
+    usage = row.get("usage")
+    return bool(row.get("unpriced_model")
+                or (_amount(row.get("unpriced_calls")) or 0) > (_amount(row.get("judge_unpriced_calls")) or 0)
+                or (isinstance(usage, dict) and _amount(usage.get("unpriced_calls"))))
+
+
+def cost_text(row: dict[str, Any], digits: int = 3) -> str:
+    """A result row's cost as it is printed: never $0 for a cost that is not known."""
+    known = row.get("cost_usd") or 0.0
+    return COST_NOT_RECORDED if is_unpriced(row) else f"${known:.{digits}f}"
+
+
+def require_price(model: str, what: str = "model") -> None:
+    """Stop before any paid call when Operon has no price for ``model``: its calls would count as $0 (KAN-513)."""
+    from operon.models.catalog import catalog
+    from operon.models.usage import price_date
+
+    if catalog().price("gemini", model.strip().lower(), price_date()) is None:
+        sys.exit(f"No price for {what} {model!r}: its calls would count as $0 and the cost cap could not stop "
+                 "the run. Nothing ran.")
+
+
+def known_cost_text(known: float, missing: int, digits: int = 4, noun: str = "task") -> str:
+    """A total as it is printed: the plain figure, or with the gap said when ``missing`` rows have no recorded cost."""
+    if not missing:
+        return f"${known:.{digits}f}"
+    owners = f"{noun}'s" if missing == 1 else f"{noun}s'"
+    return f"${known:.{digits}f} known, {missing} {owners} cost not recorded"
+
+
+def total_cost_text(rows: Iterable[dict[str, Any]], known: float, digits: int = 4, noun: str = "task") -> str:
+    """``known_cost_text`` for a total over result ``rows`` (KAN-513)."""
+    return known_cost_text(known, sum(map(is_unpriced, rows)), digits, noun)
+
+
+def unpriced_summary(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """A summary's gap key: ``tasks_without_cost``, only when some row's cost is not recorded (KAN-513)."""
+    missing = sum(map(is_unpriced, rows))
+    return {"tasks_without_cost": missing} if missing else {}
 
 
 # KAN-521: every cost number of a run, saved per task for later use. One bucket per run, per model and per kind of call.
@@ -313,6 +377,214 @@ def capped_cost(row: dict[str, Any]) -> float:
     """What a task counts against a spending cap: its known cost and the most its lost calls can have cost. Never
     a report's ``cost_usd``, which holds only what is known."""
     return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
+
+
+# KAN-535: a flat estimate of what the one model call in flight when a task was cut off cost. Not a limit: a dearer
+# model's call can cost more.
+CUT_OFF_RESERVE_USD = 0.25
+
+
+def call_cut_off(row: dict[str, Any]) -> bool:
+    """A task stopped at the time limit or at its cost cap, or with its run still going ("pending" until its first model call is saved):
+    its model call in flight leaves no usage. Not the row's ``cut_off`` mark, which says the task never finished."""
+    return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout" or bool(row.get("cost_capped"))
+            or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+
+
+def add_cut_off_reserve(row: dict[str, Any]) -> None:
+    """Record on a row a call lost to a kill, at the flat estimate ``CUT_OFF_RESERVE_USD`` (a dearer model's call can
+    cost more): the cap and the report count it, ``cost_usd`` does not. Call it once per row."""
+    row["lost_calls"] = int(_amount(row.get("lost_calls")) or 0) + 1
+    row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
+
+
+# A run in one of these states ended on its own, so no model call was in flight, even if its process then hung.
+ENDED_BY_ITSELF = ("succeeded", "failed")
+
+
+def charge_cut_off(row: dict[str, Any]) -> None:
+    """``add_cut_off_reserve`` on a task row whose call was cut off (``call_cut_off``) and whose run had not ended."""
+    if call_cut_off(row) and row.get("run_status") not in ENDED_BY_ITSELF:
+        add_cut_off_reserve(row)
+
+
+# How often a capped task's spend is read while its process runs.
+COST_POLL_S = 5.0
+
+
+def _running(field: int, value: int) -> list[int]:
+    """The live processes whose ``/proc/<pid>/stat`` holds ``value``: field 2 is the process group, 3 the session."""
+    found = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            fields = (entry / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != "Z" and int(fields[field]) == value and int(entry.name) != os.getpid():
+            found.append(int(entry.name))
+    return found
+
+
+def kill_until_gone(field: int, value: int) -> None:
+    """SIGKILL them until none is left: a kill takes a moment, and the end state is scored right after."""
+    if sys.platform == "win32":
+        return
+    for _attempt in range(500):
+        members = _running(field, value)
+        if not members:
+            return
+        for pid in members:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.01)
+
+
+def _signal_group(proc: subprocess.Popen) -> None:
+    if sys.platform != "win32":
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.kill()
+
+
+@contextlib.contextmanager
+def _signals_stop_group() -> Iterator[Callable[[subprocess.Popen], None]]:
+    """The child is not in our process group, so a SIGTERM or SIGHUP sent to ours does not reach it: kill its group
+    first, then deliver the signal again to the handler that was there before. An ignored signal stays ignored (nohup).
+    Yields the call that names the child once it exists. A signal before that (while ``Popen`` runs) is held and
+    delivered by that call, or on leaving when there never was a child. Main thread only."""
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        yield lambda proc: None
+        return
+    previous: dict[int, Any] = {}
+    started: list[subprocess.Popen] = []
+    held: list[int] = []
+
+    def stop(number: int, _frame: object) -> None:
+        if not started:
+            held.append(number)
+            return
+        _signal_group(started[0])
+        signal.signal(number, previous[number])
+        os.kill(os.getpid(), number)
+
+    def child_started(proc: subprocess.Popen) -> None:
+        started.append(proc)
+        while held:
+            stop(held.pop(0), None)
+
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        handler = signal.getsignal(number)
+        if handler is not None and handler != signal.SIG_IGN:
+            previous[number] = handler
+    try:
+        for number in previous:
+            signal.signal(number, stop)
+        yield child_started
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        for number in held:  # Popen raised: there is no child, and the signal is still owed
+            os.kill(os.getpid(), number)
+
+
+def run_in_group(cmd: list[str], *, env: dict[str, str] | None = None, cwd: str | None = None,
+                 timeout: float | None = None, stop_when: Callable[[], bool] | None = None,
+                 poll_s: float | None = None, **_: Any) -> subprocess.CompletedProcess:
+    """A ``subprocess.run`` for one task's ``operon run``: captured text output, no stdin, and its OWN PROCESS GROUP,
+    killed whole after it ends, at the time limit, when ``stop_when()`` turns true (asked every ``poll_s``; the result
+    is then a normal return) or when this process is interrupted. Not a new session on Python 3.11+: the OSWorld 2.0
+    parent stops what is left by session. Output goes to files, so a process it left cannot hold a pipe open."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, _signals_stop_group() as child_started:
+        options: dict[str, Any] = {"env": env, "cwd": cwd, "stdin": subprocess.DEVNULL, "stdout": out, "stderr": err}
+        if sys.platform != "win32":
+            if sys.version_info >= (3, 11):
+                options["process_group"] = 0
+            else:  # WAA's container: no process_group there
+                options["start_new_session"] = True
+        deadline = time.monotonic() + (timeout if timeout is not None else math.inf)
+        timed_out = False
+        proc = subprocess.Popen(cmd, **options)
+        try:
+            child_started(proc)
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    timed_out = True
+                    break
+                wait = left if stop_when is None else min(left, COST_POLL_S if poll_s is None else poll_s)
+                try:
+                    proc.wait(None if wait == math.inf else wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop_when is not None and stop_when():
+                        break
+        finally:
+            _signal_group(proc)  # after a normal exit too: nothing it started may outlive the task
+            proc.wait()
+            kill_until_gone(2, proc.pid)
+
+        def text(handle: Any) -> str:
+            handle.seek(0)
+            return handle.read().decode("utf-8", "replace")
+
+        if timed_out:
+            raise subprocess.TimeoutExpired(cmd, timeout or 0, output=text(out), stderr=text(err))
+        return subprocess.CompletedProcess(cmd, proc.returncode, text(out), text(err))
+
+
+def usd(text: str) -> float:
+    """A cost cap's value: 0 (no cap) or a number above 0. "nan" or "inf" would switch a cap off."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or a number above 0, not {text!r}")
+    return value
+
+
+def add_task_cap_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--max-task-cost-usd", type=usd, default=0.0,
+                        help="stop one task's operon at this spend (0 = no separate task cap; --max-cost-usd still holds)")
+
+
+def task_cap(task_max: float, run_cap: float, spent: float) -> float:
+    """The most the next task may spend: the smaller of its own cap and what is left of the run's; 0 is no cap."""
+    caps = [task_max] if task_max else []
+    if run_cap:
+        caps.append(max(run_cap - spent, 1e-9))  # never 0, which would read as no cap
+    return min(caps, default=0.0)
+
+
+def _folders(runs_root: str | Path) -> set[str]:
+    root = Path(runs_root)
+    return {p.name for p in root.iterdir() if p.is_dir()} if root.is_dir() else set()
+
+
+def spend_since(runs_root: str | Path, before: set[str]) -> float:
+    """What the run folders made after ``before`` count against a cap: known cost and the most lost calls cost."""
+    new = sorted(_folders(runs_root) - before)
+    lost = run_lost(runs_root, *new).get("lost_call_max_usd") or 0.0
+    return sum(run_cost(name, runs_root) for name in new) + lost
+
+
+def task_runner(run: Callable[..., subprocess.CompletedProcess], runs_root: str | None, cap_usd: float,
+                hit: list[bool]) -> Callable[..., subprocess.CompletedProcess]:
+    """What runs a task's ``operon run``: ``run_in_group``, stopping it at ``cap_usd`` (then ``hit`` is not empty).
+    A replaced ``run`` (a test's) is used as it is."""
+    if run is not subprocess.run:
+        return run
+    if not cap_usd or not runs_root:
+        return run_in_group
+    before = _folders(runs_root)
+
+    def over() -> bool:
+        if spend_since(runs_root, before) < cap_usd:
+            return False
+        hit.append(True)
+        return True
+
+    return functools.partial(run_in_group, stop_when=over)
 
 
 def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -890,7 +1162,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files", 0) for r in results),
-            **lost_summary(results),
+            **lost_summary(results), **unpriced_summary(results),
             "by_domain": {d: f"{p}/{t}" for d, (p, t) in sorted(by_domain.items())}}
 
 
@@ -958,9 +1230,9 @@ def cost_cap(parser: argparse.ArgumentParser, value: float | None) -> float:
     if value is not None:
         return value
     try:
-        return float(os.environ.get("MAX_RUN_COST_USD") or 0.0)
-    except ValueError:
-        parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
+        return usd(os.environ.get("MAX_RUN_COST_USD") or "0")
+    except argparse.ArgumentTypeError as exc:
+        parser.error(f"MAX_RUN_COST_USD {exc}. Nothing ran.")
 
 
 def new_run_folder(base: Path, prefix: str) -> Path:
@@ -983,13 +1255,14 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             runs_root: str | None, settle_s: float, logs_dir: str | None,
             run: Callable[..., subprocess.CompletedProcess], needs_state: bool = True,
             we_stopped: Callable[[], bool] = lambda: False,
-            before_evaluate: Callable[[str | None], None] | None = None) -> dict[str, Any]:
+            before_evaluate: Callable[[str | None], None] | None = None, cap_usd: float = 0.0) -> dict[str, Any]:
     """One task. ``url`` is asked after the reset (a VM may only have its address then); ``task_env`` gives the
     environment of ``operon run`` for it. An ``Exception`` in reset, Operon or evaluate is recorded as an error result
     (score 0, the cost and run id so far kept); ``BaseException`` (Ctrl+C) still propagates. So is an ``operon run``
     that broke off (``failure_cause.broke_off``), and the evaluator is not asked. ``needs_state`` is off for a command
     that is not ``operon run`` and saves no state (the OSWorld 2.0 demo's replay). ``we_stopped`` says the caller
-    ended the process itself, so its exit code is no crash.
+    ended the process itself at a cost cap, so its exit code is no crash. ``cap_usd`` (0: none) is the most the task
+    may spend before ``operon run`` is stopped (``task_runner``); the end state is still scored.
     ``before_evaluate`` is given the run id after Operon ended by itself (not after a timeout), before the score."""
     started = time.monotonic()
     wall_started = time.time()
@@ -999,6 +1272,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     timed_out, ran, score = False, False, 0.0
     exit_code = 0
     log = None
+    hit: list[bool] = []  # not empty once operon was stopped at cap_usd
     setup_s = operon_s = grade_s = error_at = None
     operon_ended = wall_started
     mark = started  # when the running phase began
@@ -1013,12 +1287,13 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
         setup_s, mark = time.monotonic() - mark, time.monotonic()
         try:
             ran = True
-            done = run(operon_command(spec, task["instruction"], max_steps, python), env=task_env(address),
-                       capture_output=True, text=True, timeout=timeout_s, check=False)
+            operon = task_runner(run, runs_root, cap_usd, hit)
+            done = operon(operon_command(spec, task["instruction"], max_steps, python), env=task_env(address),
+                          capture_output=True, text=True, timeout=timeout_s, check=False)
             out_text, err_text = done.stdout or "", done.stderr or ""
             run_id = parse_run_id(out_text + err_text)
             exit_code = done.returncode
-            note = f"operon exit {exit_code}"
+            note = "operon stopped at the task's cost cap" if hit else f"operon exit {exit_code}"
         except subprocess.TimeoutExpired as exc:
             partial = [(x.decode("utf-8", "replace") if isinstance(x, bytes) else x or "")
                        for x in (exc.stdout, exc.stderr)]
@@ -1031,7 +1306,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
         log = write_task_log(logs_dir, task["id"], note, out_text, err_text, wall_started)
         run_id = run_id or find_run_since(runs_root, wall_started)
         if needs_state and runs_root:
-            why = broke_off(None if we_stopped() else exit_code, timed_out, run_state(run_id, runs_root)[0])
+            why = broke_off(None if hit or we_stopped() else exit_code, timed_out, run_state(run_id, runs_root)[0])
             if why:  # the task log holds what it printed; stderr may hold a secret, so none of it is quoted here
                 raise RuntimeError(f"{why}; {SEE_TASK_LOG}")
         phase = "evaluate"
@@ -1063,6 +1338,9 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     # A bench error gives bench_error, unless the run itself recorded a cause (the model API died inside Operon).
     cause = failure_cause(passed=passed, bench_error=bool(error) and not state_cause, timed_out=timed_out,
                           run_status=run_status, stop_reason=stop_reason, state_cause=state_cause)
+    capped = bool(hit or we_stopped()) and run_status not in ENDED_BY_ITSELF
+    if capped and not passed and not error:
+        cause = "cost_limit"
     status = "error" if error else "passed" if score >= 1.0 else "timed_out" if timed_out else "failed"
     return {"domain": task["domain"], "id": task["id"], "score": score, "passed": passed,
             "run_id": run_id, "cost_usd": round(run_cost(run_id, runs_root), 4),
@@ -1071,6 +1349,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
             "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id),
+            **({"cost_capped": True} if capped else {}),
             "timing": task_timing(runs_root, [run_id], started=wall_started, setup_s=setup_s, operon_s=operon_s,
                                   grade_s=grade_s,
                                   error_at=run_error_at(error_at, operon_ended, run_id, runs_root, passed=passed))}
@@ -1117,14 +1396,18 @@ def add_list_flag(parser: argparse.ArgumentParser) -> None:
 
 
 def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_help: str,
-                  job_minutes_help: str) -> None:
+                  job_minutes_help: str, task_cap_flag: bool = True) -> None:
     """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan`` and
-    ``--planner`` only if the spec has them."""
+    ``--planner`` only if the spec has them. ``task_cap_flag`` off is for a runner with its own reserve rule, which
+    gets no ``--max-task-cost-usd``."""
     parser.add_argument("--limit", type=int, default=0, help=limit_help)
     parser.add_argument("--only", default="", help="run only the task whose id starts with this")
     parser.add_argument("--max-steps", type=int, default=50)
     parser.add_argument("--task-timeout", type=float, default=1500.0, help="seconds per task")
-    parser.add_argument("--max-cost-usd", type=float, default=8.0, help="stop starting tasks past this spend")
+    parser.add_argument("--max-cost-usd", type=usd, default=8.0,
+                        help="stop the run at this spend; a task is stopped when it would pass it (0 = no cap)")
+    if task_cap_flag:
+        add_task_cap_flag(parser)
     parser.add_argument("--operon-python", default=sys.executable,
                         help="Python that has Operon installed (3.14); default: this one")
     parser.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS)
@@ -1202,7 +1485,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
               run_task: Callable[..., dict[str, Any]],
               after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
               reserve_usd: float = 0.0, fail_without_score: bool = False,
-              stop_before: Callable[[dict[str, str]], bool] | None = None,
+              stop_before: Callable[[dict[str, str]], bool] | None = None, charge_cut_offs: bool = True,
               amend: Callable[[dict[str, Any]], None] | None = None) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
@@ -1210,6 +1493,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
     ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497).
     With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way.
+    ``charge_cut_offs`` off is for a runner that counts its own reserve for a cut-off task (``charge_cut_off``).
+    Before each task ``args.task_cap_usd`` is set to the most it may spend (``task_cap``), for ``run_one``'s ``cap_usd``.
     ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
@@ -1253,13 +1538,14 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         for task in tasks:
             if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
                 known, lost = round(sum(r["cost_usd"] for r in results), 6), lost_stop(results)
-                print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{lost_words(lost)}; "
+                print(f"cost cap ${args.max_cost_usd} reached after {total_cost_text(results, known, 2)}{lost_words(lost)}; "
                       f"stopping before {task['id']}")
                 stopped = {"limit_usd": args.max_cost_usd, "spent_usd": known, "tasks_run": len(results),
                            "tasks_planned": planned, **lost}
                 break
             if stop_before and stop_before(task):
                 break
+            args.task_cap_usd = task_cap(getattr(args, "max_task_cost_usd", 0.0), args.max_cost_usd, spent)
             started, wall = time.monotonic(), time.time()
             runs_root = str(out / f"{spec.prog}-runs")
             with record_stopped_task(runs_root, results, lambda run_id: error_result(task, "stopped", "stopped",
@@ -1274,12 +1560,14 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                                                    error_at=time.time())
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
+            if charge_cut_offs:
+                charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished scores
             label = ("ERROR" if result.get("status") == "error" else "TIMEOUT" if result.get("status") == "timed_out"
                      else "PASS" if result["passed"] else "fail")
-            print(f"{label} {task['domain']} {task['id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
+            print(f"{label} {task['domain']} {task['id'][:8]} {cost_text(result)} {result['seconds']}s")
         finished = True
     finally:
         save(complete=finished, ended=True)

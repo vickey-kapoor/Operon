@@ -21,6 +21,7 @@ from evals import sanity as s
 from evals import sanity_tasks as tasks
 from evals.bench_runner import MODEL_LABELS
 from evals.failure_cause import NO_RUN_BEFORE_LIMIT
+from tests.free_port import free_port
 
 CONTENTS = tasks.ORIGINAL
 
@@ -115,11 +116,7 @@ def test_the_cell_check_reads_repeated_cells_and_rows() -> None:
 def test_the_page_server_serves_both_pages_and_records_only_the_click(tmp_path: Path) -> None:
     script = tmp_path / "server.py"
     script.write_text(tasks.SERVER_SCRIPT, encoding="utf-8")
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     base = f"http://127.0.0.1:{port}"
     server = subprocess.Popen([sys.executable, "-I", str(script), str(port), "walrus"])  # alone, as on the VM
@@ -396,6 +393,14 @@ def test_a_table_of_passes_exits_zero(tmp_path: Path, capsys) -> None:
     assert "may be higher" not in out
 
 
+def test_kan_513_the_tables_total_says_the_gap(tmp_path: Path, capsys) -> None:
+    rows = [row(t["id"]) for t in s.TASKS]
+    rows[0] = {**rows[0], "cost_usd": 0.0, "unpriced_calls": 1}
+    write_report(tmp_path / "gemini", "", rows)
+    assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 0
+    assert "Total cost: $0.140 known, 1 task's cost not recorded" in capsys.readouterr().out
+
+
 def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-not-to-be-shown")
     write_report(tmp_path / "gemini", "", [row("typing"), failed("button", cause="max_steps"),
@@ -488,7 +493,7 @@ def test_a_run_sets_vision_only_and_reports_under_its_own_model_folder(tmp_path:
     assert code == 0
     env = envs[0]
     assert env["OPERON_ENVIRONMENT"] == "osworld" and env["OPERON_OSWORLD_URL"] == "http://localhost:5000"
-    assert env["OPERON_TOOLS"] == env["OPERON_STRUCTURE"] == env["OPERON_PLANNER"] == "off"
+    assert env["OPERON_TOOLS"] == env["OPERON_STRUCTURE"] == "off"
     assert env["GEMINI_API_BASE_URL"] == "http://127.0.0.1:9"
     assert calls[0][calls[0].index("--max-steps") + 1] == "15"
     report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
@@ -504,6 +509,13 @@ def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypat
     # 0.5 of 1 is spent: a task of 0.4 starts, then the 0.25 reserve no longer fits.
     assert len(calls) == 1
     assert s.spent_before(tmp_path / "out") == pytest.approx(0.9)
+
+
+def test_kan_513_the_spent_cap_warning_says_the_gap(tmp_path: Path, quick: None, capsys) -> None:
+    write_report(tmp_path / "out" / "claude", "claude-haiku-5-5",
+                 [row("typing", cost_usd=0.9), row("button", cost_usd=0.0, unpriced_calls=1)])
+    s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=operon()[0])
+    assert "$0.900 known, 1 task's cost not recorded of the $1.0 cap is spent" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("gap", [{"complete": False}, {"gap": "steps_without_usage"},
@@ -743,7 +755,7 @@ def test_a_planner_run_is_its_own_arm(tmp_path: Path, quick: None, monkeypatch: 
     code, _, envs = planner_run(tmp_path, monkeypatch)
     assert code == 0 and f"planner: {SONNET}" in capsys.readouterr().out
     assert (envs[0]["OPERON_SUBTASK_PLANNER"], envs[0]["OPERON_SUBTASK_PLANNER_MODEL"]) == ("on", SONNET)
-    assert envs[0]["OPERON_PLANNER"] == envs[0]["OPERON_RUNNING_PLAN"] == "off"
+    assert envs[0]["OPERON_RUNNING_PLAN"] == "off"
     [path] = (tmp_path / "out" / f"gemini-planner-{SONNET}").glob("sanity-*.json")
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["planner"] == SONNET and "planner Claude Sonnet 5.5" in report["label"]

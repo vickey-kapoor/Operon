@@ -7,6 +7,7 @@ the model as the person's message and is never an approval of anything.
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 from operon.core.settings import get_settings
@@ -24,7 +25,22 @@ _INSTRUCTION = (
     f"your question, and call it alone. {_TYPE_IT_ON_SCREEN}"
 )
 _QUESTION = {"type": "string", "description": "What to ask the person."}
-_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {"question": _QUESTION}, "required": ["question"]}
+# KAN-633: ready-made answers. No minItems or maxItems, so every provider takes the schema; ``clean_choices`` checks.
+_CHOICES = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "Optional: 2 to 4 short possible answers, at most 40 characters each, shown to the person as buttons; give them "
+        "only when the possible answers are clear. The person can always type something else. Never a password or code. "
+        "A choice is an answer, not an approval."
+    ),
+}
+_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {"question": _QUESTION, "choices": _CHOICES},
+    "required": ["question"],
+}
+_CHOICE_LIMIT = 40
 
 GEMINI_DECLARATION: dict[str, Any] = {"name": ASK_USER, "description": _DESCRIPTION, "parameters": _PARAMETERS}
 CLAUDE_TOOL: dict[str, Any] = {"name": ASK_USER, "description": _DESCRIPTION, "input_schema": _PARAMETERS}
@@ -57,7 +73,31 @@ def question_action(args: Any) -> dict[str, Any]:
     """The action payload for an ``ask_user`` call with ``args``."""
     said = args.get("question") if isinstance(args, dict) else None
     question = said.strip() if isinstance(said, str) else ""
-    return {"action_type": "wait_for_user", "text": question or STOCK_QUESTION, "tool": ASK_USER}
+    action = {"action_type": "wait_for_user", "text": question or STOCK_QUESTION, "tool": ASK_USER}
+    # Answers to a question that was never asked make no sense.
+    choices = clean_choices(args.get("choices")) if question else []
+    return {**action, "choices": choices} if choices else action
+
+
+def clean_choices(value: Any) -> list[str]:
+    """The ready-made answers of an ``ask_user`` call: 2 to 4, or none at all (KAN-633).
+
+    Spaces around each are dropped, then empty ones and exact repeats. Nothing is cut or reworded: one that is
+    too long, not on one line or holding a hidden or control character drops them all.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return []
+    choices = list(dict.fromkeys(text for item in value if (text := item.strip())))
+    if not 2 <= len(choices) <= 4 or not all(_fits_a_button(choice) for choice in choices):
+        return []
+    return choices
+
+
+def _fits_a_button(choice: str) -> bool:
+    # Categories C* are control, format (zero width, bidi) and unassigned characters; Zl and Zp break lines.
+    return len(choice) <= _CHOICE_LIMIT and not any(
+        (kind := unicodedata.category(char)).startswith("C") or kind in ("Zl", "Zp") for char in choice
+    )
 
 
 def answered_hint(question: str) -> str:

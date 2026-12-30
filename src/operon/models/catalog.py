@@ -55,6 +55,7 @@ class Catalog:
     dashboard_profiles: Mapping[str, str]  # the same profiles -> the dashboard's name
     osworld_gemini: Mapping[str, str]  # gemini id -> label, default first
     default_gemini: str
+    run_room: Mapping[str, str]  # gemini id -> label of the models a person may pick for a task, in models.yaml order
     gemini_aliases: Mapping[str, str]  # an old gemini id -> the model Google serves for it
     # OpenAI and open-weight model ids priced per token by their profile: (input, output, cache read or None).
     profile_prices: Mapping[str, tuple[float, float, float | None]]
@@ -159,6 +160,7 @@ def build_catalog(path: Path) -> Catalog:
         dashboard_profiles=MappingProxyType({name: p.dashboard_label or p.label or name for name, p in osworld.items()}),
         osworld_gemini=MappingProxyType(gemini_labels),
         default_gemini=default,
+        run_room=MappingProxyType({model_id: entry.label or model_id for model_id, entry in entries.items() if entry.run_room}),
         profile_prices=MappingProxyType(others),
         profile_write_prices=MappingProxyType({model: price for model, price in writes.items() if price is not None}),
         anthropic_long_context=MappingProxyType(long_context),

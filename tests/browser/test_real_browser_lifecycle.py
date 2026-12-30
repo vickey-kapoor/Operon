@@ -507,3 +507,36 @@ async def test_the_next_run_gets_a_new_shared_browser_after_the_old_one_dies(
         set_active_manager(previous)
         ws_stream.set_browser_manager(previous)
         current_runtime().stream.subscribers.remove(queue)
+
+
+async def test_no_run_on_screen_still_takes_no_click_on_a_running_tasks_page(
+    tmp_path: Path, serve_dir: str, live_run, monkeypatch: pytest.MonkeyPatch
+):
+    # KAN-616: a run resumed after another one finished is not marked as on screen.
+    make, queue = live_run
+    clicks = "<script>window.got=0;addEventListener('click',()=>got++,true)</script>"
+    colour_page(tmp_path / "p.html", BLUE, clicks)
+    executor = make()
+    await open_run(executor, "run-a", f"{serve_dir}/p.html")
+    await shown(executor, queue, BLUE, "p.html")
+    page = executor._sessions["run-a"].page
+    record = SimpleNamespace(status=SimpleNamespace(value="running"), in_takeover=False)
+
+    async def get_run(run_id: str):
+        return record
+
+    monkeypatch.setattr(current_runtime(), "browser_loop", SimpleNamespace(run_store=SimpleNamespace(get_run=get_run)))
+    stream = current_runtime().stream
+    for name, value in (("browser_manager", get_active_manager()), ("browser_executor", executor),
+                        ("active_loop", None), ("active_run_id", None)):
+        monkeypatch.setattr(stream, name, value)
+
+    click = {"type": "inject_input", "input_type": "click", "x_ratio": 0.5, "y_ratio": 0.5}
+    await ws_stream._handle_control(click)
+    record.in_takeover = True  # the click that is let through arrives; the refused one never does
+    await ws_stream._handle_control(click)
+    async with asyncio.timeout(5):
+        while not await page.evaluate("got"):
+            await asyncio.sleep(0.02)
+    await asyncio.sleep(0.3)
+    assert await page.evaluate("got") == 1

@@ -95,7 +95,7 @@ def test_labels_name_what_happened_and_never_the_typed_text(run: Path) -> None:
     _write(run, rows)
     steps = _steps(run)
     assert [s["label"] for s in steps] == [
-        "Clicked (10, 20)", "Typed text", "Visited example.com", "Stopped", "Waiting for you", "Scrolled down", "Pressed Enter",
+        "Clicked (10, 20)", "Typed text", "Visited example.com", "Gave the answer", "Waiting for you", "Scrolled down", "Pressed Enter",
     ]
     assert all("private" not in s["label"] for s in steps)
 
@@ -194,11 +194,29 @@ def test_a_stop_step_carries_its_whole_answer_masked(run: Path) -> None:
     assert steps[2]["answer"] == "Finished, [secret]."
 
 
+def test_a_stop_is_named_by_whether_it_gave_an_answer(run: Path) -> None:
+    silent = _act(action_type=ActionType.STOP)
+    planned = _row(run, 4, silent, thought="", detail="Acknowledged stop")
+    planned["plan_answer"] = "330 metres."
+    _write(run, [
+        _row(run, 1, _act(action_type=ActionType.STOP, text=f"The code is {SECRET}.")),
+        _row(run, 2, silent, thought="", detail="Acknowledged stop"),
+        _row(run, 3, silent, thought="The tower is 330 metres.", detail="Acknowledged stop"),
+        planned,
+    ])
+    steps = _steps(run)
+    # KAN-609: the executor's own detail is not the model giving an answer.
+    assert [s["label"] for s in steps] == ["Gave the answer", "Ended the task", "Gave the answer", "Gave the answer"]
+    assert [s["answer"] for s in steps] == [
+        "The code is [secret].", "", "The tower is 330 metres.", "330 metres.",
+    ]
+
+
 def test_existing_step_keys_are_unchanged(run: Path) -> None:
     _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
     step = _steps(run)[0]
     old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot", "plan_answer"}
-    new = {"label", "channel", "thought", "answer", "tools", "screenshot_url", "screen_before", "environment_block"}
+    new = {"label", "channel", "thought", "answer", "gave_up", "tools", "screenshot_url", "screen_before", "environment_block"}
     assert set(step) == old | new
     assert step["action"] == "click" and step["screenshot"].endswith("after.png")
 
@@ -478,7 +496,7 @@ _FAILED_LABELS: dict[ActionType, tuple[dict, str]] = {
     ActionType.READ_TEXT: (dict(x=1, y=2), "Tried to read text on the screen"),
     ActionType.TOOL: (dict(tool="run_shell", tool_args={"command": "ls"}), "Tried to run a command"),
 }
-_NEVER_REWORDED = {ActionType.STOP: "Stopped", ActionType.WAIT_FOR_USER: "Waiting for you"}
+_NEVER_REWORDED = {ActionType.STOP: "Ended the task", ActionType.WAIT_FOR_USER: "Waiting for you"}
 
 
 def test_every_action_type_has_failed_wording() -> None:

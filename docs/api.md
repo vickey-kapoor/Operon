@@ -37,13 +37,21 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `asking`: no yes and no note is taken.
   For `approval` and `needs_you`, `waiting.action` (`{do, yes, named}`, masked, display only, absent when nothing is
   known) words the held step; `waiting.reason` stays whole.
+- **After a give-up (KAN-634, `OPERON_WAIT_BEFORE_GIVING_UP=on`).** `waiting.kind` is `gave_up`, `waiting.reason` the
+  model's own words (empty when it gave none) and `waiting.until` the ISO time the task ends if nobody helps (absent
+  when nothing will end it, such as after a restart before it is resumed). `answer` says what to try, `takeover` and
+  `handback` work as usual, and `end` with `{"question": "<waiting.question>"}` ends the task as failed, as the give-up
+  would have. `approve`, and a `decline` with no note, are refused (409): there is nothing to approve. Taking over ends
+  the wait and its time limit.
 - **Questions (KAN-575, `OPERON_ASK_USER=on`).** The model may ask you something (a CAPTCHA, a sign-in, an unclear
   choice). `waiting.kind` is `question` and `waiting.reason` is the question. `answer` with
   `{"text": "...", "question": "<waiting.question>"}` (at most 1000 characters) gives the model your words as your
   message; it approves no action. `approve` continues without an answer, and the model is told so. `decline` works
   too: its note is the answer, and with no note the run continues without one. The run's `hitl_message` is the
-  question, so older clients show it. An answer is saved like a message: don't type a password or code there; in the
-  Run room press Take control and type it on screen.
+  question, so older clients show it. The model may offer ready-made answers (KAN-633): `waiting.choices`, 2 to 4
+  short texts, absent when it offers none. A choice is answered like typed words (`answer` with its text and
+  `waiting.question`) and approves no action. An answer is saved like a message: don't type a password or code there; in the
+  Run room press Take over and type it on screen.
 - **Follow-up (KAN-554).** After a run has ended (done, failed, stopped or at its step limit), start a task with
   `"follow_up_of": "<run_id>"` to say "now also do this". It is a new run with its own logs, limits and gates; the
   earlier run is only read, so it works after a restart. The model is given a short masked record of what the earlier
@@ -51,6 +59,15 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
   environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
   into the box under a finished run.
+- **Model per task (KAN-625).** `POST /app/api/runs` and `POST /app/api/schedules` (and `/run-task`,
+  `/desktop/run-task`) take an optional `model`: a Gemini id from `model_choice` of `GET /app/api/defaults`, which
+  gives per environment the default, the offered models (`run_room: true` in `models.yaml`) and their prices per
+  million tokens today; it is null when that environment uses another model service. A run keeps its model until it
+  ends. Without `model` it is the default, or for a follow-up the earlier run's model. A scheduled task with no model
+  takes the default of the day it runs; a paired phone always uses the default. A model that is not offered is
+  refused (400) before anything starts. The planner, the done and intent checks and `OPERON_STUCK_MODEL` keep their
+  own models. Run status and report carry `model` (`id`, `name`, `offered`), null when not recorded. After a
+  restart, a run whose model is no longer offered cannot be resumed (409); stop it and start a new one.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
@@ -111,13 +128,15 @@ operon run --desktop "Open Notepad and type hello"
 operon run --request "Search Wikipedia for Alan Turing"   # send to a running API (OPERON_API_URL)
 operon run --review-plan "Search Wikipedia for Alan Turing"   # check and edit the plan before it starts
 operon run --after <run_id> "Now also open the article on Enigma"   # follow up on a run that has ended
+operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick the Gemini model for this task
 ```
 
 `operon run` prints each step and asks in the terminal when the run waits for you: `y`
 approves, `n` declines, any other text declines with that note, `t` takes over and `s`
 stops. Press Ctrl+C once to take over, and twice to quit. It ends with the report and exits
 0 when the task succeeded. With `--request` and no terminal (a script, for example), a run
-that waits is left paused for the page and the command exits 2.
+that waits is left paused for the page and the command exits 2. A local run with no terminal
+is stopped, except a run that gave up and waits: that one is ended as failed.
 
 ## Routes
 
@@ -160,20 +179,21 @@ GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the 
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of}
-GET  /app/api/defaults                 # {permission_mode, desktop, models}: what a task that names none gets (KAN-581, KAN-584)
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of, model}
+GET  /app/api/defaults                 # {permission_mode, desktop, models, model_choice: {browser, desktop}}: each {default, options} or null (KAN-581, KAN-625)
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/schedules                # KAN-556: scheduled tasks, next time and last result
-POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd}
+POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd, model}
 DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}
-POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER); approves nothing
+POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER), typed or one of waiting.choices; approves nothing
+POST /app/api/runs/{run_id}/end        # {question} end a task that waits after giving up (OPERON_WAIT_BEFORE_GIVING_UP)
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover

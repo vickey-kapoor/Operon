@@ -16,7 +16,7 @@ on:
         description: "Samples per set (v2-desktop, v2-web, pro)"
         default: "100"
       max_cost_usd:
-        description: "Stop once the run has spent this many USD (0: no cap)"
+        description: "Stop once the run has spent this many USD (above 0)"
         default: "5"
       zoom:
         description: "Zoom before clicking (KAN-82): off, dense or always"
@@ -83,22 +83,40 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Evaluating commit $sha" >> "$GITHUB_STEP_SUMMARY"
 
+      # Free and before the Approve: the runner reads 0 as "no cap".
+      - name: Check the cost cap
+        env:
+          MAX_COST: ${{ inputs.max_cost_usd }}
+        run: |
+          case "$MAX_COST" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          if ! awk -v cost="$MAX_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so grounding refuses it in its `if`.
+      - name: Refuse to run again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
+
   grounding:
     name: Run the click-accuracy test
     needs: pin-commit
     runs-on: ubuntu-latest
     # A dry run (KAN-282 gate check) runs the separate dry-run job below instead.
-    if: ${{ inputs.dry_run != 'true' }}
+    # A re-run would spend a whole new cap, so it is refused (KAN-534); in a batch the attempt is benchmark.yml's.
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     timeout-minutes: 60
     # Every run waits for Vickey's Approve (KAN-282). GEMINI_API_KEY is a secret of this environment; the caller
     # passes it by name (reusable workflows need that), and the environment's value is what the job reads.
     environment: paid-runs
     env:
       UV_PYTHON: "3.14"
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
     steps:
       - name: Check the secrets
+        # The key is set only on this step and the one that calls the model, never while something is installed.
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -z "$GEMINI_API_KEY" ]; then
             echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1
@@ -120,6 +138,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           PER_SET: ${{ inputs.per_set }}
           ZOOM: ${{ inputs.zoom || 'off' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -o pipefail
           uv run python -m evals.grounding --per-set "$PER_SET" --zoom "$ZOOM" ${MODEL:+--model "$MODEL"} | tee grounding.txt

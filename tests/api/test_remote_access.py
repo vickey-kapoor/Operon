@@ -114,7 +114,7 @@ async def test_only_the_listed_routes_exist(remote) -> None:
         ("GET", "/api/runs"), ("POST", "/api/runs"), ("GET", run), ("GET", f"{run}/report"),
         ("GET", f"{run}/steps/{{step}}/screenshot"), ("POST", f"{run}/stop"), ("POST", f"{run}/pause"),
         ("POST", f"{run}/message"), ("POST", f"{run}/answer"), ("POST", f"{run}/approve"),
-        ("POST", f"{run}/decline"),
+        ("POST", f"{run}/decline"), ("POST", f"{run}/end"),
     }
     async with client(pair_device(), app=app) as c:
         for path in ("/docs", "/redoc", "/openapi.json", "/health", "/app", "/app/api/runs", "/observer",

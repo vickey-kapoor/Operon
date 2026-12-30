@@ -63,6 +63,12 @@ it has none), plus `run_id`, `cost_usd`, `usage` (calls, tokens and USD, by mode
 The report also has `prices` (the list prices of the models called). An error after Operon ran keeps its cost and
 run id, so it still counts toward the cost cap. The summary adds `errors` and `timed_out` counts.
 
+Cost cap (KAN-507): the runner reads a task's spend every 5 s while `operon run` works, and stops it when the spend
+reaches what is left of `--max-cost-usd`, or `--max-task-cost-usd` if that is smaller (default 0 = no separate task
+cap). The end state is still scored. The row has `cost_capped: true`, `failure_cause: "cost_limit"` (unless it passed)
+and counts one lost call for the call in flight. It is not an error. Each task's `operon run` has its own process group,
+which is killed whole when the task ends, times out, is capped or the runner is interrupted or signalled.
+
 Timeout: the `bench` job's `timeout-minutes` is sized to the tasks chosen, `30 + 35 * tasks` (30 min for
 `setup.sh`; 25 min task timeout plus 10 min for VM reset and boot, desktop wait, settle, evaluate and video
 render per task): 905 for 25 tasks, 205 for 5, 65 for 1. The `check` job computes it with
@@ -97,7 +103,7 @@ and with hybrid and the done check.
 The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
 `ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic
 credits on top of the screen model, so it needs Vickey's OK for that cost. No cost has been measured. Its calls count
-toward the cost cap, which is checked between tasks. A run with either switch saves no replay recordings. A planner call
+toward the cost cap, also while the task runs. A run with either switch saves no replay recordings. A planner call
 can take up to 90 s and counts in the task's 25 minute limit, so compare `timed_out` per arm.
 
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
@@ -220,7 +226,7 @@ The first real approved run (with Vickey's OK for its cost) should go through th
 and confirm the "Check the secrets" step passes, which shows the keys arrive. A run left waiting holds its queue for
 up to 30 days, so Reject the runs you do not want.
 
-A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` or `sanity.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
+A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `sanity.yml` or `run-room-live.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
 a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs two Approve clicks per OSWorld cell,
 and its cells run one after another.
 
@@ -232,7 +238,7 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
 
 - **Inputs.** `part` (`k/n`, `n` at most 24), `resume_run_ids`, `limit` (default 5; 0 = all of the part),
   `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),
-  `gemini_model`, `done_check`. No `only` and no hybrid.
+  `gemini_model`, `done_check`, `machines` (default 1). No `only` and no hybrid.
 - **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
   again. The free `earlier` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
   VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free
@@ -249,7 +255,15 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
   the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
   `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
-- **Dashboard.** `dashboard-data.yml` imports each run as "OSWorld full", flagged as partial. On the Results tab the
+- **Several machines (KAN-579).** `machines` 2, 4 or 8 splits the whole list between that many free GitHub runners
+  (`ubuntu-latest`, set up by `scripts/osworld-vm/setup-runner.sh`, then `setup-full.sh`). No VM is started, so there is no
+  VM cost; leave `part` at 1/4. `limit` and `max_cost_usd` are for the whole run: the free `check` job shares them out,
+  and each part may pass its share by the task in progress, so N machines can pass the cap by up to N tasks. One Approve
+  covers the parts. Each part starts no task that might not end within 290 minutes (a hosted job ends at 360). A failed
+  part does not stop the others. The free `join` job merges this run's parts into the `osworld-full-joined` artifact (not
+  the resumed reports: use `merge` for those) and says `PARTIAL` while tasks are missing. `resume_run_ids` takes split
+  runs too, and stops if a part that started its tasks has no report. `dry_run` stops after the free plan.
+- **Dashboard.** `dashboard-data.yml` imports each run (each part of a split run) as "OSWorld full", flagged as partial. On the Results tab the
   parts add up to the OSWorld-Verified score.
 
 ## OSWorld 2.0 on the same VM (KAN-497)

@@ -136,6 +136,15 @@ class StopReason(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+class ModelErrorKind(StrEnum):
+    """KAN-635: what an ``api_error`` was, from what the provider's reply said (never its words)."""
+
+    KEY_REFUSED = "key_refused"
+    LIMIT_REACHED = "limit_reached"  # too many requests, or a limit used up
+    SERVICE_PROBLEM = "service_problem"
+    NOT_REACHED = "not_reached"  # no connection, or no answer in time
+
+
 class RunFailureCause(StrEnum):
     """KAN-175: the one cause a failed run ended with, from a fixed list a bench can group by.
 
@@ -179,6 +188,7 @@ class ResumeRequest(StrictModel):
 # KAN-169), and the text is a few hundred tokens a step at most, so the cap is a guard against
 # absurd input, not a style limit.
 MAX_INTENT_CHARS = 4000
+MAX_MODEL_CHARS = 200  # a model id a task names (KAN-625)
 
 
 class TaskFile(StrictModel):
@@ -211,6 +221,8 @@ class RunTaskRequest(StrictModel):
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     # KAN-554: the ended run this task follows up on. It is only read.
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # KAN-625: the Gemini model picked for this task. None: the default, or the followed run's model.
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
     # KAN-557: started from a paired phone. It only ever takes powers away (agent/phone_limits.py).
     from_phone: bool = False
 

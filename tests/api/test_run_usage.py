@@ -224,6 +224,17 @@ def test_run_usage_flags_steps_without_usage_and_unreadable_files(monkeypatch, t
     assert aggregate.steps_without_usage == 1 and aggregate.unreadable_usage_files == 1
 
 
+def test_an_unlogged_steps_done_check_usage_is_counted(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    monkeypatch.setattr(run_usage, "load_run_replay", lambda run_id, root_dir: [])
+    step_dir = tmp_path / "run-1" / "step_1"
+    step_dir.mkdir(parents=True)
+    usage = _usage("gemini", "gemini-test", "image", total_tokens=110, estimated_cost_usd=0.002)
+    (step_dir / "done_check_usage.json").write_text(usage.model_dump_json(), encoding="utf-8")
+    total = run_usage.summarize_run_usage("run-1")
+    assert total.request_count == 1 and total.estimated_cost_usd == 0.002
+
+
 def test_observer_reports_the_same_usage_as_run_usage(monkeypatch, tmp_path) -> None:
     """The observer's run list and snapshot take their usage field from run_usage."""
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))

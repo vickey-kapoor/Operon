@@ -285,7 +285,7 @@ async def test_run_bench_stops_at_the_cost_cap_and_records_it(tmp_path, monkeypa
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off"}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--max-cost-usd", "5"])
@@ -316,7 +316,7 @@ async def test_a_run_that_dies_midway_leaves_an_incomplete_report(tmp_path, monk
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off"}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--max-cost-usd", "0"])
 
@@ -341,7 +341,7 @@ async def test_a_finished_run_marks_its_report_complete(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off"}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--json"])
     assert await live_bench.run_bench(args, judge=None) == 0
@@ -402,7 +402,7 @@ async def test_run_bench_repeats_every_task_pass_by_pass(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off"}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     # 5 smoke tasks x 3 passes at $0.51 each is $7.65: over $5, but under the cap times --repeat.
     args = live_bench.build_parser(default_suite="smoke").parse_args(
@@ -517,7 +517,7 @@ async def test_a_bench_report_records_the_trust_gate_and_warns_when_on(tmp_path,
     monkeypatch.delenv("OPERON_TRUST_GATE", raising=False)
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off"}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path / "on"), "--json"])
     assert await live_bench.run_bench(args, judge=None) == 0
@@ -568,7 +568,7 @@ async def test_the_report_takes_the_trust_gate_from_the_server(tmp_path, monkeyp
 
     def server(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/observer/api/settings":
-            return httpx.Response(200, json={"trust_gate": "off", "browser_profile": "off", "lessons": "off", "stuck_model": "off"})
+            return httpx.Response(200, json={"trust_gate": "off", "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"})
         return httpx.Response(200, json={"ok": True})
 
     monkeypatch.chdir(tmp_path)
@@ -603,7 +603,7 @@ async def test_browser_tasks_refuse_a_server_that_keeps_sign_ins(tmp_path, monke
 
     def server(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/observer/api/settings":
-            return httpx.Response(200, json={"trust_gate": "off", "browser_profile": "on", "stuck_model": "off"})
+            return httpx.Response(200, json={"trust_gate": "off", "browser_profile": "on", "stuck_model": "off", "wait_before_giving_up": "off"})
         return httpx.Response(200, json={"ok": True})
 
     monkeypatch.chdir(tmp_path)
@@ -711,6 +711,24 @@ async def test_browser_tasks_start_only_when_the_server_is_known_not_to_keep_sig
 @pytest.mark.parametrize(
     ("reply", "allowed"),
     [
+        (httpx.Response(200, json={"wait_before_giving_up": "off"}), True),
+        (httpx.Response(200, json={"wait_before_giving_up": "on"}), False),
+        (httpx.Response(200, json={"stuck_model": "off"}), False),
+        (httpx.Response(500, json={"wait_before_giving_up": "off"}), False),
+    ],
+)
+async def test_runs_start_only_when_the_server_is_known_not_to_wait(reply, allowed) -> None:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: reply), base_url="http://test") as client:
+        if allowed:
+            await live_bench.require_no_give_up_wait(client)
+        else:
+            with pytest.raises(SystemExit, match="OPERON_WAIT_BEFORE_GIVING_UP=off"):
+                await live_bench.require_no_give_up_wait(client)
+
+
+@pytest.mark.parametrize(
+    ("reply", "allowed"),
+    [
         (httpx.Response(200, json={"stuck_model": "off"}), True),
         (httpx.Response(200, json={"stuck_model": "on"}), False),
         (httpx.Response(200, json={"browser_profile": "off"}), False),
@@ -724,3 +742,87 @@ async def test_runs_start_only_when_the_server_is_known_to_use_one_model(reply, 
         else:
             with pytest.raises(SystemExit, match="OPERON_STUCK_MODEL"):
                 await live_bench.require_no_stuck_model(client)
+
+
+@pytest.mark.parametrize(("argv", "setting"), [(["--judge-model", "no-such-judge"], None), ([], "no-such-judge")])
+@pytest.mark.parametrize(("suite", "mode"), [("smoke", "browser"), ("full", "browser")])
+def test_kan_513_a_judge_model_with_no_price_is_refused_before_anything_runs(tmp_path, monkeypatch, argv, setting,
+                                                                             suite, mode) -> None:
+    def never(*args, **kwargs):
+        raise AssertionError("nothing may run")
+
+    monkeypatch.delenv("OPERON_BENCH_JUDGE_MODEL", raising=False)
+    if setting:
+        monkeypatch.setenv("OPERON_BENCH_JUDGE_MODEL", setting)
+    monkeypatch.setattr(live_bench, "run_task", never)
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", never)
+
+    with pytest.raises(SystemExit, match=r"judge model 'no-such-judge'.*Nothing ran\.$"):
+        live_bench.main(["--out-dir", str(tmp_path / "out"), *argv], default_suite=suite, default_mode=mode)
+
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(("suite", "mode"), [("core", "desktop"), ("core", "hybrid"), ("core", "browser")])
+def test_kan_513_a_run_that_never_asks_the_judge_needs_no_judge_price(tmp_path, monkeypatch, suite, mode) -> None:
+    class Reached(Exception):
+        pass
+
+    def reached(*args, **kwargs):
+        raise Reached
+
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", reached)
+
+    with pytest.raises(Reached):
+        live_bench.main(["--out-dir", str(tmp_path), "--judge-model", "no-such-judge"],
+                        default_suite=suite, default_mode=mode)
+
+
+@pytest.mark.parametrize(("mode", "recorded", "want"), [
+    ("browser", None, (1, 0.25)),
+    ("browser", {"lost_calls": 1, "lost_call_max_usd": 1.0}, (2, 1.25)),
+    ("desktop", None, (None, None)),  # /desktop/step is synchronous: nothing is in flight between steps
+])
+async def test_kan_535_a_browser_task_stopped_at_its_time_limit_adds_the_reserve(tmp_path, monkeypatch, mode,
+                                                                                  recorded, want) -> None:
+    (tmp_path / "run-slow" / "step_1").mkdir(parents=True)
+    if recorded:
+        (tmp_path / "run-slow" / "step_1" / "policy_usage.json").write_text(json.dumps(recorded))
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})  # desktop: graded by the judge, no real probe
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(202, json={"run_id": "run-slow", "status": "running", "closed_count": 0})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=0, approve_pauses=0, mode=mode)
+
+    assert any(path.endswith("/stop") for path in calls) and result.outcome == "timeout"
+    assert (result.lost_calls, result.lost_call_max_usd) == want
+    stop = live_bench.budget_stop([result], 2, 0.2)
+    assert (stop is not None) is (want[1] is not None)
+    assert summarize([result]).get("lost_calls") == want[0]
+
+
+@pytest.mark.parametrize("ended", ["succeeded", "failed"])
+async def test_kan_535_a_run_that_ended_by_the_time_limit_adds_no_reserve(tmp_path, monkeypatch, ended) -> None:
+    """The run ended between the last poll and the limit: the stop cancelled no model call."""
+    (tmp_path / "run-done" / "step_1").mkdir(parents=True)
+    (tmp_path / "run-done" / "state.json").write_text(json.dumps({"status": ended}))
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, json={"run_id": "run-done", "status": "running"})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=0, approve_pauses=0)
+
+    assert (result.lost_calls, result.lost_call_max_usd) == (None, None)

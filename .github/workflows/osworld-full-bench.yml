@@ -4,11 +4,14 @@
 #
 # Jobs: `earlier` (free, gets the reports of earlier runs and runs no repo code), `check` (free, no secret, checks every
 # setting before any click), then start-vm, then bench, then stop-vm.
+# With machines above 1 (KAN-579) no VM is started: `check` also plans one part per machine, `split` runs each on a free
+# hosted runner (one Approve for all of them, no VM cost), and `join` (free, no secret) joins their reports into the
+# osworld-full-joined artifact. The one max_cost_usd is shared between the parts, so the run can pass it by up to N tasks.
 # start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
 # Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
 # on), the second for the model calls: press it right away, or Reject to stop the VM.
-# start-vm and bench run only in a run's first attempt, so no kind of re-run starts the VM or pays for a task: after a
-# failed run, start a new one.
+# start-vm, bench and split run only in a run's first attempt, so no kind of re-run starts the VM or pays for a task:
+# after a failed run, start a new one.
 #
 # A task is never paid for twice: give resume_run_ids the ids of the earlier runs of this workflow. `earlier` takes their
 # reports (kept 90 days) and passes on only what tells which tasks have a score; a run whose report is missing stops it.
@@ -25,19 +28,19 @@ on:
   workflow_dispatch:
     inputs:
       part:
-        description: "Which part: k/n, n at most 24 (1/4 = the first quarter, 90 tasks)"
+        description: "Which part: k/n, n at most 24 (1/4 = the first quarter, 90 tasks). Leave at 1/4 when machines is above 1: the whole list is split between them"
         default: "1/4"
       resume_run_ids:
         description: "Ids of earlier runs of this workflow, space-separated: tasks with a score there are not run again"
         default: ""
       limit:
-        description: "Run the first N tasks of the part still without a score. 0 = all of the part"
+        description: "Run the first N tasks of the part still without a score. 0 = all of the part. With machines above 1: N tasks of the whole list, 0 = all of it"
         default: "5"
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent. Checked between tasks, so a run can pass it by the task in progress: type a lower number than your real ceiling"
+        description: "Stop starting tasks once this much is spent. Checked between tasks, so a run can pass it by the task in progress: type a lower number than your real ceiling. With N machines it is one cap shared between them, and the run can pass it by up to N tasks"
         default: "2"
       max_minutes:
-        description: "Start no task that might not end within this many minutes (45 to 870); lowered if the VM's 17 hours leave less"
+        description: "Start no task that might not end within this many minutes (45 to 870); lowered if the VM's 17 hours leave less, and to 290 on each part with machines above 1"
         default: "840"
       max_steps:
         description: "Step cap per task"
@@ -62,6 +65,11 @@ on:
         type: choice
         default: "false"
         options: ["false", "true"]
+      machines:
+        description: "1 = one part on our Google VM. 2, 4 or 8 = the whole list split between that many free GitHub runners at once (no VM)"
+        type: choice
+        default: "1"
+        options: ["1", "2", "4", "8"]
 
 permissions:
   contents: read
@@ -90,7 +98,7 @@ jobs:
       - name: Refuse to run all jobs again
         run: |
           if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
-            echo "::error::Do not re-run all jobs: start a new run, and put this run's id ($GITHUB_RUN_ID) in resume_run_ids only if it ran tasks"; exit 1
+            echo "::error::Nothing ran: do not re-run all jobs, start a new run, and put this run's id ($GITHUB_RUN_ID) in resume_run_ids only if it ran tasks"; exit 1
           fi
       # The reports are data from an earlier run: read by jq, never executed, and saved under names made here (the
       # artifact's file names are not used). A report that cannot be had stops the run here, since leaving it out would
@@ -107,6 +115,7 @@ jobs:
           set -o pipefail
           case "$RESUME" in (*[!0-9\ ]*) echo "::error::resume_run_ids must be run ids, separated by spaces"; exit 1;; esac
           if [ -z "${RESUME// /}" ]; then echo "::error::resume_run_ids holds only spaces"; exit 1; fi
+          part_job="Run a split part of the OSWorld full list"
           out="$RUNNER_TEMP/resume"
           n=0
           mkdir -p "$out"
@@ -116,8 +125,21 @@ jobs:
               '.path == ".github/workflows/osworld-full-bench.yml" and .head_branch == $branch and .head_repository.full_name == $repo' >/dev/null; then
               echo "::error::Run $id is not a run of osworld-full-bench.yml on the default branch of this repository"; exit 1
             fi
+            # A split run (machines above 1) keeps one report per part: each part that started its tasks must still have
+            # one, or its tasks would be paid for again. A job that lost its runner lists no steps: it counts as started.
+            jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=all&per_page=100")" || { echo "::error::Could not read the jobs of run $id"; exit 1; }
+            ran="$(printf '%s' "$jobs" | jq -s --arg job "$part_job" '[.[].jobs[] | select(.run_attempt == 1 and (.name | startswith($job))
+              and (any(.steps[]?; .name == "Run the tasks" and .conclusion != "skipped")
+                or ((.steps // []) | length) == 0 and (.runner_name // "") != ""))] | length')"
+            if [ "$ran" != 0 ]; then
+              artifacts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100")" || { echo "::error::Could not list the artifacts of run $id"; exit 1; }
+              kept="$(printf '%s' "$artifacts" | jq -s '[.[].artifacts[] | select((.expired | not) and (.name | test("^osworld-report-full-part-[0-9]+$")))] | length')"
+              if [ "$kept" -lt "$ran" ]; then
+                echo "::error::Run $id started tasks in $ran split parts but has a report for only $kept: the other tasks would be paid for again, so nothing runs"; exit 1
+              fi
+            fi
             dir="$RUNNER_TEMP/artifacts/$id"
-            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name osworld-report-full --dir "$dir" || { echo "::error::Run $id has no osworld-report-full artifact to download (none uploaded, or it expired); take it out of resume_run_ids if it ran no task"; exit 1; }
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --pattern 'osworld-report-full*' --dir "$dir" || { echo "::error::Run $id has no osworld-report-full artifact to download (none uploaded, or it expired); take it out of resume_run_ids if it ran no task"; exit 1; }
             found=0
             while IFS= read -r -d '' file; do
               n=$(( n + 1 ))
@@ -149,9 +171,11 @@ jobs:
       MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
+      MACHINES: ${{ inputs.machines }}
     outputs:
       minutes: ${{ steps.minutes.outputs.minutes }}
       resume: ${{ needs.earlier.outputs.resume }}
+      matrix: ${{ steps.parts.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,6 +194,8 @@ jobs:
           case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac
           if ! { [ "$MAX_MINUTES" -ge 45 ] && [ "$MAX_MINUTES" -le 870 ]; }; then echo "::error::max_minutes must be from 45 to 870"; exit 1; fi
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$MACHINES" in (1 | 2 | 4 | 8) ;; (*) echo "::error::machines must be 1, 2, 4 or 8"; exit 1;; esac
+          if [ "$MACHINES" != 1 ] && [ "$PART" != "1/4" ]; then echo "::error::With machines above 1 the whole list is split: leave part at 1/4"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
@@ -184,6 +210,7 @@ jobs:
           printf '%s' "$RESUME_REPORTS" | base64 -d | tar -xzf - -C "$RUNNER_TEMP/resume"
       # A part with nothing left, or a report of another kind of run, stops here, before the VM starts and bills.
       - name: Check there is a task of this part left to run
+        if: inputs.machines == '1'
         run: |
           args=(run --list --part "$PART" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --model "$MODEL")
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
@@ -195,6 +222,19 @@ jobs:
           if [ -z "$tasks" ]; then
             echo "::error::Every task of part $PART already has a score: the VM was not started"; exit 1
           fi
+      # The same checks for a split run, which also plans its parts: each one's task count and share of the cap.
+      - name: Plan the parts
+        id: parts
+        if: inputs.machines != '1'
+        run: |
+          args=(split --machines "$MACHINES" --max-cost-usd "$MAX_COST" --limit "$LIMIT" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --model "$MODEL")
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
+          for report in "$RUNNER_TEMP"/resume/*.json; do
+            if [ -f "$report" ]; then args+=(--resume "$report"); fi
+          done
+          matrix="$(python3 -m evals.osworld_full "${args[@]}")"
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       # 90 minutes for the setup and the last upload, on top of max_minutes. Google stops the VM 1020 minutes after it
       # starts (max_run_duration in infra/gcp/main.tf): at most 870 + 90, plus 60 for the second Approve. After a later
       # Approve the bench job's "Run the tasks" step lowers max_minutes, so the run still ends and uploads in time.
@@ -209,8 +249,8 @@ jobs:
   start-vm:
     name: Start the Google Cloud VM
     needs: check
-    # First attempt only: a re-run job would start the VM again for tasks already paid for.
-    if: github.run_attempt == 1
+    # First attempt only: a re-run job would start the VM again for tasks already paid for. A split run needs no VM.
+    if: github.run_attempt == 1 && inputs.machines == '1'
     permissions:
       contents: read
       id-token: write
@@ -328,7 +368,158 @@ jobs:
           retention-days: 90
       - name: Close any task machine left running
         if: always()
-        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
+        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f -v
+
+  # KAN-579: one part of a split run per free hosted runner. The same steps as `bench`, with the runner set up first and
+  # the part, its task count and its share of the cap from the plan. A hosted job ends after 360 minutes, so no task
+  # starts that might not end within 290: the rest is for the setup and the upload.
+  split:
+    name: Run a split part of the OSWorld full list
+    needs: check
+    # First attempt only, like bench: a re-run would pay again.
+    if: inputs.machines != '1' && inputs.dry_run != 'true' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    environment: paid-runs
+    strategy:
+      # A part whose runner or setup fails does not stop the others.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
+    env:
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+      OPERON_TEST_SAFE_MODE: "false"
+      PART: ${{ matrix.part }}
+      RESUME: ${{ inputs.resume_run_ids }}
+      LIMIT: ${{ matrix.limit }}
+      MAX_COST: ${{ matrix.max_cost_usd }}
+      MAX_MINUTES: ${{ inputs.max_minutes }}
+      MAX_STEPS: ${{ inputs.max_steps || '50' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Always the default branch, like OSWorld (KAN-184).
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up the runner
+        run: scripts/osworld-vm/setup-runner.sh
+      - name: Set up OSWorld and Operon
+        run: scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"
+      - name: Put the earlier reports back
+        if: inputs.resume_run_ids != ''
+        env:
+          RESUME_REPORTS: ${{ needs.check.outputs.resume }}
+        run: |
+          set -o pipefail
+          rm -rf "$RUNNER_TEMP/resume"
+          mkdir -p "$RUNNER_TEMP/resume"
+          printf '%s' "$RESUME_REPORTS" | base64 -d | tar -xzf - -C "$RUNNER_TEMP/resume"
+      # The only step with model keys.
+      - name: Run the tasks
+        id: tasks
+        env:
+          GEMINI_API_KEY: ${{ ((inputs.model != 'gemini' && inputs.model || '') == '' || inputs.done_check == 'on') && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model != 'gemini' && inputs.model || '', 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model != 'gemini' && inputs.model || '', 'openai') || startsWith(inputs.model != 'gemini' && inputs.model || '', 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          set -o pipefail
+          minutes=$(( 10#$MAX_MINUTES ))
+          if [ "$minutes" -gt 290 ]; then minutes=290; fi
+          ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
+          args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$minutes"
+                --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK"
+                --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
+          if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          found=0
+          for report in "$RUNNER_TEMP"/resume/*.json; do
+            if [ -n "$RESUME" ] && [ -f "$report" ]; then args+=(--resume "$report"); found=1; fi
+          done
+          if [ -n "$RESUME" ] && [ "$found" = 0 ]; then echo "::error::The earlier reports are missing: nothing ran"; exit 1; fi
+          OPERON_DESKTOP_PLATFORM=linux "$HOME/osw-venv/bin/python" -m evals.osworld_full "${args[@]}" | tee osworld.log
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir .var/bench
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### OSWorld full list, part $PART"
+            echo
+            echo '```'
+            tail -n 25 osworld.log 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Only from a part that started its tasks: `earlier` counts these artifacts against the parts that did.
+      - name: Upload the report
+        if: always() && steps.tasks.conclusion != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-report-full-part-${{ matrix.k }}
+          path: |
+            osworld.log
+            .var/bench/osworld-*.json
+            .var/bench/osworld-runs/
+            .var/bench/osworld-logs/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # Free and without a secret. It takes only this run's own parts (download-artifact without a run id cannot reach another
+  # run), keeps them outside the checkout, and reads them as data. It runs also when a part failed, and says PARTIAL.
+  # The joined file is not a report: the dashboard imports the parts, which carry the cost.
+  join:
+    name: Join the split parts (free)
+    needs: [check, split]
+    if: always() && needs.split.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: osworld-report-full-part-*
+          path: ${{ runner.temp }}/parts
+      - name: Join the parts
+        env:
+          MATRIX: ${{ needs.check.outputs.matrix }}
+        run: |
+          set -o pipefail
+          reports=()
+          while IFS= read -r -d '' file; do reports+=("$file"); done < <(find "$RUNNER_TEMP/parts" -type f -path '*/.var/bench/osworld-*.json' ! -path '*/.var/bench/osworld-*/*' -print0 2>/dev/null | sort -z)
+          if [ "${#reports[@]}" = 0 ]; then echo "::error::No part uploaded a report"; exit 1; fi
+          python3 -m evals.osworld_full merge "${reports[@]}" --out "$PWD/osworld-full-joined.json" | tee join.log
+          for part in $(printf '%s' "$MATRIX" | jq -r '.include[].part'); do
+            jq -e --arg part "$part" 'any(.parts[]; . == $part)' osworld-full-joined.json >/dev/null || echo "::warning::PARTIAL: part $part has no report, so its tasks are missing"
+          done
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### OSWorld full list, all parts"
+            echo
+            echo '```'
+            cat join.log 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the joined file
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-full-joined
+          path: osworld-full-joined.json
+          if-no-files-found: ignore
+          retention-days: 90
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
   # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that

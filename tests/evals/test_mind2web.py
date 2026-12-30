@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
+from evals import bench_runner
 from evals import mind2web as m
+from tests.evals.fake_operon_process import fake_operon_python, gone
 from tests.fixtures import openai_rules
 
 
@@ -109,13 +111,13 @@ def test_the_command_is_a_headless_auto_run_from_the_website() -> None:
 def test_a_gemini_run_sets_every_model_setting_whatever_the_parent_has(monkeypatch) -> None:
     for name, value in (("OPERON_BROWSER_BACKEND", "model"), ("OPERON_MODEL_PROFILE", "claude-opus-5-5"),
                         ("OPERON_BROWSER_MODEL", "other"), ("GEMINI_MODEL", "other"), ("OPERON_DONE_CHECK", "on"),
-                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_PLANNER", "on"), ("OPERON_INTENT_CHECK", "on"),
+                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_INTENT_CHECK", "on"),
                         ("OPERON_SUBTASK_PLANNER", "on")):
         monkeypatch.setenv(name, value)
     env = m.operon_env("/runs", "", "gemini-3.8-flash")
     assert env["OPERON_BROWSER_BACKEND"] == "computer_use" and env["OPERON_MODEL_PROFILE"] == ""
     assert env["OPERON_BROWSER_MODEL"] == env["GEMINI_MODEL"] == "gemini-3.8-flash"
-    assert (env["OPERON_DONE_CHECK"], env["OPERON_PLANNER"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 4
+    assert (env["OPERON_DONE_CHECK"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 3
     assert env["OPERON_INTENT_CHECK"] == "off" and env["OPERON_SUBTASK_PLANNER"] == "off"
     assert env["OPERON_AUTO_CONFIRM"] == "on" and env["OPERON_RUNS_ROOT"] == "/runs"
     assert env["OPERON_BENCHMARK"] == "on"
@@ -1480,7 +1482,8 @@ def test_the_requested_import_fails_on_a_download_error_but_not_on_a_run_with_no
     (tmp_path / "names.txt").write_text("mind2web-run\n", encoding="utf-8")
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"), "RUN_IDS": "7",
            "GITHUB_REPOSITORY": "o/r", "NAMES_FIXTURE": str(tmp_path / "names.txt"),
-           "DOWNLOADED": str(tmp_path / "downloaded.txt"), "PATTERN_ERROR": error}
+           "DOWNLOADED": str(tmp_path / "downloaded.txt"), "PATTERN_ERROR": error,
+           "HEAD_BRANCH": "main", "DEFAULT_BRANCH": "main"}
     (tmp_path / "rt").mkdir()
     done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
                           capture_output=True, text=True, timeout=60)
@@ -1581,8 +1584,9 @@ def test_only_the_download_step_of_the_grade_job_holds_the_github_token() -> Non
 
 
 FAKE_GH = '''#!/usr/bin/env bash
+if [ "$1" = api ] && [[ "$*" == *head_repository* ]]; then echo "$GITHUB_REPOSITORY"; exit 0; fi
 if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; [ -n "$LIST_FAIL" ] && exit 1; exit 0; fi
-if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tW\n'; exit 0; fi
+if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tmain\tW\n'; exit 0; fi
 if [ "$1" = run ] && [ "$2" = download ]; then
   name=""; dir=""; prev=""
   for a in "$@"; do [ "$prev" = --name ] && name="$a"; [ "$prev" = --dir ] && dir="$a"; prev="$a"; done
@@ -1624,7 +1628,7 @@ def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Pat
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
            "RUN_ID": "7", "RUN_IDS": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
            "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"),
-           "IMPORTED_DIR": str(tmp_path / "imported.txt")}
+           "IMPORTED_DIR": str(tmp_path / "imported.txt"), "HEAD_BRANCH": "main", "DEFAULT_BRANCH": "main"}
     (tmp_path / "rt").mkdir()
     done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
                           capture_output=True, text=True, timeout=60)
@@ -1650,7 +1654,8 @@ def test_a_failed_artifact_listing_never_adds_a_cost_only_copy(tmp_path: Path, s
     (tmp_path / "names.txt").write_text("mind2web-run\n", encoding="utf-8")  # the graded report's name is missing
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
            "RUN_ID": "7", "RUN_IDS": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
-           "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"), "LIST_FAIL": "1"}
+           "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"), "LIST_FAIL": "1",
+           "HEAD_BRANCH": "main", "DEFAULT_BRANCH": "main"}
     (tmp_path / "rt").mkdir()
     done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
                           capture_output=True, text=True, timeout=60)
@@ -1754,3 +1759,36 @@ def test_a_lost_call_counts_against_the_cap(tmp_path: Path) -> None:
     report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["budget_stop"] is True and report["summary"]["lost_calls"] == 2
     assert report["summary"]["cost_usd"] == pytest.approx(0.2)
+
+
+def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(tmp_path: Path) -> None:
+    """The first task's known $0.10 is under the $0.30 cap; with $0.25 for the call that left no usage it is not."""
+    seen: list = []
+    operon = fake_operon(tmp_path, seen, cost=0.05)  # two finished steps
+
+    def run(cmd, **kwargs):
+        done = operon(cmd, **kwargs)
+        # named, not the first entry of the runs root: the runner's now_running.json note is in it too
+        run_dir = Path(kwargs["env"]["OPERON_RUNS_ROOT"]) / f"{len(seen):08x}-0000-0000-0000-000000000000"
+        (run_dir / "step_3").mkdir()  # cut off in its model call: no usage file
+        (run_dir / "state.json").write_text(json.dumps({"status": "running"}), encoding="utf-8")
+        raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout, stderr="")
+
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o"),
+            "--max-cost-usd", "0.3"], run=run)
+    assert len(seen) == 1
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    [row] = report["results"]
+    assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (pytest.approx(0.1), 1, 0.25)
+    assert report["budget_stop"] is True and report["summary"]["lost_calls"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="process groups, /proc and a script as the Python")
+def test_kan_507_a_task_is_stopped_at_its_cost_cap(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(bench_runner, "COST_POLL_S", 0.05)
+    out = tmp_path / "out"
+    assert m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out), "--task-timeout", "8",
+                   "--operon-python", fake_operon_python(tmp_path, 1.0), "--max-task-cost-usd", "0.5"]) == 0
+    row = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))["results"][0]
+    assert (row["cost_capped"], row["failure_cause"], row["status"], row["error"]) == (True, "cost_limit", "ran", None)
+    assert row["lost_calls"] == 1 and gone(int((tmp_path / "child.pid").read_text()))

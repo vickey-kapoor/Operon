@@ -20,6 +20,7 @@ import yaml
 
 from evals import waa
 from evals.bench_runner import job_minutes
+from tests.free_port import free_port
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "waa-bench.yml"
@@ -81,10 +82,13 @@ def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> No
     assert allowed and f'case "$MODEL" in ({allowed.group(1)})' in check["waa"]
     mapped = "inputs.model != 'gemini' && inputs.model || ''"  # waa-bench.yml says "gemini" for Gemini
     claude = "startsWith(inputs.model, 'claude')"
+    # KAN-507: the keys are set on the step that calls the model, not on the whole job.
+    keys = {name: next(s["env"] for s in jobs[job]["steps"] if s.get("name") == "Run the tasks")
+            for name, jobs, job in (("osworld", osworld, "bench"), ("waa", own, "waa"))}
     planner = f"({claude} || inputs.planner != '')"
     for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
-        assert own["waa"]["env"][key].replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model") \
-            == osworld["bench"]["env"][key].replace(planner, claude)  # WAA has no planner (KAN-516)
+        assert keys["waa"][key].replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model") \
+            == keys["osworld"][key].replace(planner, claude)  # WAA has no planner (KAN-516)
 
 
 def test_the_image_build_gets_no_model_key() -> None:
@@ -401,7 +405,7 @@ def test_cleanup_deletes_a_failed_build_the_iso_and_the_run_copy_but_keeps_the_g
     assert done.returncode == 0, done.stdout + done.stderr
     assert [p.name for p in data.iterdir()] == ["golden"]
     log = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
-    assert "rm -f operon-waa operon-waa-build" in log
+    assert "rm -f -v operon-waa operon-waa-build" in log
     assert any(line.startswith(f"run --rm -v {tmp_path / 'ws'}:/operon --entrypoint chown ") for line in log)
 
 
@@ -914,10 +918,7 @@ def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
     if sys.platform == "darwin":
         pytest.skip("the diag receiver runs only in the Linux build container; it did not start in time on macOS")
     import socket
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
+    port = free_port()
     proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
                             stdout=(tmp / f"receiver-{port}.log").open("w"), stderr=subprocess.STDOUT)
     # HTTPServer listens before the receiver prints its line, so a connection alone can win that race (CI run 51146896571):
@@ -962,8 +963,8 @@ def test_the_diag_receiver_writes_three_known_paths_and_nothing_else(tmp_path: P
         assert (folder / "diag-log.txt").read_bytes() == b"setup log"
         assert _post(port, "/net", b"ports", "5") == 200 and _post(port, "/task", b"task", "4") == 200
         assert (folder / "diag-net.txt").read_bytes() == b"ports" and (folder / "diag-task.txt").read_bytes() == b"task"
-        assert _post(port, "/etc/passwd", b"x", "1") == 404
-        assert _post(port, "/log/../x", b"x", "1") == 404
+        assert _post(port, "/etc/passwd", b"", "1") == 404  # no body: it is never read (KAN-617)
+        assert _post(port, "/log/../x", b"", "1") == 404
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/log")
         assert conn.getresponse().status == 404

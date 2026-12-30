@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import (
+    NothingToApproveError,
     QuestionChangedError,
     StartUrlBlockedError,
     TakeoverActiveError,
@@ -39,6 +40,7 @@ from operon.models.common import (
     StopReason,
     StopRunRequest,
 )
+from operon.models.task_model import ModelNotOfferedError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -83,6 +85,8 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
         return _response_of(saved)  # nothing to step: do not start a machine for it
     try:
         await _loops.ensure_desktop_provider_for_run(saved)  # a run of another provider never boots this one
+    except ModelNotOfferedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
     loop = get_desktop_agent_loop()
@@ -102,7 +106,7 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
         check_question(None, saved, request.question)  # a yes for another question starts no machine
         await _loops.ensure_desktop_provider_for_run(saved)
         return await get_desktop_agent_loop().resume_run(request.run_id, question=request.question)
-    except (TakeoverActiveError, QuestionChangedError) as exc:
+    except (TakeoverActiveError, QuestionChangedError, NothingToApproveError, ModelNotOfferedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
@@ -121,6 +125,8 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
             raise ValueError(f"Run {run_id!r} was not interrupted")
         await _loops.ensure_desktop_provider_for_run(saved)
         return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
+    except ModelNotOfferedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 

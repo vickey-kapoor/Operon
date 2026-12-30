@@ -310,7 +310,8 @@ async def test_the_stream_never_types_into_another_runs_page(monkeypatch, deskto
     current_runtime().stream.subscribers.append(queue)
     shown = _page("other run")
     view = _manager(_Browser([shown]), shown)
-    own = MagicMock() if desktop_or_parallel_has_refollow else object()
+    # An executor of its own with no open page: the input goes to it alone (KAN-614).
+    own = MagicMock(user_input=AsyncMock(return_value=False)) if desktop_or_parallel_has_refollow else object()
     monkeypatch.setattr(current_runtime().stream, "browser_manager", view)
     monkeypatch.setattr(current_runtime().stream, "browser_executor", MagicMock())
     monkeypatch.setattr(current_runtime().stream, "active_loop", MagicMock(executor=own))

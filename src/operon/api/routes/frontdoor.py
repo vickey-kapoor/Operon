@@ -26,7 +26,8 @@ from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
-from operon.models.common import MAX_INTENT_CHARS, StrictModel
+from operon.models import task_model
+from operon.models.common import MAX_INTENT_CHARS, MAX_MODEL_CHARS, StrictModel
 from operon.store.schedules import (
     Schedule,
     ScheduleError,
@@ -78,6 +79,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     try:
         await frontdoor.check_task_files(task, task.environment)
         await frontdoor.check_follow_up(task, task.environment)
+        await frontdoor.check_model(task, task.environment)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     if task.environment == "browser" and not test_safe_mode_enabled():
@@ -116,6 +118,7 @@ async def defaults() -> dict[str, Any]:
         "permission_mode": default_permission_mode().value,
         "desktop": get_settings().environment,
         "models": _task_models(),  # KAN-584
+        "model_choice": {name: task_model.options(name) for name in frontdoor.ENVIRONMENTS},  # KAN-625
     }
 
 
@@ -211,6 +214,17 @@ async def answer(run_id: str, body: AnswerRequest) -> dict[str, Any]:
     return await _call(frontdoor.answer, run_id, body.text, body.question)
 
 
+class EndRequest(StrictModel):
+    # ``waiting.question`` from the status, so a press cannot end another wait.
+    question: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/runs/{run_id}/end")
+async def end_gave_up(run_id: str, body: EndRequest | None = None) -> dict[str, Any]:
+    """KAN-634: end a task that waits after Operon gave up."""
+    return await _call(frontdoor.end_gave_up, run_id, body.question if body else None)
+
+
 @router.get("/interrupted")
 async def interrupted() -> dict[str, Any]:
     """Runs a restart interrupted (OPERON_CHECKPOINTS); resume one with its resume-interrupted route."""
@@ -273,6 +287,7 @@ class ScheduleRequest(StrictModel):
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
     max_steps: int = Field(default=25, ge=1, le=200)
     max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)  # None = OPERON_MAX_TASK_USD
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)  # None = the default then
 
 
 def _schedule_view(entry: Schedule) -> dict[str, Any]:
@@ -297,7 +312,7 @@ async def list_schedules() -> dict[str, Any]:
 
 @router.post("/schedules", status_code=status.HTTP_201_CREATED)
 async def add_schedule(body: ScheduleRequest) -> dict[str, Any]:
-    refused = scheduler.refusal(body.environment, body.max_cost_usd)
+    refused = scheduler.refusal(body.environment, body.max_cost_usd, body.model)
     if refused is None and body.start_url and not is_web_url(body.start_url):
         refused = web_url_refusal(body.start_url, "start_url")
     if refused:

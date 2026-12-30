@@ -1,15 +1,11 @@
 """Running task note: progress memory for long tasks (KAN-102).
 
-The loop builds one short text note from what it already holds, with no model call: the
-task, the plan steps (when ``OPERON_PLANNER`` wrote a plan), the last few actions with their
-verification outcome, and the step count. It is sent with each step as an advisory hint
-(``source="task_note"``), the same channel as the plan and the change note.
+One short text note built from what a run already holds, with no model call: the task, the last few
+actions with their verification outcome, and the step count. The planner model (KAN-396) and the
+lesson call (KAN-572) read it, and the Run room, resume hints and follow-ups use its action wording.
 
-Vision-only is intact: the note is text about what Operon did, never about the page.
-It changes what the model sees, not what it does, so the thin harness gets it too.
-
-Off by default (``OPERON_TASK_NOTE``). Rebuilt each step from the run's history, so a run
-resumed after a restart gets the same note and no per-run state is kept.
+Vision-only is intact: the note is text about what Operon did, never about the page. It is rebuilt
+from the run's history, so a run resumed after a restart gets the same note.
 """
 
 from __future__ import annotations
@@ -25,7 +21,12 @@ from operon.agent.structure.runner import (
     requested_items,
 )
 from operon.core.held_keys import holding_phrase
-from operon.core.secret_text import REDACTED, WITHHELD, cut_without_fragment
+from operon.core.secret_text import (
+    REDACTED,
+    WITHHELD,
+    cut_without_fragment,
+    masked_for_model,
+)
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -33,7 +34,6 @@ from operon.models.verification import VerificationResult, VerificationStatus
 
 MAX_NOTE_CHARS = 1200
 _MAX_TEXT_CHARS = 40
-_MAX_PLAN_STEP_CHARS = 80
 
 _VERBS = {
     ActionType.CLICK: "clicked",
@@ -103,7 +103,10 @@ def _controls_done(action: AgentAction, output: object) -> str:
 
 
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
-    text = " ".join(text.split())
+    joined = " ".join(text.split())
+    # A stored secret with a double space or a line break no longer matches once joined, so the saved copies of the
+    # note would keep it: mask before joining whenever joining changes the text (KAN-600).
+    text = joined if joined == text else " ".join(masked_for_model(text).split())
     return text if len(text) <= limit else cut_without_fragment(text, limit - 3) + "..."
 
 
@@ -218,14 +221,13 @@ def build_task_note(
     step_count: int,
     actions: Sequence[ExecutedAction],
     verifications: Sequence[VerificationResult],
-    plan_steps: Sequence[str] = (),
     max_items: int = 8,
     max_chars: int = MAX_NOTE_CHARS,
 ) -> str:
     """The note text; "" when nothing has run yet (the first step needs no memory).
 
     Lines are numbered by position in the action list. When over ``max_chars``, the oldest action lines go first,
-    then the plan, so the task and the latest action always stay.
+    so the task and the latest action always stay.
     """
     if not actions:
         return ""
@@ -239,22 +241,12 @@ def build_task_note(
         lines.append(f"{first + offset}. {describe_action(executed)} -> {describe_outcome(executed, verification)}")
 
     head = f"Task so far (step {step_count}): {_short(intent, 160)}"
-    plan = ""
-    if plan_steps:
-        numbered = "; ".join(f"{i}. {_short(s, _MAX_PLAN_STEP_CHARS)}" for i, s in enumerate(plan_steps, 1))
-        plan = f"Plan: {numbered}"
 
-    def render(plan_text: str, action_lines: list[str]) -> str:
-        parts = [head]
-        if plan_text:
-            parts.append(plan_text)
-        parts.append("Last actions:\n" + "\n".join(action_lines))
-        return "\n".join(parts)
+    def render(action_lines: list[str]) -> str:
+        return "\n".join([head, "Last actions:\n" + "\n".join(action_lines)])
 
-    note = render(plan, lines)
+    note = render(lines)
     while len(note) > max_chars and len(lines) > 1:
         lines.pop(0)
-        note = render(plan, lines)
-    if len(note) > max_chars and plan:
-        note = render("", lines)
+        note = render(lines)
     return note if len(note) <= max_chars else cut_without_fragment(note, max_chars - 3) + "..."

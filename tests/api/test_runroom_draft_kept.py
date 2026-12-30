@@ -22,8 +22,9 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function ApiError", "  function detailText")  // the failure path asks noGoodAnswer
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function sendTask(ev)", "  function stopRunWork")
-  + between("  function sendMessage(ev)", "  function loadReportOnce(");
+  + between("  // ---- the message box", "  function loadReportOnce(");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
 ["task-input", "message-input", "send", "message-send", "message-note", "home-error", "mode-select", "review-plan"]
@@ -31,17 +32,22 @@ const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, tex
 els["mode-select"].value = "";
 const pending = [];
 const ctx = {
-  currentRunId: "r1", lastRun: null, settings: { maxSteps: 10 },
+  currentRunId: "r1", lastRun: null, settings: { maxSteps: 10 }, server: {},
   $: (id) => els[id],
   document: { querySelector: () => ({ value: "browser" }) },
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
   refreshRuns() {}, navigate() {},
   given: { files: [], folder: null }, renderGiven() {}, renderOptions() {},
-  inControl() { return false; }, toggleControl() {},
+  inControl() { return false; }, toggleControl() {}, say() {},
   encodeURIComponent,
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setImmediate(r));
 const ev = { preventDefault() {} };
 (async () => {
@@ -99,17 +105,19 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  function toggleControl(noteText)", "  function sendInput(body)");
+const code = between("  function toggleControl(noteText)", "  function sendInput(body)")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
-["message-input", "control-btn", "control-error"].forEach((id) => { els[id] = mk({}); });
-const pending = [];
+["message-input", "message-send", "control-btn", "control-error"].forEach((id) => { els[id] = mk({}); });
+const pending = [], said = [];
 const ctx = {
   currentRunId: "r1",
   lastRun: { run_id: "r1", in_takeover: true, done: false },
   control: { queue: Promise.resolve(), busy: false, wheelTimer: null },
   $: (id) => els[id],
   inControl() { return true; },
+  heldDraft() { return false; }, say(runId, text) { said.push(text); }, document: { activeElement: null },
   controlError() {},
   flushPointer() {},
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
@@ -119,6 +127,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setImmediate(r));
 (async () => {
   const out = {};
@@ -149,6 +162,7 @@ const tick = () => new Promise((r) => setImmediate(r));
   pending.shift().res({ run_id: "r1", in_takeover: false });
   await tick(); await tick(); await tick();
   out.otherRun = els["message-input"].value;
+  out.said = said;
   console.log(JSON.stringify(out));
 })();
 """
@@ -165,3 +179,4 @@ def test_a_draft_typed_while_handing_back_is_kept(tmp_path: Path) -> None:
     assert got["kept"] == "later draft"
     assert got["cleared"] == ""
     assert got["otherRun"] == "note"
+    assert got["said"] == ["note", "note", "note"]  # the note shows in the conversation once the server took it

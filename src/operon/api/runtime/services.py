@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from operon.agent import structure
-from operon.agent.app_catalog import LINUX, desktop_platform
+from operon.agent.app_catalog import LINUX, desktop_platform, on_osworld_machine
 from operon.agent.backends.base import AgentBackend
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
@@ -53,10 +53,15 @@ class RuntimeServices:
     policy_delegate: PolicyService | AgentBackend
 
 
+def _desktop_prompt_suffix() -> str:
+    if on_osworld_machine():
+        return "_gnome"
+    return "_linux" if desktop_platform() == LINUX else ""
+
+
 def _claude_prompt_name(environment: str) -> str:
-    if environment == "desktop" and desktop_platform() == LINUX:
-        return "desktop_claude_computer_use_prompt_linux.txt"
-    return f"{environment}_claude_computer_use_prompt.txt"
+    suffix = _desktop_prompt_suffix() if environment == "desktop" else ""
+    return f"{environment}_claude_computer_use_prompt{suffix}.txt"
 
 
 def build_model_backend(
@@ -142,10 +147,9 @@ def build_browser_services(executor) -> RuntimeServices:
 
 
 def desktop_prompt_name() -> str:
-    """The desktop computer-use prompt for the configured platform (Windows by default)."""
-    if desktop_platform() == LINUX:
-        return "desktop_computer_use_prompt_linux.txt"
-    return "desktop_computer_use_prompt.txt"
+    """The desktop computer-use prompt for the configured platform (Windows by default). OSWorld gets
+    the GNOME prompt whatever the desktop platform is."""
+    return f"desktop_computer_use_prompt{_desktop_prompt_suffix()}.txt"
 
 
 def build_desktop_services() -> RuntimeServices:

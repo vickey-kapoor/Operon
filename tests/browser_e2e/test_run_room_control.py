@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, say
-from .run_room_server import KEY, open_options, serve_run_room
+from .run_room_server import KEY, open_options, press_yes, serve_run_room
 from .site import BOX, VIEWPORT, grid_point
 
 
@@ -73,7 +73,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             img = page.locator("#live-img")
             expect(img).to_be_visible(timeout=30_000)
             control = page.locator("#control-btn")
-            expect(control).to_have_text("Take control")
+            expect(control).to_have_text("Take over")
             expect(page.locator("#control-banner")).to_be_hidden()
 
             # Not in control: a click on the picture sends nothing.
@@ -82,9 +82,9 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
 
             # Control: the banner says so, and the capture field takes the focus.
             control.click()
-            expect(control).to_have_text("Give back control", timeout=15_000)
-            expect(page.locator("#control-banner")).to_contain_text("You have control")
-            expect(page.locator("#status-pill")).to_have_text("Needs you", timeout=15_000)
+            expect(control).to_have_text("Hand back", timeout=15_000)
+            expect(page.locator("#control-banner")).to_contain_text("You're in control")
+            expect(page.locator("#status-pill")).to_have_text("Your turn", timeout=15_000)
             expect(page.locator("#live-keys")).to_be_focused()
 
             # A click on the picture reaches the run's own browser: the fixture site saw button C.
@@ -112,13 +112,12 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
 
             # Hand back (it drops the pending ask): the button and banner go back, and the run goes on to its end.
             control.click()
-            expect(control).to_have_text("Take control", timeout=15_000)
+            expect(control).to_have_text("Take over", timeout=15_000)
             expect(page.locator("#control-banner")).to_be_hidden()
             sent_before = len(inputs)
             deadline = time.monotonic() + 40
             while page.locator("#status-pill").inner_text() != "Finished" and time.monotonic() < deadline:
-                if page.locator(".approve-card").count():  # the run may ask again for its own click
-                    page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
+                press_yes(page)  # the run may ask again for its own click
                 page.wait_for_timeout(300)
             expect(page.locator("#status-pill")).to_have_text("Finished")
             expect(control).to_be_hidden()
@@ -182,7 +181,7 @@ def _control_session(tmp_path, site, monkeypatch, patch, body):
             if patch is not None:
                 _patch_status(page, patch)
             page.locator("#control-btn").click()
-            expect(page.locator("#control-btn")).to_have_text("Give back control", timeout=15_000)
+            expect(page.locator("#control-btn")).to_have_text("Hand back", timeout=15_000)
             body(page, url, model, inputs)
         finally:
             browser.close()
@@ -262,16 +261,15 @@ def test_hand_back_with_a_note_from_the_composer(tmp_path: Path, site, monkeypat
     def body(page, url, model, inputs):
         handbacks: list[str] = []
         page.on("request", lambda req: handbacks.append(req.post_data or "") if req.url.endswith("/handback") else None)
-        expect(page.locator("#message-send")).to_have_text("Give back with this note")
+        expect(page.locator("#message-input")).to_have_attribute("placeholder", "Tell me what you did")
         page.fill("#message-input", "use the third button")
         page.locator("#message-send").click()
-        expect(page.locator("#control-btn")).to_have_text("Take control", timeout=15_000)
+        expect(page.locator("#control-btn")).to_have_text("Take over", timeout=15_000)
         assert handbacks == ['{"note":"use the third button"}']
-        expect(page.locator("#message-send")).to_have_text("Send")
+        expect(page.locator("#message-input")).not_to_have_attribute("placeholder", "Tell me what you did")
         deadline = time.monotonic() + 40
         while not any("use the third button" in r for r in model.requests[2:]) and time.monotonic() < deadline:
-            if page.locator(".approve-card").count():
-                page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
+            press_yes(page)
             page.wait_for_timeout(300)
         assert any("use the third button" in r for r in model.requests[2:])
 
@@ -287,7 +285,7 @@ def test_the_hand_back_button_sends_the_composer_text_as_its_note(
         page.on("request", lambda req: handbacks.append(req.post_data or "") if req.url.endswith("/handback") else None)
         page.fill("#message-input", "go on")
         page.locator("#control-btn").click()
-        expect(page.locator("#control-btn")).to_have_text("Take control", timeout=15_000)
+        expect(page.locator("#control-btn")).to_have_text("Take over", timeout=15_000)
         assert handbacks == ['{"note":"go on"}']
 
     _control_session(tmp_path, site, monkeypatch, None, body)

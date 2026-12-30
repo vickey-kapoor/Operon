@@ -371,3 +371,31 @@ def test_the_runs_table_says_when_its_model_column_includes_lost_answers() -> No
     setup = LOST + 'const r = gpt("a", 1); setup([r], { 1: entry(0.25, 1) });'
     assert "The model column includes lost answers." in _show("runsTable([r], [r])", setup)
     assert "lost answers" not in _show("runsTable([r], [r])", setup + "state.lostCalls = { 1: entry(0, 0) };")
+
+
+# KAN-579: the parts of a split run share one workflow run, which started no VM.
+SPLIT = FULL + """
+a.config.part = "1/2"; b.config.part = "2/2";
+a.config.model = b.config.model = "gpt-6.3-astra";
+b.config.github_run_url = gh(1);
+costs(vmRow(1, 0, 0, { vm: null }));
+state.lostCalls = { 1: { usd: 0.2, count: 2, note: "Ran long." } };
+const split = fullListPasses([a, b], tasks)[0];
+"""
+
+
+def test_the_lost_calls_of_a_split_run_are_counted_exactly_once() -> None:
+    found = _run(SPLIT + """const x = runCost(split);
+    out([x.lost.value, x.lost.count, x.total, x.missing, [a, b].map((r) => runCost(r).total).sort(),
+         [a, b].map((r) => runCost(r).missing)]);""")
+    assert found == [0.2, 2, 2.2, [], [1, 1.2], [[], []]]
+
+
+def test_two_runs_of_one_part_under_one_workflow_run_still_take_no_lost_entry() -> None:
+    found = _run(SPLIT + """b.config.part = "1/2"; out([runCost(a).lost, runCost(b).lost]);""")
+    assert found == [None, None]
+
+
+def test_a_pass_of_split_parts_names_no_google_machine() -> None:
+    found = _run(SPLIT + "out([runCost(split).vm, costLines(split).map((l) => l[0])]);")
+    assert found == [0, ["Model (API)", "Two lost answers (API)", "GitHub machine"]]

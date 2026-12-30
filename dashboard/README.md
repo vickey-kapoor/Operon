@@ -79,7 +79,7 @@ tasks. Earlier runs of any other model still in the database are not shown.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
-- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud and Azure items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays when that month's billed records start after day 1.
+- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud and Azure items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
@@ -187,7 +187,7 @@ The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes
 
 Cost numbers (KAN-521): a run's model cost is in `bench_runs.summary`, with `by_model`, token sums and
 `unpriced_calls`. A run's page on Results reads the table `run_costs` too (KAN-543), one row per paid workflow
-run, report or not, the sanity test too (mode `sanity`: a cost, never a result) (machine time, estimated VM
+run, report or not, the sanity test and the live Run room tasks too (modes `sanity` and `runroom`: a cost, never a result) (machine time, estimated VM
 cost (Google's billed one is in `cloud_run_costs`, KAN-545), model cost of its reports and `model_cost_gaps`, why that cost may be too low). The importer grants `SELECT` on
 `run_costs` to `dashboard_ro` itself. Kept for later use and not shown yet: `bench_task_results.usage` (tokens, calls
 and USD of a task by model and kind of call; the page's routes do not send it).
@@ -206,7 +206,7 @@ Grounding evals (`evals.grounding`) are stored as runs with mode and suite
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (a batch started by hand), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
-"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
+"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)", "Run the Run room with live models (paid)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`; untick `screens` to leave their screenshots and traces out when the blob store is nearly full) or reports

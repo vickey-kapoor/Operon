@@ -13,6 +13,10 @@ import pytest
 from evals import replay as rp
 from evals import scripted_recordings as sr
 from evals.scripted_recordings import call, done
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+from operon.store.run_logger import append_step_log
+from tests.fixtures.step_rows import step_row
 
 TURNS = [
     call("launch_app", app="notepad"),
@@ -386,6 +390,56 @@ def test_the_run_settings_are_restored(tmp_path, monkeypatch):
         from operon.core.settings import get_settings
 
         assert get_settings().effective()["OPERON_TRUST_GATE"] in ("off", False)
+
+
+@pytest.mark.parametrize(("machine", "prompt"), [
+    ("osworld", "desktop_computer_use_prompt_gnome.txt"),
+    ("waa", "desktop_computer_use_prompt.txt"),
+])
+def test_the_machine_that_picks_the_wording_is_recorded_and_restored(tmp_path, monkeypatch, machine, prompt):
+    """KAN-615: the OSWorld and waa machines have their own prompt, launch_app text and app list."""
+    from operon.agent.app_catalog import launch_targets
+    from operon.core.runtime import current_runtime
+    from operon.core.settings import get_settings
+
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    recording = _record(tmp_path, TURNS, settings={"OPERON_ENVIRONMENT": machine}, expect="succeeded")
+    assert recording["settings"]["OPERON_ENVIRONMENT"] == machine
+    assert recording["model_view"]["prompt"]["file"] == prompt
+    with rp.loop_environment({}):
+        here = launch_targets()
+    with rp.loop_environment(recording["settings"]):
+        assert launch_targets() != here
+    result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
+    assert result.ok and result.model_view_changes == [], (result.message, result.model_view_changes)
+    assert current_runtime().desktop_provider is None  # no environment provider was started
+
+    # This machine's own value does not leak into a replay of a recording without one.
+    monkeypatch.setenv("OPERON_ENVIRONMENT", machine)
+    with rp.loop_environment({}):
+        assert get_settings().environment == "live"
+    # Other values name who provides the machine, not what the model is told.
+    for other in ("live", "azure-vm", "linux-container"):
+        assert "OPERON_ENVIRONMENT" not in rp.recordable_settings({"OPERON_ENVIRONMENT": other})
+
+
+@pytest.mark.parametrize(("machine", "setting", "platform"), [
+    ("linux-container", "windows", "linux"),
+    ("windows-sandbox", "linux", "windows"),
+])
+def test_a_providers_own_platform_is_recorded(machine, setting, platform):
+    """KAN-621: the run was worded for the provider's platform, not the host's setting."""
+    kept = rp.recordable_settings({"OPERON_ENVIRONMENT": machine, "OPERON_DESKTOP_PLATFORM": setting})
+    assert kept == {"OPERON_DESKTOP_PLATFORM": platform}
+    assert rp.recordable_settings(kept) == kept
+
+
+def test_this_machines_provider_does_not_pick_a_replays_platform(monkeypatch):
+    from operon.agent.app_catalog import desktop_platform
+
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "linux-container")
+    with rp.loop_environment({"OPERON_DESKTOP_PLATFORM": "windows"}):
+        assert desktop_platform() == "windows"
 
 
 def test_backslash_paths_are_found_in_a_copied_folder(tmp_path):
@@ -851,10 +905,7 @@ def test_record_refuses_a_run_with_the_done_check_on(tmp_path):
     run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=True)
     with pytest.raises(rp.RecordingError, match="OPERON_DONE_CHECK"):
         rp.record_run(run_dir, task="t", mode="desktop")
-    run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=False, OPERON_PLANNER=True)
-    with pytest.raises(rp.RecordingError, match="OPERON_PLANNER"):
-        rp.record_run(run_dir, task="t", mode="desktop")
-    run_dir = _edit_settings(tmp_path, OPERON_PLANNER=False, OPERON_INTENT_CHECK=True)
+    run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=False, OPERON_INTENT_CHECK=True)
     with pytest.raises(rp.RecordingError, match="OPERON_INTENT_CHECK"):
         rp.record_run(run_dir, task="t", mode="desktop")
     run_dir = _edit_settings(tmp_path, OPERON_INTENT_CHECK=False, OPERON_SUBTASK_PLANNER=True)
@@ -862,7 +913,7 @@ def test_record_refuses_a_run_with_the_done_check_on(tmp_path):
         rp.record_run(run_dir, task="t", mode="desktop")
 
 
-@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER", "OPERON_INTENT_CHECK", "OPERON_SUBTASK_PLANNER",
+@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_INTENT_CHECK", "OPERON_SUBTASK_PLANNER",
                                   "OPERON_LESSONS"])
 def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_client_is_built(
         tmp_path, monkeypatch, name):
@@ -1171,3 +1222,11 @@ def test_a_replay_has_no_task_limits(tmp_path):
                                        width=1280, height=800, root=tmp_path, max_steps=10))
     state = json.loads((run.run_dir / "state.json").read_text(encoding="utf-8"))
     assert [state[k] for k in ("max_cost_usd", "max_minutes", "max_step_seconds")] == [None, None, None]
+
+
+def test_recording_reads_a_row_whose_text_holds_an_odd_line_mark(tmp_path):
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.TYPE, text=mark)
+    append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    [step] = rp._step_logs(tmp_path)
+    assert step["executed_action"]["detail"] == mark

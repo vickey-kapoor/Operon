@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import (
+    NothingToApproveError,
     QuestionChangedError,
     StartUrlBlockedError,
     TakeoverActiveError,
@@ -43,6 +44,7 @@ from operon.models.common import (
     StepRequest,
     StopRunRequest,
 )
+from operon.models.task_model import ModelNotOfferedError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -59,6 +61,7 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
     try:
         await _frontdoor.check_task_files(request, "browser")
         await _frontdoor.check_follow_up(request, "browser")
+        await _frontdoor.check_model(request, "browser")
     except _frontdoor.FrontDoorError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     if not test_safe_mode_enabled():
@@ -106,7 +109,7 @@ async def resume_run(request: ResumeRequest) -> RunResponse:
     validate_run_id(request.run_id)
     try:
         return await resume_and_schedule(_loop_of_run(request.run_id), request.run_id, question=request.question)
-    except (TakeoverActiveError, QuestionChangedError) as exc:
+    except (TakeoverActiveError, QuestionChangedError, NothingToApproveError, ModelNotOfferedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
@@ -119,6 +122,8 @@ async def resume_interrupted_run(run_id: str) -> RunResponse:
     require_checkpoints()
     try:
         return await resume_interrupted_and_schedule(_loop_of_run(run_id), run_id)
+    except ModelNotOfferedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 

@@ -19,7 +19,7 @@ The full list, as typed on Windows:
 .venv\Scripts\python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
 # Front door (KAN-89): starts the API; one task here, or sent to a running API
 .venv\Scripts\operon serve
-.venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan]
+.venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan] [--model ID]
 .venv\Scripts\operon run --request "task"
 .venv\Scripts\operon open [--run RUN_ID]   # KAN-389: open the Run room page (start and watch a run) in the browser; the key goes in the URL fragment, never printed
 .venv\Scripts\operon app [--port N] [--start-with-windows on|off]   # KAN-405: the Run room in its own pywebview window (pip install operon-agent[app]); starts and stops the API on loopback
@@ -66,6 +66,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # Live smoke: a few real browser tasks against a running API (real GEMINI_API_KEY). Start that server with
 # OPERON_BROWSER_PROFILE=off ($env:OPERON_BROWSER_PROFILE = "off"), or live_bench and live_smoke stop (KAN-573)
 # They also stop unless that server has OPERON_LESSONS off, in every mode (KAN-572)
+# and OPERON_WAIT_BEFORE_GIVING_UP off (KAN-634)
 .venv\Scripts\python -m evals.live_smoke
 
 # Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, batch cell syntax, repo secrets and the eval dashboard:
@@ -75,6 +76,11 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # models (documents, web, spreadsheets, files, judgment; easy, medium, hard; browser and desktop), on the Google Cloud VM
 # (sanity.yml, by hand after her OK, two Approve clicks). It is that day's one paid run, needs Vickey's OK and Approve
 # each time, and is never a public score or on the leaderboard.
+# The second exception (KAN-603): the live Run room tasks, a UI test of the app with three real models on made-up local
+# pages (run-room-live.yml, by hand after her OK and Approve, capped at $0.50;
+# one very long answer could pass it slightly, and several timed-out Claude or Gemini calls in one turn are
+# bounded only by the 5-minute limit and charged a flat $0.07). Its free check, all 27 turns against a
+# local stand-in with no real key: python -m evals.run_room_live dry-run --out <new folder>   (needs only Chromium)
 
 # Lint (exactly what CI runs)
 .venv\Scripts\ruff check src tests evals --select E,F,W,I --ignore E501

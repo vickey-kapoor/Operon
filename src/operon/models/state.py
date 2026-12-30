@@ -9,7 +9,13 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from operon.models.common import RunFailureCause, RunStatus, StopReason, StrictModel
+from operon.models.common import (
+    ModelErrorKind,
+    RunFailureCause,
+    RunStatus,
+    StopReason,
+    StrictModel,
+)
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
 from operon.models.plan import RunningPlan, SubtaskPlannerState
@@ -43,6 +49,16 @@ class PauseAction(StrictModel):
     do: str  # completes "Can I ...?"; masked, one line
     yes: str | None = None  # completes "Yes, ..."
     named: bool = False  # False when ``do`` is vague (a click by position, an Enter key)
+
+
+class GiveUpWait(StrictModel):
+    """A give-up that waits for the person before the task ends (KAN-634). Both texts are masked."""
+
+    reason: str  # what ``failure_detail`` will be if the task ends
+    said: str  # the model's own words, shown to the person
+    cause: RunFailureCause
+    stop_reason: StopReason
+    until: float  # epoch seconds
 
 
 class AgentState(StrictModel):
@@ -109,8 +125,10 @@ class AgentState(StrictModel):
     # runs that did not fail and on runs saved before the field existed.
     failure_cause: RunFailureCause | None = Field(default=None, json_schema_extra={"ending": True})
     failure_detail: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-635: the kind of model error behind an ``api_error``; None when unknown.
+    model_error_kind: ModelErrorKind | None = Field(default=None, json_schema_extra={"ending": True})
     hitl_message: str | None = Field(default=None, description="LLM-generated message shown to the human when a run pauses for intervention")
-    force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by the no-progress recovery rule after a visual perturbation.")
+    force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by a hand-back after a takeover.")
     # Leftover from the full harness. Nothing reads it. Kept so a run saved before
     # KAN-194 still loads: the state model rejects a field it does not know.
     last_rule_trace: str | None = None
@@ -139,6 +157,9 @@ class AgentState(StrictModel):
     # KAN-557: started from a paired phone. Kept for the whole run, whoever resumes it: no file or shell
     # tools (agent/phone_limits.py), and only these runs are seen on the phone's port.
     from_phone: bool = False
+    # KAN-625: the Gemini model this run's steps are asked of, fixed for the whole run. None: not recorded
+    # (a run saved before, or another model service).
+    model: str | None = None
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action
@@ -154,15 +175,22 @@ class AgentState(StrictModel):
     # KAN-575: the model's own question (masked) while the run waits on the answer; None otherwise. Apart from
     # ``pause_reason``, which a restart overwrites.
     model_question: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-633: the ready-made answers of that question, as offered; empty when none are.
+    model_choices: list[str] = Field(default_factory=list, json_schema_extra={"ending": True})
     # KAN-580: the person pressed Stop on the Run room page (a CLI or API stop leaves it False).
     stopped_by_person: bool = Field(default=False, json_schema_extra={"ending": True})
+    # KAN-634: set while a give-up waits for the person; None otherwise.
+    give_up_wait: GiveUpWait | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-634: how many times a give-up waited, for the report.
+    gave_up_waits: int = Field(default=0, ge=0)
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 
     def cancel_ask(self) -> None:
         """Drop the question this pause was asking. A start page, if one was waiting, stays.
 
-        The question is ``hitl_message``, ``pause_reason``, ``model_question`` and ``pending_approval.reason``.
+        The question is ``hitl_message``, ``pause_reason``, ``model_question`` (with
+        ``model_choices``) and ``pending_approval.reason``.
         A takeover cancels the approval, so those three go together: a later yes must not
         answer a question this transition already dropped (KAN-236).
         """
@@ -170,6 +198,8 @@ class AgentState(StrictModel):
         self.pause_reason = None
         self.pause_action = None
         self.model_question = None
+        self.model_choices = []
+        self.give_up_wait = None
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
@@ -185,6 +215,10 @@ class AgentState(StrictModel):
         parts: list[Any] = [self.run_id, asked, pending.model_dump(mode="json") if pending is not None else None]
         if self.stop_reason is StopReason.WAITING_FOR_USER:
             parts.append(self.step_count)
+        if self.model_choices:  # KAN-633: only then, so every other question keeps its id
+            parts.append(self.model_choices)
+        if self.give_up_wait is not None:  # KAN-634: only then, as above
+            parts.append(self.give_up_wait.model_dump(mode="json"))
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()[:16]
 
     def reopen(self, *, end_marker_only: bool = False) -> None:

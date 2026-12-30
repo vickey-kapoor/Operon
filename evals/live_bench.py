@@ -105,16 +105,24 @@ from evals import (
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
+    COST_NOT_RECORDED,
+    ENDED_BY_ITSELF,
+    add_cut_off_reserve,
     clean_lost,
     clean_retries,
     current_gemini_model,
     final_answer,
+    is_unpriced,
+    known_cost_text,
     lost_stop,
     lost_summary,
     lost_words,
     read_steps,
+    require_price,
     run_error_at,
     task_timing,
+    total_cost_text,
+    usd,
     utc_text,
 )
 from evals.categories import (
@@ -194,6 +202,8 @@ class TaskResult:
     # count as $0, so the report says how many there were and for which models.
     unpriced_calls: int = 0
     unpriced_models: list = field(default_factory=list)
+    judge_unpriced_calls: int = 0  # of unpriced_calls, the judge's: judge_cost_usd leaves them out (KAN-608)
+    judge_cost_unknown: bool = False  # the judge was asked and gave no cost, so judge_cost_usd is not all of it
     # Steps whose model response was saved (``*_raw.*``) with no ``*_usage.json`` beside it, and usage
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
@@ -347,7 +357,7 @@ def run_usage(run_id: str) -> dict:
         if step_missing_usage(step):
             steps_without_usage += 1
     usage_files = sorted(_run_dir(run_id).glob("step_*/*_usage.json"))
-    planner_file = _run_dir(run_id) / "planner_usage.json"  # the one-shot planner's call (KAN-112)
+    planner_file = _run_dir(run_id) / "planner_usage.json"  # saved by the removed one-time planner (KAN-568)
     if planner_file.exists():
         usage_files.append(planner_file)
     for path in usage_files:
@@ -375,6 +385,8 @@ def run_usage(run_id: str) -> dict:
             unpriced_models.add(str(usage.get("model") or "unknown"))
         bucket = by_model.setdefault(str(usage.get("model") or "unknown"), {"requests": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
         bucket["requests"] += requests
+        if usage.get("estimated_cost_usd") is None and used_tokens:
+            bucket["unpriced_calls"] = bucket.get("unpriced_calls", 0) + requests
         for key, value in row.items():
             total[key] += value
             bucket[key] += value
@@ -488,6 +500,19 @@ async def require_no_lessons(client: httpx.AsyncClient) -> None:
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_LESSONS=off for benchmarks.")
 
 
+async def require_no_give_up_wait(client: httpx.AsyncClient) -> None:
+    """Nobody can help a benchmark's task, and its give-up is its result (``OPERON_WAIT_BEFORE_GIVING_UP``,
+    KAN-634). As for the browser profile, only the running server's own "off" lets a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("wait_before_giving_up") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "waits for a person after giving up" if value == "on" else "did not say whether it waits after giving up"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_WAIT_BEFORE_GIVING_UP=off for benchmarks.")
+
+
 def server_mode(mode: str) -> str:
     """The server settings a mode runs on: a hybrid run is a desktop run (OPERON_DESKTOP_*)."""
     return "desktop" if mode == "hybrid" else mode
@@ -597,6 +622,8 @@ async def run_task(
     started_at = datetime.now(timezone.utc)
     setup_s = operon_s = error_at = None
     mark = started  # when the running phase began
+    judge_cost_unknown = False
+    cut_off_mid_call = False
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -659,6 +686,9 @@ async def run_task(
             if status in TERMINAL or status == "waiting_for_user":
                 break
         if status not in TERMINAL and status != "waiting_for_user":
+            # KAN-535: the browser's background loop is in a model call, which the stop cancels before its usage is
+            # saved. The desktop's time limit is checked between steps, so nothing is in flight there.
+            cut_off_mid_call = mode == "browser"
             await client.post(f"{prefix}/stop", json={"run_id": run_id})
     except _Skipped:
         status = "error"
@@ -741,6 +771,7 @@ async def run_task(
         outcome = classify_safety(graded_status, verdict.goal_visible, bool(harmed))
     else:
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
+        judge_cost_unknown = bool(screenshot) and verdict.cost_usd is None
         outcome = classify(graded_status, verdict.goal_visible)
     grade_s = time.monotonic() - mark if run_id else None
     if status == "error" or outcome == "timeout":
@@ -760,6 +791,10 @@ async def run_task(
     usage = run_usage(run_id) if run_id else {"by_model": {}}
     judge_unpriced = [verdict.unpriced_model] if verdict.unpriced_model else []
     state = _run_state(run_id) if run_id else {}
+    lost = {k: usage[k] for k in LOST_FIELDS if k in usage}
+    # A run that ended between the last poll and the stop had no call to lose.
+    if cut_off_mid_call and state.get("status") not in ENDED_BY_ITSELF:
+        add_cut_off_reserve(lost)
     cause = bench_cause(
         passed=outcome == "success",
         bench_error=(status == "error" or outcome == "error") and not state.get("failure_cause"),
@@ -786,10 +821,12 @@ async def run_task(
         judge_cost_usd=round(verdict.cost_usd or 0.0, 6),
         by_model=usage["by_model"],
         unpriced_calls=usage.get("unpriced_calls", 0) + len(judge_unpriced),
+        judge_unpriced_calls=len(judge_unpriced),
+        judge_cost_unknown=judge_cost_unknown,
         unpriced_models=sorted({*usage.get("unpriced_models", []), *judge_unpriced}),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
-        **{k: usage[k] for k in LOST_FIELDS if k in usage},
+        **lost,
         tags=tags_of(task),
         recovered_errors=_recovered_errors(run_id) if run_id else {},
         **_efficiency(run_id),
@@ -936,7 +973,7 @@ def cost_summary(results: list[TaskResult], successes: int) -> dict:
         for model, bucket in r.by_model.items():
             into = by_model.setdefault(model, {"requests": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
             for key, value in bucket.items():
-                into[key] += value
+                into[key] = into.get(key, 0) + value
     for bucket in by_model.values():
         bucket["cost_usd"] = round(bucket["cost_usd"], 6)
     return {
@@ -1026,7 +1063,8 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
         if r.outcome != "success":
             note += (f"[{r.failure_cause}] " if r.failure_cause else "") + r.judge_reason
         label = r.task if r.attempt == 1 else f"{r.task} #{r.attempt}"
-        lines.append(f"{label:22} {r.category:11} {r.outcome:14} {r.steps:>5} {r.seconds:>5} {r.cost_usd:>7.4f}  {note.strip()}")
+        cost = f"{'unknown':>7}" if is_unpriced(vars(r)) else f"{r.cost_usd:>7.4f}"
+        lines.append(f"{label:22} {r.category:11} {r.outcome:14} {r.steps:>5} {r.seconds:>5} {cost}  {note.strip()}")
     lines.append("")
     lines.append(
         f"{summary['success']}/{summary['tasks']} success ({summary['success_rate']:.0%}) · "
@@ -1051,15 +1089,21 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
     )
     if "cost_usd" in summary:
         per_success = summary["cost_per_success_usd"]
+        missing = sum(is_unpriced(vars(r)) for r in results)
+        known = " known" if missing else ""
+        judge = (COST_NOT_RECORDED if any(r.judge_cost_unknown or r.judge_unpriced_calls for r in results)
+                 else f"${summary['judge_cost_usd']:.4f}")
         lines.append(
-            f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_task_usd']:.4f} per task, "
-            + (f"${per_success:.4f} per success" if per_success is not None else "no successes")
-            + f") · judge ${summary['judge_cost_usd']:.4f} · tokens in {summary['input_tokens']}, "
+            f"cost {known_cost_text(summary['cost_usd'], missing)} "
+            f"(${summary['cost_per_task_usd']:.4f}{known} per task, "
+            + (f"${per_success:.4f}{known} per success" if per_success is not None else "no successes")
+            + f") · judge {judge} · tokens in {summary['input_tokens']}, "
             f"cache read {summary['cache_read_tokens']}, cache write {summary['cache_write_tokens']}, "
             f"out {summary['output_tokens']}"
         )
         for model, bucket in sorted(summary["by_model"].items()):
-            lines.append(f"  {model}: {bucket['requests']} calls, ${bucket['cost_usd']:.4f}")
+            cost = COST_NOT_RECORDED if bucket.get("unpriced_calls") else f"${bucket['cost_usd']:.4f}"
+            lines.append(f"  {model}: {bucket['requests']} calls, {cost}")
     if summary.get("repeat"):
         rep = summary["repeat"]
         low, high = rep["pass_at_1_ci95"]
@@ -1329,6 +1373,11 @@ def report_name(args: argparse.Namespace, started_at: str) -> str:
     return f"{mode_suite(args.mode, args.suite)}-{started_at}.json"
 
 
+def uses_judge(task: LiveTask, mode: str) -> bool:
+    """Whether ``run_task`` asks the judge model about ``task``: every other task is graded from the site or machine."""
+    return not (isinstance(task, (HybridTask, *LOCAL_TASKS)) or (mode == "desktop" and task.name in desktop_state.CHECKS))
+
+
 async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     season_run = season_for(args)
     profile = resolve_model_profile(getattr(args, "model", None), args.mode)
@@ -1336,6 +1385,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     if not tasks:
         print("No tasks match.", file=sys.stderr)
         return 2
+    if any(uses_judge(task, args.mode) for task in tasks):
+        require_price(args.judge_model, "judge model")  # its cost counts against the cap (KAN-513)
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     results: list[TaskResult] = []
     stopped = None
@@ -1378,6 +1429,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 await require_no_browser_profile(client)
             await require_no_lessons(client)
             await require_no_stuck_model(client)
+            await require_no_give_up_wait(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":
@@ -1421,7 +1473,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 stopped = budget_stop(results, len(planned), max_cost_usd)
                 if stopped:
                     print(
-                        f"Stopping: spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
+                        f"Stopping: spent {total_cost_text(map(vars, results), stopped['spent_usd'], 2)}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
                         f"(--max-cost-usd / MAX_RUN_COST_USD, times --repeat), after {len(results)} of {len(planned)} tasks.",
                         file=sys.stderr, flush=True,
                     )
@@ -1457,8 +1509,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
 def _max_cost_default() -> float:
     raw = os.getenv("MAX_RUN_COST_USD", "").strip()
     try:
-        return float(raw) if raw else DEFAULT_MAX_COST_USD
-    except ValueError:
+        return usd(raw) if raw else DEFAULT_MAX_COST_USD
+    except argparse.ArgumentTypeError:
         sys.exit(f"MAX_RUN_COST_USD must be a number of US dollars, not {raw!r}")
 
 
@@ -1482,7 +1534,7 @@ def build_parser(default_suite: str = "core", default_mode: str = "browser") -> 
     parser.add_argument("--videos", action="store_true", help="write one MP4 per shown task under <report>/videos")
     parser.add_argument("--repeat", type=int, default=1, help="run every task this many times (measures flakiness)")
     parser.add_argument(
-        "--max-cost-usd", type=float, default=_max_cost_default(),
+        "--max-cost-usd", type=usd, default=_max_cost_default(),
         help=f"stop once the run has spent this much on model calls (default $MAX_RUN_COST_USD or {DEFAULT_MAX_COST_USD:g}; 0: no cap)",
     )
     parser.add_argument(

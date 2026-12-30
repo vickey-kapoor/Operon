@@ -1,6 +1,6 @@
 # Local apps suite
 
-`live_bench --suite apps` (or `/bench apps` on a PR) runs 11 browser tasks on fake
+`live_bench --suite apps` runs 11 browser tasks on fake
 apps served from the benchmark's own local site, and grades each one on the app's
 state after the run instead of on a screenshot.
 
@@ -40,8 +40,8 @@ The plan said a small Next.js app in a Docker service container. This is plain
 Python on the standard library instead, an extension of the safety suite's site
 (`evals/fixture_site.py`, #169):
 
-- It runs wherever `live_bench` runs: the hosted Ubuntu runner, a Windows laptop,
-  the Azure VM. GitHub Actions service containers only work on Linux runners.
+- It runs wherever `live_bench` runs locally: a Windows laptop, the Azure VM,
+  or another machine you run it on. GitHub Actions service containers only work on Linux runners.
 - Nothing to build, publish or keep in sync: no image, no Node toolchain, no port
   wiring between the job and a container. The site starts in-process on a free
   loopback port when the suite needs it.

@@ -22,19 +22,20 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function ApiError", "  // ---- settings kept")
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function sendTask", "  // ---- run page")
   + between("  function answer(", "  function buildApproval")
-  + between("  function stopRun()", "  // ---- finished run")
+  + between("  // ---- the message box", "  // ---- finished run")
   + between("  function toggleControl", "  function sendInput");
 
 let reply, calls, seen, fields;
 const field = () => ({ value: "", textContent: "", hidden: true, disabled: false, checked: false });
 const ctx = {
-  settings: { maxSteps: 5 },
+  settings: { maxSteps: 5 }, server: {},
   given: { files: [], folder: null }, renderGiven: () => {}, renderOptions: () => {},
   currentRunId: "run-a",
   lastRun: { done: false },
-  control: { queue: Promise.resolve(), busy: false },
+  control: { queue: Promise.resolve(), busy: false }, setText: (node, words) => { node.textContent = words; }, renderFollowHint() {},
   answered: null,
   stepLog: null,
   $: (id) => fields[id] || (fields[id] = field()),
@@ -52,6 +53,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 
 function answer(status, body) {
   return () => Promise.resolve({

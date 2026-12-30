@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -37,15 +36,19 @@ from urllib.parse import unquote
 from evals import mind2web as m
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
+    ENDED_BY_ITSELF,
     GEMINI_MODELS,
     MODEL_LABELS,
     _amount,
     add_list_flag,
+    add_task_cap_flag,
     benchmark_env,
     capped_cost,
+    charge_cut_off,
     check_model_flags,
     checkout_commit,
     checkout_version,
+    cost_text,
     current_gemini_model,
     find_run_since,
     lost_stop,
@@ -61,7 +64,12 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    task_cap,
+    task_runner,
     task_timing,
+    total_cost_text,
+    unpriced_summary,
+    usd,
     utc_text,
     write_atomically,
     write_task_log,
@@ -405,7 +413,7 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     only on the puzzle page (upstream's repository lists the passwords)."""
     return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=False,
                          gemini_base_url=gemini_base_url,
-                         extra={"OPERON_PLANNER": "off", "OPERON_BENCHMARK": "on", "OPERON_TRUST_GATE": "on",
+                         extra={"OPERON_BENCHMARK": "on", "OPERON_TRUST_GATE": "on",
                                 "OPERON_TRUST_ALLOW_DOMAINS": "127.0.0.1", "OPERON_TRUST_DENY": "",
                                 "OPERON_BROWSER_PROFILE": "off"})  # no puzzle starts with another one's storage
 
@@ -418,8 +426,8 @@ def answer_of(steps: list[dict[str, Any]]) -> str | None:
 def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, passwords: Iterable[str], max_steps: int,
             timeout_s: float, out: Path, python: str | None = None, model: str = "", gemini_model: str = "",
             gemini_base_url: str = "",
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
-    """One puzzle in a fresh headless Chromium. An exception is recorded as an error row; Ctrl+C still propagates."""
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0) -> dict[str, Any]:
+    """One puzzle in a fresh headless Chromium, stopped once it has spent ``cap_usd`` (0: no cap). An exception is recorded as an error row; Ctrl+C still propagates."""
     started, wall = time.monotonic(), time.time()
     known = list(passwords)
 
@@ -430,11 +438,12 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
     run_id, error, timed_out, out_text, err_text = None, None, False, "", ""
     exit_code: int | None = None
     completed: set[str] = set()
+    hit: list[bool] = []
     try:
         Path(runs_root).mkdir(parents=True, exist_ok=True)
         with PuzzleServer(files) as server:
             completed = server.completed
-            done = run(operon_command(task, f"{server.url}/{task['path']}", max_steps, python),
+            done = task_runner(run, runs_root, cap_usd, hit)(operon_command(task, f"{server.url}/{task['path']}", max_steps, python),
                        env=operon_env(runs_root, model, gemini_model, gemini_base_url),
                        capture_output=True, text=True, timeout=timeout_s, check=False,
                        stdin=subprocess.DEVNULL)  # never wait at an approval prompt nobody can see
@@ -455,7 +464,7 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
     steps = m.read_steps(Path(runs_root) / run_id) if run_id else []
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
-    broke = broke_off(exit_code, timed_out, run_status)
+    broke = broke_off(None if hit else exit_code, timed_out, run_status)
     if broke and not error:
         error = f"{broke}: {m.stderr_tail(err_text or out_text, hide=hide)}" if exit_code else broke
     # A run that had already ended and then hung while shutting down did not run out of time (as for WebArena).
@@ -465,10 +474,15 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
               and answer is not None and password in answer)
     cause = bench_cause(passed=passed, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
+    capped = bool(hit) and run_status not in ENDED_BY_ITSELF
+    if capped and not error:
+        cause = "cost_limit"
     cause = judged_cause(cause, state_detail)  # "error" below is more than the saved detail, so the cause is settled here
     why = error
     if not passed and not why:
-        if answer is None:
+        if capped:
+            why = "stopped at the task's cost cap"
+        elif answer is None:
             why = "no final answer"
         elif password not in answer:
             why = "the final answer did not hold the right password"
@@ -484,7 +498,7 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             "run_status": run_status, "failure_cause": cause, "error": why,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
-            **run_lost(runs_root, run_id),
+            **run_lost(runs_root, run_id), **({"cost_capped": True} if capped else {}),
             # The puzzle page needs no setup to speak of, and the password match is no grading phase.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
                                   error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
@@ -517,7 +531,8 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             "mean_seconds": round(sum(r["seconds"] for r in finished) / n, 2) if n else None if results else 0.0,
             "steps_without_usage": sum(r["steps_without_usage"] for r in results),
-            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results), **lost_summary(results)}
+            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results), **lost_summary(results),
+            **unpriced_summary(results)}
 
 
 def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dict[str, Any]]:
@@ -542,11 +557,9 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     cap = args.max_cost_usd
     if cap is None:
         try:
-            cap = float(os.environ.get("MAX_RUN_COST_USD") or DEFAULT_CAP_USD)
-        except ValueError:
-            parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
-    if not math.isfinite(cap) or cap < 0:
-        parser.error("the cost cap must be 0 (no cap) or a positive number. Nothing ran.")
+            cap = usd(os.environ.get("MAX_RUN_COST_USD") or str(DEFAULT_CAP_USD))
+        except argparse.ArgumentTypeError as exc:
+            parser.error(f"MAX_RUN_COST_USD {exc}. Nothing ran.")
     try:
         passwords = load_site(Path(args.site))
     except (WebGamesError, OSError, ValueError, KeyError) as exc:
@@ -594,18 +607,20 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 stopped = True
                 lost = lost_stop(results)
                 known = sum(_amount(r.get("cost_usd")) or 0.0 for r in results)
-                print(f"::warning::cost cap ${cap:.2f} reached after ${known:.2f}{lost_words(lost)}; "
+                print(f"::warning::cost cap ${cap:.2f} reached after {total_cost_text(results, known, 2)}{lost_words(lost)}; "
                       f"stopping before task {task['task_id']}")
                 break
             with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
                 result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),
                                  max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
-                                 gemini_base_url=args.gemini_base_url, run=run)
+                                 gemini_base_url=args.gemini_base_url, run=run,
+                                 cap_usd=task_cap(args.max_task_cost_usd, cap, spent))
+            charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
-            print(f"{result['status'].upper()} {task['task_id']} ${result['cost_usd']:.3f} {result['seconds']}s", flush=True)
+            print(f"{result['status'].upper()} {task['task_id']} {cost_text(result)} {result['seconds']}s", flush=True)
         finished = True
     finally:
         save(complete=finished, ended=True)
@@ -661,8 +676,9 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=m.checked_base_url,
                       help="Gemini endpoint for the task runs; empty = Google's. Plain http only for loopback")
-    runp.add_argument("--max-cost-usd", type=float, default=None,
+    runp.add_argument("--max-cost-usd", type=usd, default=None,
                       help=f"stop starting tasks past this spend (default $MAX_RUN_COST_USD, else {DEFAULT_CAP_USD}; 0 = no cap)")
+    add_task_cap_flag(runp)
     runp.add_argument("--operon-python", default=sys.executable)
     runp.add_argument("--out-dir", default=".var/bench")
     add_list_flag(runp)

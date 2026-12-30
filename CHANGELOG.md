@@ -11,6 +11,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Added
+- The API compares two ended runs side by side (answer, steps, time, cost, what was changed and where the steps
+  differ) and downloads the comparison with both runs' cleaned files (KAN-640).
 - The API and schedules can switch Operon's abilities on or off for one task (`abilities`), without changing the
   server's settings (KAN-639).
 - **Tools** on the Run room home page lists those abilities with a switch for each; the choice is kept on that device,

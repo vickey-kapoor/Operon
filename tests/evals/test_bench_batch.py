@@ -1090,3 +1090,11 @@ def test_kan_510_an_old_name_passed_in_code_sets_the_new_one(kind) -> None:
     for old, new in bench_runner.GEMINI_ALIASES.items():
         env = bench_runner.benchmark_env(kind, extra={}, runs_root=None, model="", gemini_model=old, done_check=False)
         assert env["GEMINI_MODEL"] == env[f"OPERON_{kind.upper()}_MODEL"] == new
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-1"])
+def test_kan_507_a_batch_cap_that_would_not_cap_is_refused(monkeypatch, capsys, value: str) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("osworld cap=8"))
+    with pytest.raises(SystemExit) as refused:
+        bench_batch.main(["--max-total-usd", value, "--github-output", "", "--summary", ""])
+    assert refused.value.code == 2 and "0 or a number above 0" in capsys.readouterr().err

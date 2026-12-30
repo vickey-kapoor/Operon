@@ -296,7 +296,7 @@ class Site:
         return done is not None and done.returncode == 0
 
     def remove(self) -> None:
-        done = self._docker("rm", "-f", CONTAINER, timeout=120)
+        done = self._docker("rm", "-f", "-v", CONTAINER, timeout=120)
         if done is None:
             print("::warning::could not remove the site container", flush=True)
 

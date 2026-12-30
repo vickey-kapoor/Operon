@@ -124,8 +124,11 @@ def test_the_task_cap_reaches_the_runner_only_when_typed(file: str) -> None:
 
 
 def test_every_cleanup_removes_a_containers_volumes_too() -> None:
-    files = [*WORKFLOWS.glob("*.yml"), ROOT / "scripts" / "waa-vm" / "waa.sh"]
-    found = [(p.name, m.group(0)) for p in files
-             for m in re.finditer(r"docker rm\b[^\n]*", p.read_text(encoding="utf-8"))]
-    assert {name for name, _ in found} >= {"osworld-bench.yml", "osworld-full-bench.yml", "sanity.yml", "waa.sh"}
-    assert not [f for f in found if not re.match(r"docker rm -f -v(\s|$)", f[1])]
+    files = [*WORKFLOWS.glob("*.yml"), ROOT / "scripts" / "waa-vm" / "waa.sh", *(ROOT / "evals").glob("*.py")]
+    # Both spellings: the shell's "docker rm ..." and an argument list, ["docker", "rm", ...] or _docker("rm", ...).
+    rm = re.compile(r"""docker(?: rm\b|["']?\s*[,(]\s*["']rm["'])[^\n]*""")
+    found = [(p.name, m.group(0)) for p in files for m in rm.finditer(p.read_text(encoding="utf-8"))]
+    assert {name for name, _ in found} >= {"osworld-bench.yml", "osworld-full-bench.yml", "sanity.yml", "waa.sh",
+                                          "webarena.py", "osworld_v2.py"}
+    volumes_too = re.compile(r"""docker(?: rm -f -v(\s|$)|["']?\s*[,(]\s*["']rm["'],\s*["']-f["'],\s*["']-v["'])""")
+    assert not [f for f in found if not volumes_too.match(f[1])]

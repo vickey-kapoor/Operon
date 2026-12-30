@@ -87,6 +87,7 @@ from evals.bench_runner import (
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
     PLANNER_MODELS,  # the planner= allow-list (KAN-516)
     current_gemini_model,
+    usd,
 )
 
 KINDS = ("grounding", "osworld", "mind2web", "webarena", "webgames")
@@ -433,7 +434,7 @@ def summary_markdown(cells: list[Cell], max_total_usd: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--max-total-usd", type=float, default=DEFAULT_MAX_TOTAL_USD, help="batch cost cap (0: none)")
+    parser.add_argument("--max-total-usd", type=usd, default=DEFAULT_MAX_TOTAL_USD, help="batch cost cap (0: none)")
     parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY", ""), help="owner/name, for pr= cells")
     parser.add_argument("--github-output", default=os.getenv("GITHUB_OUTPUT"), help="write the matrices here")
     parser.add_argument("--summary", default=os.getenv("GITHUB_STEP_SUMMARY"), help="append the batch table here")

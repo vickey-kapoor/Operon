@@ -305,7 +305,11 @@ def test_a_dry_run_signs_in_and_reads_the_vm_but_changes_nothing() -> None:
     assert proof["if"] == "inputs.dry_run == 'true'"
     assert proof["run"] == ('gcloud compute instances describe "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" '
                             "--format='value(status)'")
-    reached_by_a_dry_run = [s for s in steps if "inputs.dry_run != 'true'" not in str(s.get("if", ""))]
+    # Only the plain guard keeps a step out of a dry run; the one other form is the last step's, pinned whole.
+    stop = _step(steps, "Stop the VM when the start did not finish")
+    assert stop["if"] == ("(failure() || cancelled()) && inputs.dry_run != 'true' && "
+                          "steps.google.outcome == 'success'")
+    reached_by_a_dry_run = [s for s in steps if s.get("if") != "inputs.dry_run != 'true'" and s is not stop]
     summary = _step(steps, "Dry run: keys and sign-in checked, nothing started")
     assert [s.get("name") or "auth" for s in reached_by_a_dry_run] == [
         "Check the keys (and the runner token outside a dry run)", "auth", proof["name"], summary["name"]], names
@@ -625,7 +629,7 @@ def _run_at(tmp_path: Path, uptime: str | None, max_minutes: str = "840") -> tup
     ("600.50", "840", "840"), ("5400.00", "840", "840"),  # 90 minutes up: all 840 still fit
     ("5401.00", "840", "839"), ("36000.00", "840", "330"), ("36000.00", "0200", "200"), ("53100.99", "870", "45"),
 ])
-def test_a_late_second_approve_lowers_the_time_limit(tmp_path: Path, uptime: str, asked: str, given: str) -> None:
+def test_a_late_start_of_the_vm_job_lowers_the_time_limit(tmp_path: Path, uptime: str, asked: str, given: str) -> None:
     done, said = _run_at(tmp_path, uptime, asked)
     assert done.returncode == 0 and said == given, done.stdout + done.stderr
     assert ("::notice::" in done.stdout) is (int(given) < int(asked))

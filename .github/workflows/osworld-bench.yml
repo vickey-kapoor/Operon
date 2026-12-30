@@ -350,7 +350,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "The VM start did not finish, so this run is cancelled: the waiting job may never get a runner." >> "$GITHUB_STEP_SUMMARY"
+          echo "The VM did not start (a failed start or a rejected Approve), so this run is cancelled: the waiting job would never get a runner." >> "$GITHUB_STEP_SUMMARY"
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)

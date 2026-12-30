@@ -6,7 +6,7 @@
 # scripts/waa-vm/waa.sh). Machine time only, no model call, and the task inputs are ignored.
 # task=run: runs `python -m evals.waa` on a copy of that image.
 #
-# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then the image or task job,
+# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm and the image or task job,
 # then stop-vm. start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
 # One Approve click in the `paid-runs` environment (KAN-282, KAN-471): start-vm and the job on the VM wait for it at the
 # same time. The VM (about $0.20 an hour) bills from the click, and the job starts as soon as start-vm's runner is
@@ -142,8 +142,7 @@ jobs:
           echo "bench job timeout: $minutes minutes"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
       # A label only this run's one-job runner has (KAN-471: picked here, so the job on the VM can wait for it while
-      # start-vm still runs). run_id and run_attempt belong to the caller when this is a batch cell, so several cells
-      # share them and the id is public: the random part keeps cells apart and unguessable.
+      # start-vm still runs). The run id is public: the random part keeps the label unguessable.
       - name: Pick this run's runner label
         id: label
         run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
@@ -290,8 +289,8 @@ jobs:
           retention-days: 14
 
   # KAN-471: the job on the VM is approved by the same click as start-vm and queues for start-vm's runner. When the
-  # start fails, no runner comes, so the run cancels itself. Only when this file was started directly: a
-  # benchmark.yml batch has other paid cells running, which a cancel would end too.
+  # start fails, no runner comes, so the run cancels itself. Only when this file was started directly, the one way
+  # it is started today: a caller's run may have other paid jobs, which a cancel would end too.
   cancel-if-start-failed:
     name: Cancel the run when the VM did not start
     needs: [check, start-vm]
@@ -307,7 +306,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "The VM start did not finish, so this run is cancelled: the waiting job may never get a runner." >> "$GITHUB_STEP_SUMMARY"
+          echo "The VM did not start (a failed start or a rejected Approve), so this run is cancelled: the waiting job would never get a runner." >> "$GITHUB_STEP_SUMMARY"
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)

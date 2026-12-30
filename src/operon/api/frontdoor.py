@@ -636,13 +636,34 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
     return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
 
 
+# How long a read of an ended run waits for the queued writes (seconds).
+FLUSH_TIMEOUT_S = 5.0
+
+
+async def _read_run(loop, record) -> tuple[list[dict[str, Any]], step_feed.FeedContext, run_state.Evidence]:
+    """The run's steps, their feed context and the state evidence, never older than the record's status (KAN-636).
+
+    A run is marked ended while its last step's row may still be queued, and it can end while these reads run in
+    a thread. So an ended run is read after the queued writes, and a run that ended during the read is read again."""
+    while True:
+        ended = record.status in TERMINAL
+        if ended:
+            try:  # the writer is shared by every run: a stuck write must not hold up this answer
+                await asyncio.wait_for(bg_writer.flush(), FLUSH_TIMEOUT_S)  # flush shields the writes
+            except TimeoutError:
+                logger.warning("Run %s: its writes are not done; reading what is on disk", record.run_id)
+        steps, feed = await asyncio.to_thread(_steps_and_feed, loop, record.run_id)  # KAN-192: reads the run folder
+        evidence = await asyncio.to_thread(_state_evidence, loop, record, feed.environment)
+        if ended or record.status not in TERMINAL:
+            return steps, feed, evidence
+
+
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive=False)
-    steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
+    steps, feed, evidence = await _read_run(loop, record)
     if record.status in TERMINAL:
         _mark_finished(run_id)
     environment = feed.environment  # resolved in the thread already
-    evidence = await asyncio.to_thread(_state_evidence, loop, record, environment)
     latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     return {
         "run_id": record.run_id,
@@ -1267,11 +1288,11 @@ async def settle_run(run_id: str, *, timeout_s: float | None = None) -> bool:
 async def build_report(run_id: str) -> dict[str, Any]:
     """A short result report: outcome, what it did, what the person approved or did."""
     loop, record = await _require_run(run_id, drive=False)
-    if record.status in TERMINAL:
+    ended = record.status in TERMINAL
+    if ended:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
-    steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
-    evidence = await asyncio.to_thread(_state_evidence, loop, record, feed.environment)
+    steps, feed, evidence = await _read_run(loop, record)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1288,6 +1309,8 @@ async def build_report(run_id: str) -> dict[str, Any]:
     final_rows = [step for step in steps if step["checked_by"] != "retried"]
     retries = len(steps) - len(final_rows)
     cost, step_table = await asyncio.to_thread(_cost_and_step_table, run_id, final_rows, duration)  # KAN-192
+    if not ended and record.status in TERMINAL:
+        return await build_report(run_id)  # KAN-636: it ended during the read, so settle its writes and read again
     failed_steps = sum(1 for step in final_rows if not step["ok"])
     outcome = outcome_label(record)
     approvals = getattr(record, "approval_count", 0)

@@ -218,7 +218,7 @@ def test_an_unknown_result_counts_as_failed(tmp_path: Path) -> None:
 
 
 @needs_bash
-@pytest.mark.parametrize("bad", ["failure", "cancelled"])
+@pytest.mark.parametrize("bad", ["failure", "cancelled", "abandoned"])
 def test_failure_and_cancelled_still_count_as_failed(tmp_path: Path, bad: str) -> None:
     calls = _run_report(tmp_path, f"success {bad} skipped", main_sha="abc123")
     assert sum(c.startswith("issue create") for c in calls) == 1

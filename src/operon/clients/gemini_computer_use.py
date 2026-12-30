@@ -25,7 +25,8 @@ from operon.models.usage import ModelUsage, estimate_usage_cost, price_date
 
 logger = logging.getLogger(__name__)
 
-# The request sets no maxOutputTokens, so a lost call can have billed the models' whole output limit (thoughts included).
+# The request sets no maxOutputTokens, so a lost call can have billed the model's whole output limit (thoughts included).
+# 65,536 is Gemini 3.6 Flash's: https://ai.google.dev/gemini-api/docs/models/gemini-3.6-flash
 _MAX_OUTPUT_TOKENS = 65_536
 
 # KAN-574: the model the calls of this context go to, in place of the client's own. Context-local, so runs that

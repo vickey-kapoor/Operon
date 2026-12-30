@@ -324,6 +324,14 @@ const later = () => sent(() => { $("schedule-at").value = "2999-01-04T08:00"; ct
   ctx.showHome();
   await load({ browser: { default: "luna", add_key: add, options: choice("luna", [g, luna]).options }, desktop: null });
   out.saved_default_no_key = [$("model-select").value, line(), $("set-model-gone").textContent];
+  // The saved model is the desktop's own default, offered nowhere else: a browser task says it is passed over.
+  ctx.settings.model = "big";
+  ctx.showHome();
+  await load(BOTH);
+  const inBrowser = [$("model-select").value, line()];
+  env("desktop");
+  out.saved_for_desktop_only = [inBrowser, [$("model-select").value, line()]];
+  env("browser");
   console.log(JSON.stringify(out));
 })();
 """
@@ -488,3 +496,9 @@ def test_a_saved_default_without_a_key_is_not_said_to_be_replaced(out: dict) -> 
     value, line, settings = out["saved_default_no_key"]
     assert value == "luna" and settings == "Luna has no key saved."
     assert line == [False, "Luna has no key saved. To use GPT, add its key, then restart Operon."]
+
+
+def test_a_saved_model_the_other_kind_of_task_has_is_said_to_be_passed_over(out: dict) -> None:
+    browser, desktop = out["saved_for_desktop_only"]
+    assert browser == ["lite", [False, "Big is not offered for browser tasks, so the default is used."]]
+    assert desktop == ["big", [True, ""]]

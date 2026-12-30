@@ -1144,11 +1144,14 @@
   }
 
   // The line under the picker: why the saved model is not the one shown, then about the one shown.
-  function modelNote(choice, picked) {
+  function modelNote(env, choice, picked) {
     var picks = pickedModel && offers(choice, pickedModel);
     // "Run again" of a task on that same model says it in its own note.
     var said = again && again.run.model && !again.run.model.offered && again.run.model.id === settings.model;
-    return [picks || said ? "" : savedGone([choice]), shownNote(picked)].filter(Boolean).join(" ");
+    // It can also be usable for the other kind of task only: a model set as that one's default.
+    var passed = savedGone([choice]) || (settings.model && !optionOf(choice, settings.model)
+      ? modelName(settings.model) + " is not offered for " + env + " tasks, so the default is used." : "");
+    return [picks || said ? "" : passed, shownNote(picked)].filter(Boolean).join(" ");
   }
 
   // About the model shown: how to add its key when it cannot be used, else that it works from the screen only.
@@ -1167,7 +1170,7 @@
   function renderModelOption(env) {
     var choice = choiceFor(env);
     $("model-opt").hidden = !choice;
-    showNote("model-note", choice ? modelNote(choice, optionOf(choice, taskModel(env))) : "");
+    showNote("model-note", choice ? modelNote(env, choice, optionOf(choice, taskModel(env))) : "");
     if (!choice) return;
     fillSelect($("model-select"), choice.options.map(function (o) {
       var item = modelItem(o);

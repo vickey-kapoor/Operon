@@ -488,6 +488,12 @@ def test_the_terminal_keeps_the_joiners_of_emoji_and_persian_text() -> None:
     assert joined in text and "a\\u200bb\\u200ec" in text  # other invisible characters stay written out
 
 
+def test_the_card_keeps_the_joiners_of_emoji_and_persian_text() -> None:
+    joined = "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"
+    text = frontdoor.format_report(_report(_gave_up(f"{GAVE_UP_PREFIX}{joined} a\u200bb")))
+    assert joined in text and "a\\u200bb" in text and "\\u200d" not in text and "\\u200c" not in text
+
+
 def test_the_terminal_prints_a_quoted_reason_once() -> None:
     whole = frontdoor.format_report(_report(_gave_up(f"{GAVE_UP_PREFIX}The **shop** is shut.")))
     assert whole.count("shop") == 1 and "Why:" not in whole and "Last word:" not in whole

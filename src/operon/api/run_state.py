@@ -222,7 +222,8 @@ def _quoted(text: str) -> tuple[str, bool]:
     """The model's words as the card may quote them, and whether they were cut: secrets masked, no markdown
     marks, one line, hidden characters written out. Empty when nothing of them may be shown."""
     plain = " ".join(shown_answer(mask_for_api(text)).split())
-    plain = show_hidden(mask_for_api(plain) or "")  # again: taking marks out can put a secret back together
+    # Masked again: taking marks out can put a secret back together. Emoji and Persian text need the two joiners.
+    plain = show_hidden(mask_for_api(plain) or "", keep="\u200c\u200d")
     if not says_more_than_secrets(plain):
         return "", False
     if len(plain) <= _QUOTE_LIMIT:

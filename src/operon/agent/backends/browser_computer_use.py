@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from operon.agent import structure
 from operon.agent import tools as _tools
 from operon.agent._agent_utils import collect_latest_usage
 from operon.agent.actions import zoom as _zoom
@@ -60,12 +61,13 @@ from operon.clients.gemini_computer_use import (
     GeminiComputerUseError,
     GeminiPromptBlockedError,
     current_model_override,
+    use_declarations,
     use_model,
 )
 from operon.core.answer_text import safe_cut
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import saved_json, saved_text
-from operon.core.settings import get_settings
+from operon.core.settings import get_settings, in_task_settings
 from operon.core.text_parts import join_text_parts
 from operon.core.untrusted import is_marked_fetch, mark, mark_focus_titles
 from operon.models.capture import CaptureFrame
@@ -329,19 +331,50 @@ class BrowserComputerUseBackend(AgentBackend):
     def prompt_texts(self) -> dict[str, str]:
         return {
             "template": self._prompt_template,
-            "skills": self._skill_text,
+            "skills": self._skills(),
             "retry": self._retry_suffix,
             "hints_heading": self._hint_text([("{note}", "")]),
             "task_suffix": task_suffix(get_settings()),
             "batch": batch_instruction(),
             "plan": plan_prompt_text(running_plan_on(), None),
             "tools": tool_text({
-                "functions": getattr(self.client, "function_declarations", None),
+                "functions": self._task_declarations() or getattr(self.client, "function_declarations", None),
                 "environment": getattr(self.client, "environment", None),
                 "excluded": getattr(self.client, "excluded_predefined_functions", None),
             }),
             **({"ask_user": ask_user_instruction()} if ask_user_on() else {}),
         }
+
+    # KAN-639: what the settings decide is built once for the server, and again on each use inside a task's own.
+
+    @property
+    def zoom(self) -> _zoom.ZoomSettings:
+        return _zoom.zoom_settings() if in_task_settings() else self._zoom
+
+    @zoom.setter
+    def zoom(self, value: _zoom.ZoomSettings) -> None:
+        self._zoom = value
+
+    def _skills(self) -> str:
+        if not in_task_settings():
+            return self._skill_text
+        controls = structure.structure_skill_text() if structure.structure_enabled() else ""
+        return _tools.skill_text(_tools.enabled_tools()) + controls
+
+    def _task_declarations(self) -> list[dict[str, Any]] | None:
+        """The custom tools a task with its own settings is offered, in the order they are built for the server
+        (``build_browser_services``, then ``__init__``); None outside one."""
+        built = getattr(self.client, "function_declarations", None)
+        if not in_task_settings() or not isinstance(built, list):
+            return None
+        switched = {*_tools.TOOL_NAMES, *structure.STRUCTURE_TOOL_NAMES, GIVE_UP, ASK_USER}
+        return [
+            *(d for d in built if d.get("name") not in switched),
+            *_tools.function_declarations(_tools.enabled_tools()),
+            *(structure.function_declarations() if structure.structure_enabled() else []),
+            GIVE_UP_FUNCTION,
+            *([GEMINI_DECLARATION] if ask_user_on() else []),
+        ]
 
     @property
     def model_label(self) -> str | None:
@@ -361,7 +394,7 @@ class BrowserComputerUseBackend(AgentBackend):
 
     async def perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
         # KAN-625: every call of the step goes to the run's own model; the stuck model's calls override it inside.
-        with use_model(state.model):
+        with use_model(state.model), use_declarations(self._task_declarations()):
             return await self._perceive(screenshot, state)
 
     async def _perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
@@ -1043,7 +1076,7 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + ask_user_instruction() + plan_prompt_text(
+        ) + self._skills() + task_suffix(get_settings()) + batch_instruction() + ask_user_instruction() + plan_prompt_text(
             running_plan_on(), state
         ) + task_files_note(state) + earlier_task_note(state)
 

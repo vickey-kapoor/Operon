@@ -31,11 +31,13 @@ import logging
 import math
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -664,8 +666,134 @@ _lock = threading.Lock()
 _cached: tuple[tuple[str | None, ...], Settings] | None = None
 
 
+# KAN-639: the fields one task may have its own value of, one for each on/off ability. Never the trust gate, a
+# limit, a key, a model address, the permission mode or a file root.
+TASK_FIELDS = frozenset({
+    "ask_user", "batch_hint", "browser_profile", "change_note", "done_check", "done_proof", "focus_guard",
+    "fresh_look", "intent_check", "lessons", "loop_flag", "running_plan", "secrets", "settle_detect",
+    "smart_capture", "structure", "structure_read", "stuck_model", "subtask_planner", "task_files", "tools", "zoom",
+})
+
+
+# The switches that stop or pause an action: a task may add one, never take away one the server has on.
+TASK_GUARDS = ("focus_guard", "fresh_look", "intent_check")
+# The switches that start calls to another model, with its company and the setting that names it.
+HELPER_MODELS = {
+    "subtask_planner": ("anthropic", "subtask_planner_model"),
+    "done_check": ("gemini", "done_check_model"),
+    "intent_check": ("gemini", "intent_check_model"),
+    "lessons": ("gemini", "lesson_model"),
+}
+
+
+def _priced(company: str, model: str) -> bool:
+    from operon.models.catalog import catalog
+    from operon.models.usage import price_date
+
+    return catalog().price(company, model.strip().lower(), price_date()) is not None
+
+
+def stuck_model_problem(model: str) -> str | None:
+    """OPERON_STUCK_MODEL must be a priced Gemini model: an unpriced one would count $0 against the dollar cap."""
+    if not model or model.startswith("gemini-") and _priced("gemini", model):
+        return None
+    return f"OPERON_STUCK_MODEL={model!r} is not a Gemini model with a price in the model catalog"
+
+
+def task_setting_problem(server: Settings, changes: Mapping[str, Any]) -> str | None:
+    """Why a task must not have ``changes`` (fields of :data:`TASK_FIELDS`) over ``server``, or None (KAN-639)."""
+    from operon.agent.actions import zoom
+    from operon.agent.tools import RUN_SHELL, enabled_tools, unknown_tools
+
+    for name, value in changes.items():
+        kind = Settings.model_fields[name].annotation
+        assert kind is not None  # every setting is typed
+        try:
+            TypeAdapter(kind).validate_python(value, strict=True)
+        except ValidationError:
+            return f"{name} cannot be {value!r}: that is not the kind of value this setting takes"
+        if name == "zoom" and value not in zoom.MODES:
+            return f"zoom cannot be {value!r}: it is one of {', '.join(sorted(zoom.MODES))}"
+        if name == "tools" and value is not None and (unknown := unknown_tools(value)):
+            return f"tools cannot name {', '.join(unknown)}: Operon has no such tool"
+        if value == getattr(server, name):
+            continue
+        if name in TASK_GUARDS and not value:
+            return f"a task cannot switch off {name}, which this computer has on"
+        if name == "browser_profile" and value:
+            return "a task cannot switch on browser_profile, which this computer has off"
+        if name == "secrets" and value and not server.trust_gate:
+            return "a task cannot switch on secrets while the trust gate is off"
+        if name == "tools" and not server.trust_gate and value is not None and RUN_SHELL in enabled_tools(value):
+            if RUN_SHELL not in enabled_tools("on" if server.tools is None else server.tools):
+                return "a task cannot switch on run_shell while the trust gate is off"
+        if name in HELPER_MODELS and value:
+            company, setting = HELPER_MODELS[name]
+            if not _priced(company, model := getattr(server, setting)):
+                return f"{name} would call {model!r}, which Operon has no price for, so no dollar limit could count it"
+        if name == "stuck_model" and (problem := stuck_model_problem(value)):
+            return problem
+    return None
+
+
+class _TaskSettings:
+    """One scope's changes, and the settings they last made."""
+
+    def __init__(self, changes: dict[str, Any]) -> None:
+        self.changes = changes
+        self.made: tuple[Settings, Settings] | None = None  # (the server's, with the changes)
+
+    def over(self, server: Settings) -> Settings:
+        made = self.made
+        if made is None or made[0] is not server:
+            made = self.made = (server, server.model_copy(update=self.changes))
+        return made[1]
+
+
+_task: ContextVar[_TaskSettings | None] = ContextVar("operon_task_settings", default=None)
+
+
+@contextmanager
+def task_settings_scope(changes: Mapping[str, Any]) -> Iterator[None]:
+    """Inside, ``get_settings()`` has ``changes`` (field name -> parsed value) over the server's settings (KAN-639).
+    Context-local: child tasks and ``asyncio.to_thread`` see it, other tasks do not. Refuses a field outside
+    :data:`TASK_FIELDS`, and whatever :func:`task_setting_problem` names."""
+    refused = sorted(set(changes) - TASK_FIELDS)
+    if refused:
+        raise ValueError(f"a task cannot have its own {', '.join(refused)}")
+    if problem := task_setting_problem(_server_settings(), changes):
+        raise ValueError(problem)
+    outer = _task.get()
+    token = _task.set(_TaskSettings({**(outer.changes if outer else {}), **changes}))
+    try:
+        yield
+    finally:
+        _task.reset(token)
+
+
+@contextmanager
+def server_settings_scope() -> Iterator[None]:
+    """Inside, no task's own settings apply: for what outlives a task, such as a loop or a machine."""
+    token = _task.set(None)
+    try:
+        yield
+    finally:
+        _task.reset(token)
+
+
+def in_task_settings() -> bool:
+    return _task.get() is not None
+
+
 def get_settings() -> Settings:
-    """The current settings, re-parsed only when one of their variables changed."""
+    """The current settings: the server's, with a task's own changes inside ``task_settings_scope``."""
+    task = _task.get()
+    server = _server_settings()
+    return server if task is None else task.over(server)
+
+
+def _server_settings() -> Settings:
+    """The server's settings, re-parsed only when one of their variables changed."""
     global _cached
     key = tuple(os.environ.get(name) for name in _ENV_NAMES)
     cached = _cached

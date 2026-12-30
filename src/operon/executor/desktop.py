@@ -16,7 +16,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
 from uuid import uuid4
 
 import mss
@@ -169,10 +169,17 @@ def _sample_box(virtual: dict, x: int, y: int, radius: int) -> dict[str, int]:
 _NOTCH_GAP_S = 0.03
 
 
-def _off_corner(x: int, y: int) -> tuple[int, int]:
+@overload
+def _off_corner(x: int, y: int) -> tuple[int, int]: ...
+@overload
+def _off_corner(x: int | None, y: int | None) -> tuple[int | None, int | None]: ...
+def _off_corner(x: int | None, y: int | None) -> tuple[int | None, int | None]:
     """Where to put the pointer for an input aimed at (x, y): one pixel in from a screen corner, else (x, y) itself.
     pyautogui refuses every call while the pointer is in a corner (a person's emergency stop) and cannot tell who put
-    it there, so Operon never does (KAN-494). A point past the edge counts where the OS would stop the pointer."""
+    it there, so Operon never does (KAN-494). A point past the edge counts where the OS would stop the pointer.
+    No point (None) stays no point: pyautogui then uses the pointer where it is."""
+    if x is None or y is None:
+        return x, y
     corners = list(getattr(pyautogui, "FAILSAFE_POINTS", ()))
     if not corners or (0 < x < max(cx for cx, _ in corners) and 0 < y < max(cy for _, cy in corners)):
         return x, y

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from evals import sanity as s
 from evals import sanity_app as a
@@ -44,12 +45,12 @@ class FakeElement:
     def inner_text(self) -> str:
         if self.css == "#status-pill":
             return self.page.pill or a.ENDINGS.get(self.page.status, "Working")
-        return "step 2" if self.css == "#step-counter" and self.page.counts else ""
+        return "Show 2 steps" if self.css == "#steps-fold" and self.page.counts else ""
 
     def evaluate(self, _script: str) -> int:
         return self.page.shown_bytes
 
-    def click(self) -> None:
+    def click(self, timeout: float | None = None) -> None:
         if self.css == "#send":
             self.page.save("waiting_for_user" if self.page.waits else "running")
         if self.css == a.SELECTORS["confirm"][0]:
@@ -57,7 +58,13 @@ class FakeElement:
             self.page.waits -= 1
             self.page.save("waiting_for_user" if self.page.waits else "running")
         if self.css == "#stop-run":
-            assert self.page.accepts, "Stop asks 'Stop this run?': nobody said OK"
+            self.page.asked = True
+        if self.css == "#stop-yes":
+            if self.page.ends_first:  # the run ends between the two presses, and the buttons go with it
+                assert timeout == a.STOP_ASK_MS, "the second press does not wait the page's whole timeout"
+                self.page.save("succeeded")
+                raise PlaywrightError("no such button")
+            assert self.page.asked, "the page asks before it stops: Stop was not pressed"
             self.page.save("cancelled")
 
     def fill(self, value: str) -> None:
@@ -77,14 +84,16 @@ class FakePage:
     """The app's page as the driver sees it. ``frame`` 0: the live picture never appears."""
 
     def __init__(self, job: dict, *, frame: int = 100, shown: int | None = None, counts: bool = True,
-                 pill: str = "", ends_after: int = 3, waits: int = 0) -> None:
+                 pill: str = "", ends_after: int = 3, waits: int = 0,
+                 ends_first: bool = False) -> None:
         self.job, self.frame, self.counts, self.pill, self.ends_after = job, frame, counts, pill, ends_after
         self.draws = True
+        self.ends_first = ends_first
         self.confirms = 0
         self.shown_bytes = frame if shown is None else shown
         self.typed: dict[str, str] = {}
         self.handlers: dict = {}
-        self.status, self.ticks, self.accepts = "", 0, False
+        self.status, self.ticks, self.asked = "", 0, False
         self.waits = waits
         self.url = f"http://127.0.0.1:1/app/runs/{RUN_ID}"
 
@@ -100,8 +109,7 @@ class FakePage:
         self.handlers[event] = handler
 
     def goto(self, url: str) -> None:
-        dialog = type("Dialog", (), {"accept": lambda _: setattr(self, "accepts", True)})()
-        self.handlers["dialog"](dialog)
+        pass
 
     def locator(self, css: str) -> FakeElement:
         return FakeElement(self, css)
@@ -158,6 +166,11 @@ def test_at_the_time_limit_the_driver_presses_stop_in_the_page(tmp_path: Path) -
     seen, page = watched(tmp_path, timeout_s=0.05, ends_after=10_000)
     assert seen["timed_out"] and page.status == "cancelled"
     assert a.judge(seen)["ending"]["ok"]
+
+
+def test_a_run_that_ends_between_stop_and_stop_task_is_not_a_missing_button(tmp_path: Path) -> None:
+    seen, _ = watched(tmp_path, timeout_s=0.05, ends_after=10_000, ends_first=True)
+    assert seen["timed_out"] and a.judge(seen)["ending"]["ok"], a.judge(seen)["ending"]
 
 
 @pytest.mark.parametrize(("setting", "kind", "waits", "confirms"), [

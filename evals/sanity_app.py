@@ -44,11 +44,12 @@ SELECTORS: dict[str, tuple[str, str | None, str]] = {
     "start": ("#send", "button", "Start"),
     "start_error": ("#home-error", None, ""),
     "stop": ("#stop-run", "button", "Stop"),
+    "stop_yes": ("#stop-yes", "button", "Stop task"),  # Stop asks in place first
     # The yes of the card for the model's own confirmation; a gate's card says "Approve" or "Yes".
     "confirm": (".approve-card:not(.blocked) button.btn-approve", "button", "Continue"),
     "status": ("#status-pill", None, ""),
-    "step_counter": ("#step-counter", None, ""),
-    "steps": ("#steps > *", None, ""),
+    "steps_fold": ("#steps-fold", None, ""),  # "Show 4 steps" once the task is over
+    "steps": ("#steps .step-row", None, ""),
     "picture": ("#live-img", "img", "Live view of the run"),
 }
 CHECKS = ("starts", "progress", "live_picture", "ending")
@@ -59,6 +60,7 @@ WIDTH, HEIGHT = 1440, 900  # the page's window and its video
 PAGE_TIMEOUT_MS = 30_000
 SERVER_START_S = 120.0
 STOP_WAIT_S = 90.0
+STOP_ASK_MS = 5_000  # the second press; the buttons are gone if the run ended first
 ENDING_WAIT_S = 20.0
 POLL_MS = 250
 MAX_AUTO_CONFIRMS = 10  # per run, as operon.cli's _MAX_AUTO_CONFIRMS
@@ -210,7 +212,7 @@ def read_text(page: Any, name: str) -> str:
 
 def steps_shown(page: Any) -> bool:
     css = SELECTORS["steps"][0]
-    return bool(re.search(r"\d", read_text(page, "step_counter"))) or any(
+    return bool(re.search(r"\d", read_text(page, "steps_fold"))) or any(
         row.is_visible() for row in page.locator(css).all())
 
 
@@ -283,7 +285,6 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
     sizes: set[int] = set()
 
     page.on("websocket", on_socket)
-    page.on("dialog", lambda dialog: dialog.accept())  # "Stop this run?": a person says OK
     try:
         run_id = press_start(page, base, key, job)
     except PlaywrightError as exc:
@@ -341,8 +342,10 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
         pressed_at = saved_run(job, run_id).get("step_count") or 0
         try:
             find(page, "stop").click()
+            find(page, "stop_yes").click(timeout=STOP_ASK_MS)
         except PlaywrightError:
-            problems.append("there was no Stop button to press at the time limit")
+            if ended(job, run_id) is None:  # a run that ended meanwhile takes both buttons with it
+                problems.append("there was no Stop button to press at the time limit")
         end = time.monotonic() + STOP_WAIT_S
         while (status := ended(job, run_id)) is None and time.monotonic() < end:
             time.sleep(POLL_MS / 1000)

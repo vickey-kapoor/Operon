@@ -46,7 +46,7 @@ def test_how_a_task_ended_reads_the_same_everywhere(
             expect(page.locator("#again-btn")).to_be_visible(timeout=60_000)
             expect(page.locator("#again-btn")).to_have_text(again)
             if headline is not None:
-                expect(page.locator("#headline-text")).to_have_text(headline)
+                expect(page.locator("#ended-answer" if ending == "answer" else "#run-live")).to_have_text(headline)
 
             rows = page.locator("#steps .step-row")
             expect(rows).to_have_count(2, timeout=15_000)
@@ -59,12 +59,12 @@ def test_how_a_task_ended_reads_the_same_everywhere(
                     expect(rows.last.locator(cls)).to_have_count(0)
 
             page.locator("#replay-btn").click()
+            page.locator("#replay-play").click()  # it starts by itself: pause
             page.locator("#replay-next").click()
             expect(page.locator("#replay-label")).to_have_text(label)
-            if line:
-                expect(page.locator("#replay-answer")).to_have_text(line)
-            else:
-                expect(page.locator("#replay-answer")).to_be_hidden()
+            expect(page.locator("#ended")).to_be_visible()  # how it ended stays beside the replay
+            if ending == "answer":
+                expect(page.locator("#ended-answer")).to_have_text(ANSWER)
             page.keyboard.press("Escape")
 
             page.locator("#report-btn").click()

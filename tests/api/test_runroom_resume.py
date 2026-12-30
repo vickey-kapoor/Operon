@@ -24,7 +24,8 @@ function between(a, b) {
 const code = between("  function ApiError", "  function detailText")
   + between("  // ---- runs a restart interrupted", "  // ---- files or a folder")
   + between("  function pillFor(", "  function renderRun(")
-  + between("  var CATEGORY_WORDS", "  function refreshNow()");
+  + between("  var CATEGORY_WORDS", "  function refreshNow()")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 
 function el(tag, cls, text) {
   let own = text || "";
@@ -41,7 +42,7 @@ function el(tag, cls, text) {
 }
 function all(n) { return n.children.flatMap((c) => [c, ...all(c)]); }
 
-const els = {};
+const els = { "message-send": { disabled: false } };
 ["interrupted", "interrupted-list", "interrupted-error"].forEach((id) => { els[id] = el("div"); });
 const calls = [], went = [], alerts = [];
 let listed = [], answer;
@@ -49,7 +50,7 @@ const ctx = {
   el, $: (id) => els[id], document: { activeElement: null }, stepLog: { tail: el("div"), approvalSig: "" }, currentRunId: null,
   getKey: () => "k", encodeURIComponent,
   navigate: (to) => went.push(to),
-  refreshNow() {}, refreshRuns() {},
+  refreshNow() {}, refreshRuns() {}, isWide: () => true,
   window: { alert: (t) => alerts.push(t) },
   api(path, opts) {
     calls.push([(opts && opts.method) || "GET", path]);
@@ -59,6 +60,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const run = (name) => vm.runInContext(name, ctx);
 const tick = () => new Promise((r) => setImmediate(r));
 const box = () => els["interrupted-list"];
@@ -121,6 +127,7 @@ const entry = (i) => ({ run_id: "r" + i, intent: "task " + i, environment: i ===
     waiting: { kind: "interrupted", gate: null, reason: "Operon restarted" } };
   const tail = () => ctx.stepLog.tail;
   const buttons = () => all(tail()).filter((n) => n.tag === "button");
+  els["run-ask"] = { querySelectorAll: (sel) => sel === "button" ? buttons() : [] };  // the card's own place
   out.pill = run("pillFor")(interrupted);
   // The person had approved this very question just before the server died.
   run("renderTail")({ run_id: "r1", status: "waiting_for_user", step_count: 3,
@@ -177,5 +184,5 @@ def test_interrupted_runs_are_listed_and_resumed_only_on_a_click(tmp_path: Path)
     assert out["pill"] == {"text": "Needs you", "kind": "waiting"}
     assert out["card"] == ["Resume"] and out["card_disabled"] is True and out["card_kept"] is True
     assert out["card_posts"] == ["/app/api/runs/r1/resume-interrupted"]
-    assert out["repaused"] == ["Yes", "No", "Say no"]
+    assert out["repaused"] == ["Yes", "No"]
     assert "may have resumed" in out["card_lost"][0] and out["card_lost"][1] is False

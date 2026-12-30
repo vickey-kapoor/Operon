@@ -15,8 +15,10 @@ def test_the_log_reads_the_masked_step_fields() -> None:
         assert re.search(rf"\bs\.{name}\b", _JS), name
     assert "recent_steps" in _JS and "/report" in _JS and "timeline" in _JS
     assert "run.plan" in _JS
-    for text in ("Safe, no approval needed", "Needed your approval", "Thought", "Waiting for you", "PLAN"):
+    for text in ("Safe, no approval needed", "Needed your approval", "Thought", "Waiting for you"):
         assert text in _JS, text
+    # The plan is folded under the task; its closed line says how much is done.
+    assert 'setText($("plan-count"), "Plan ' in _JS and 'id="run-plan"' in (_ROOT / "index.html").read_text(encoding="utf-8")
 
 
 def test_the_log_never_reads_an_unmasked_step_key() -> None:

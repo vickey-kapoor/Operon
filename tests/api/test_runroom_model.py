@@ -31,7 +31,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function renderGiven()", "  function addFiles()")
   + between("  // ---- what the server does when a task says nothing", "  // ---- run page")
   + between("  function pillFor(", "  // ---- step log")
-  + between("  function setComposer(run)", "  function stopRun()")
+  + between("  // ---- the message box", "  function stopRun()")
   + between("  // A new run that is told what the ended one did", "  // ---- finished run")
   + between("  // ---- finished run", "  function loadReportOnce(")
   + between("    Array.prototype.forEach.call(document.querySelectorAll('input[name=\"env\"]')", "    $(\"stop-run\")");
@@ -77,6 +77,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setImmediate(r));
 const ok = () => Promise.resolve({ run_id: "r9", next_at: "2999-01-04T08:00" });
 reply = ok;
@@ -228,9 +233,12 @@ const later = () => sent(() => { $("schedule-at").value = "2999-01-04T08:00"; ct
 
   // The task's page and the report name it once; textContent only.
   ctx.stepLog = null;
-  ctx.renderHeader(ended({ id: "flash", name: "<img>", offered: true }));
-  out.header = [$("run-model").hidden, $("run-model").textContent, $("headline-text").textContent];
-  ctx.renderHeader(ended(null));
+  const working = (model) => Object.assign(ended(model), { done: false, state: "working", state_label: "Working" });
+  ctx.renderHeader(working({ id: "flash", name: "<img>", offered: true }));
+  out.header = [$("run-model").hidden, $("run-model").textContent, $("headline-text").textContent, $("run-live").textContent];
+  ctx.renderHeader(ended({ id: "flash", name: "Flash", offered: true }));
+  out.header_ended = $("run-model").hidden; // once over, the report names it
+  ctx.renderHeader(working(null));
   out.header_none = [$("run-model").hidden, $("run-model").textContent];
   const report = (model) => { ctx.currentRunId = "r1"; ctx.renderFinish({ run_id: "r1", state: "finished", model,
     summary_card: {} }); return all($("report")).filter((n) => n.tag === "h2" && n.textContent === "Model")
@@ -344,7 +352,8 @@ def test_run_again_fills_the_model_of_that_task(out: dict) -> None:
 
 
 def test_the_task_page_the_report_and_the_schedules_name_the_model(out: dict) -> None:
-    assert out["header"][:2] == [False, " \u00b7 <img>"] and "<img>" not in out["header"][2]
+    assert out["header"][:2] == [False, "<img>"] and "<img>" not in out["header"][2] + out["header"][3]
+    assert out["header_ended"] is True
     assert out["header_none"] == [True, ""]
     named, unnamed = out["report"]
     assert named.startswith("1|") and "ModelFlash" in named
@@ -356,5 +365,5 @@ def test_every_model_box_has_a_label_and_the_task_page_line_is_not_announced() -
     html = (ROOM / "index.html").read_text(encoding="utf-8")
     for box in ("model-select", "set-model", "follow-model"):
         assert f'<label for="{box}"' in html and f'<select id="{box}"' in html
-    line = re.search(r'<p class="run-state">.*</p>', html).group(0)
-    assert 'id="run-model"' in line and "aria-live" not in line
+    line = re.search(r'<p id="run-model".*</p>', html).group(0)
+    assert "aria-live" not in line

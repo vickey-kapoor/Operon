@@ -3,7 +3,7 @@
 The real page, server and agent loop drive a real headless Chromium on the practice pages of
 ``task_pages.py``; only the model's answers are saved ones. Each task is graded on what the page shows and
 on what really happened on the practice site. The person acts on what the page shows (a question, an
-approval card, Take control), never on a step number.
+approval card, Take over), never on a step number.
 
 Every task runs with the risk categories on (``OPERON_TRUST_CATEGORIES``), so sending, deleting and the
 like ask for an OK.
@@ -112,9 +112,11 @@ class Room:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             card = page.locator(".approve-card")
-            if card.count():
-                handle = card.element_handle()
-                words = f"{page.locator('#headline-text').inner_text()}\n{handle.inner_text()}"
+            # Only a card in sight: while the person is in control the old one stays in the page, hidden. One look
+            # gives the handle, so a card that goes right after is not waited for.
+            handle = page.query_selector(".approve-card:visible")
+            if handle:
+                words = handle.inner_text()
                 self.recorder.picture(page, "question")
                 self.no_sideways_scroll()
                 asked.append(words)
@@ -122,21 +124,20 @@ class Room:
                 if note is None:
                     card.get_by_role("button", name=re.compile("^Yes")).click()
                 else:
-                    card.get_by_role("button", name="No", exact=True).click()
-                    card.get_by_label("What should Operon do instead? (optional)").fill(note)
-                    card.get_by_role("button", name="Say no").click()
+                    page.fill("#message-input", note)  # what to do instead, typed under the card
+                    page.locator("#message-send").click()
                 handle.wait_for_element_state("hidden", timeout=20_000)
             elif page.locator("#status-pill").is_visible() and page.locator("#status-pill").inner_text() in OVER:
                 return asked
             else:
                 page.wait_for_timeout(200)
-        raise AssertionError(f"the task did not end; the page says {page.locator('#headline-text').inner_text()!r}")
+        raise AssertionError(f"the task did not end; the page says {page.locator('#run-live').inner_text()!r}")
 
     def finished(self, answer: str) -> None:
         from playwright.sync_api import expect
 
         expect(self.page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
-        expect(self.page.locator("#headline-text")).to_have_text(answer)
+        expect(self.page.locator("#ended-answer")).to_have_text(answer)
 
     def pointer_is_on(self, image: str, name: str) -> None:
         """Operon's pointer tip lies on the middle of a box of the (letterboxed) picture."""
@@ -234,7 +235,7 @@ def test_easy_1_the_museum_hours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     with run_room(tmp_path, monkeypatch, "easy-1", script) as room:
         room.start("easy-1")
         room.working()
-        expect(room.page.locator("#headline-text")).not_to_have_text(answer)
+        expect(room.page.locator("#ended-answer")).to_be_hidden()
         last.release.set()
         room.attend()
         room.finished(answer)
@@ -285,6 +286,7 @@ def test_easy_3_the_latest_release(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert "/downloads/releases" in room.app.visits
 
         # an older step shows its own screen, a later one the later screen
+        page.locator("#steps-fold").click()
         steps = page.locator("#steps .step-button")
         expect(steps).to_have_count(3)
         steps.nth(0).click()
@@ -297,14 +299,14 @@ def test_easy_3_the_latest_release(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
         # the finished task is in the list and opens again after a reload
         run_url = page.url
-        page.locator("#new-run").click()
+        page.locator("#rail-new").click()
         page.reload()
         entry = page.locator("#recent a").first
         expect(entry).to_contain_text(TASKS["easy-3"][1])
         expect(entry).to_contain_text("Finished")
         entry.click()
         page.wait_for_url(run_url)
-        expect(page.locator("#headline-text")).to_have_text(answer, timeout=15_000)
+        expect(page.locator("#ended-answer")).to_have_text(answer, timeout=15_000)
         expect(page.locator("#steps .step-button")).to_have_count(3, timeout=15_000)
 
 
@@ -363,11 +365,12 @@ def test_medium_2_the_cheapest_blue_mug_with_a_changed_plan(
         card = page.locator(".plan-review")
         expect(card).to_be_visible(timeout=30_000)
         box = card.locator("textarea.plan-edit")
+        card.get_by_role("button", name="Change").click()
         expect(box).to_have_value(f"Open the mug shop\nAdd the {MUGS[cheapest][0]} to the cart")
         assert room.app.visits == []  # nothing ran before the plan was accepted
         box.fill(f"Open the mug shop\n{changed}")
         room.recorder.picture(page, "question")
-        card.get_by_role("button", name="Start with this plan").click()
+        card.get_by_role("button", name="Start", exact=True).click()
         expect(card).to_be_hidden(timeout=20_000)
         room.attend()
         room.finished(answer)
@@ -452,7 +455,7 @@ def test_hard_1_a_person_signs_in_and_the_password_shows_nowhere(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from playwright.sync_api import expect
 
-    question = "Please sign in for me: press Take control, type your password, then give control back."
+    question = "Please sign in for me: press Take over, type your password, then hand back."
     answer = "I downloaded the invoice."
 
     def script(site: FixtureSite) -> list:
@@ -463,15 +466,15 @@ def test_hard_1_a_person_signs_in_and_the_password_shows_nowhere(
         page = room.page
         room.start("hard-1")
         expect(page.locator(".question-card")).to_be_visible(timeout=30_000)
-        expect(page.locator("#headline-text")).to_have_text(question)
+        expect(page.locator("#ask-title")).to_have_text(question)
         expect(page.locator("#status-pill")).to_have_text("Needs you")
         expect(page.locator("#live-img")).to_be_visible(timeout=30_000)
         room.recorder.picture(page, "question")
 
         control = page.locator("#control-btn")
         control.click()
-        expect(control).to_have_text("Give back control", timeout=15_000)
-        expect(page.locator("#control-banner")).to_contain_text("You have control")
+        expect(control).to_have_text("Hand back", timeout=15_000)
+        expect(page.locator("#control-banner")).to_contain_text("You're in control")
         page.mouse.click(*_middle_of_box_on_the_picture(page, "password"))
         page.wait_for_timeout(600)  # a single click is sent a quarter of a second later
         page.keyboard.type(PHRASE, delay=20)
@@ -483,7 +486,7 @@ def test_hard_1_a_person_signs_in_and_the_password_shows_nowhere(
         expect(page.locator("#control-error")).to_have_text("")
         room.recorder.picture(page, "middle")
         control.click()
-        expect(control).to_have_text("Take control", timeout=15_000)
+        expect(control).to_have_text("Take over", timeout=15_000)
         room.attend()
         room.finished(answer)
         assert room.app.invoices == 1
@@ -563,7 +566,7 @@ def test_hard_3_one_shop_is_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         room.start("hard-3")
         room.attend()
         expect(page.locator("#status-pill")).to_have_text("Couldn't finish")
-        expect(page.locator("#headline-text")).to_have_text("Operon gave up on this task")
+        expect(page.locator("#ended-why")).to_have_text("Operon gave up on this task")
         expect(page.locator("#steps .step-row.bad .step-mark").first).to_have_text("\u2717")
         expect(page.locator("#ended-line")).to_have_count(1)
         expect(page.locator("#ended-line")).to_have_text(re.compile("^Try again with more detail"))

@@ -84,7 +84,8 @@ def test_upload_two_files_and_the_model_reads_them(tmp_path: Path, monkeypatch: 
             expect(page.locator("#sidebar")).to_be_hidden()  # the page has handled the narrow window
             picture = page.locator("#frame").bounding_box()
             composer = page.locator("#composer").bounding_box()
-            assert composer["y"] >= picture["y"] + picture["height"] - 1  # not over the live view
+            assert (composer["y"] >= picture["y"] + picture["height"] - 1
+                    or composer["y"] + composer["height"] <= picture["y"] + 1)  # not over the live view
             assert "north,4711" not in model.requests[0]
             assert "north,4711" in model.requests[1] and "Quarterly total is 8123" in model.requests[1]
             assert "not wanted" not in model.requests[1]

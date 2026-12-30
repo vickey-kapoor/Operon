@@ -30,7 +30,8 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  // ---- what the server does when a task says nothing", "  // ---- run page")
   + between("  // A new run that is told what the ended one did", "  // ---- finished run")
   + between("  // ---- finished run", "  function loadReportOnce(")
-  + between("    SAMPLES.forEach", "    renderMode();");
+  + between("    SAMPLES.forEach", "    renderMode();")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 
 const doc = { activeElement: null };
 function el(tag, cls, text) {
@@ -78,6 +79,9 @@ const went = [];
 let listed = [];
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+for (const [name, stand_in] of Object.entries({ setComposer() {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setImmediate(r));
 const ev = { preventDefault() {} };
 const button = () => $("options-btn").textContent;

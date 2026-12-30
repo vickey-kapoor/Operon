@@ -86,7 +86,7 @@ out.details = texts(row.node, "detail-answer");
 ctx.stepLog.rows = { 1: { data: { step: 1, label: "Gave the answer", answer: input.marked } } };
 ctx.replay.key = "1";
 ctx.describeReplayStep(["1"]);
-out.replay = $("replay-answer").textContent;
+out.replay = $("replay-label").textContent;  // the answer itself stays in the picked step, in the list
 
 const run = (answer) => ({ run_id: "r1", state: "finished", done: true, step_count: 1, environment: "desktop",
   state_note: { title: "T", text: "Done." }, recent_steps: [{ step: 1, label: "Gave the answer", answer }] });
@@ -94,7 +94,7 @@ const end = (answer) => {
   ctx.stepLog = null;
   ctx.renderEnded(run(answer));
   return [ctx.endedHeadline(run(answer), run(answer).recent_steps),
-    $("ended-answer").hidden ? "" : $("ended-answer").textContent, $("ended-line").textContent];
+    $("ended-answer").hidden ? "" : $("ended-answer").textContent, $("ended-line").textContent, $("ended-site").textContent];
 };
 out.headline = end(input.marked);
 out.long_headline = end(input.long);
@@ -106,8 +106,7 @@ out.endings = [{ step: 1, label: "Gave up", gave_up: true, answer: input.gave_up
   const built = ctx.buildRow("1", data);
   ctx.stepLog = { rows: { 1: { data } }, order: [], plan: el("div") };
   ctx.describeReplayStep(["1"]);
-  return { row: texts(built.node, "step-answer"), details: texts(built.node, "detail-answer"),
-    replay: $("replay-answer").textContent, hidden: $("replay-answer").hidden };
+  return { row: texts(built.node, "step-answer"), details: texts(built.node, "detail-answer") };
 });
 ctx.stepLog = null;
 const silent = { run_id: "r2", state: "finished", done: true, step_count: 1, environment: "desktop",
@@ -162,20 +161,20 @@ def test_every_place_that_shows_an_answer_shows_it_without_marks(out: dict) -> N
     assert out["plan"] == ["Answer: " + PLAIN]
     assert out["row"] == ["Final answer: " + PLAIN]
     assert out["details"] == ["Final answer: " + PLAIN]
-    assert out["replay"] == "Final answer: " + PLAIN  # markup stays text
-    assert out["headline"] == [PLAIN, "", "Done."]
+    assert out["replay"] == "Gave the answer"
+    assert out["headline"][:3] == [PLAIN, PLAIN, "Done."]  # markup stays text
     assert out["below"][:2] == ["Operon's answer is below", "one\ntwo"]
     assert out["words"]["said"] == [PLAIN]
 
 
 def test_the_headline_is_chosen_by_the_length_that_is_shown(out: dict) -> None:
     assert len(LONG) > 120
-    assert out["long_headline"] == ["word " * 23 + "end", "", "Done."]
+    assert out["long_headline"][:3] == ["word " * 23 + "end", "word " * 23 + "end", "Done."]
 
 
 def test_a_cut_answer_with_marks_still_says_it_is_only_the_start(out: dict) -> None:
-    _, below, line = out["cut"]
-    assert below.startswith("a bbb") and "only the start of the answer" in line
+    _, below, _, more = out["cut"]
+    assert below.startswith("a bbb") and "only the start of the answer" in more
 
 
 def test_the_error_stays_word_for_word_and_is_compared_with_the_raw_words(out: dict) -> None:
@@ -185,7 +184,7 @@ def test_the_error_stays_word_for_word_and_is_compared_with_the_raw_words(out: d
 
 def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
     assert out["endings"][0] == {
-        "row": [GAVE_UP_SHOWN], "details": [GAVE_UP_SHOWN], "replay": GAVE_UP_SHOWN, "hidden": False,
+        "row": [GAVE_UP_SHOWN], "details": [GAVE_UP_SHOWN],
     }
     # The report holds the reason in full once, as the error, so it is not repeated as the last words.
     assert out["gave_up"]["error"] == [GAVE_UP] and out["gave_up"]["said"] == []
@@ -193,5 +192,5 @@ def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
 
 
 def test_a_silent_ending_has_no_answer_line(out: dict) -> None:
-    assert out["endings"][1] == {"row": [], "details": [], "replay": "", "hidden": True}
+    assert out["endings"][1] == {"row": [], "details": []}
     assert out["silent"] == ["Operon finished this task", True]

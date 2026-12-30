@@ -88,7 +88,10 @@ def test_the_run_room_shows_the_subtasks_as_the_plan(tmp_path: Path, site, monke
 
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=90_000)
             expect(page.locator(".plan-item.done")).to_have_count(2)
-            expect(page.locator(".plan-card")).to_contain_text(SECOND)
+            summary = page.locator("#run-plan summary")  # a finished run keeps its plan folded under this line
+            expect(summary).to_have_text("Plan \u00b7 2 of 2 done")
+            summary.click()
+            expect(page.locator("#run-plan").get_by_text(SECOND)).to_be_visible()
             expect(page.locator(".step-answer")).to_have_count(1)
             expect(page.locator(".step-answer")).to_contain_text(ANSWER)
             # Three planner calls at $0.25 are in the run's cost. The scripted screen model records no usage, so

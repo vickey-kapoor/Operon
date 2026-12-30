@@ -17,7 +17,9 @@ import sys
 import threading
 import time
 import urllib.error
+import weakref
 import zipfile
+from collections.abc import Callable, Iterator
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -45,11 +47,42 @@ class BaseTask(dict):
 # The fake desktop: serves a "drawn" screenshot, records its environment and does what ``probe/behaviour``
 # says for the task. It lives in the checkout, so it runs in the runner's child like the real one.
 DESKTOP_ENV = """
-import json, os, threading, time
+import json, os, signal, sys, threading, time, weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PROBE = Path(__file__).resolve().parents[1] / "probe"
+
+
+def lose_a_stop():
+    # A SIGTERM that lands in a weakref callback, where Python drops the exception its handler raises.
+    class Thing:
+        pass
+    thing = Thing()
+    ref = weakref.ref(thing, lambda _: os.kill(os.getpid(), signal.SIGTERM))
+    del thing
+
+
+def lose_a_stop_while_operon_runs():
+    # The runner is __main__ here, and reads the spend at every poll.
+    main, pids = sys.modules["__main__"], PROBE.parents[1] / "fake_operon" / "pids"
+    task_spend, lost = main.task_spend, []
+    def spend(runs_root):
+        if pids.exists() and not lost:
+            lost.append(True)
+            lose_a_stop()
+        return task_spend(runs_root)
+    main.task_spend = spend
+
+
+def lose_a_stop_as_operon_starts():
+    # After the last check before operon, and before run_in_group's own handler: only the check at every poll sees it.
+    main = sys.modules["__main__"]
+    run_in_group = main.run_in_group
+    def run(*args, **kwargs):
+        lose_a_stop()
+        return run_in_group(*args, **kwargs)
+    main.run_in_group = run
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -94,6 +127,12 @@ class DesktopEnv:
         (PROBE / ("task_env_" + task_config["id"])).write_text(json.dumps(dict(os.environ)))
         (PROBE / "stdin_is_null").write_text(str(os.path.samestat(os.fstat(0), os.stat(os.devnull))))
         print(task_config["instruction"])
+        if self.behaviour().get("setup") == "lose a stop":
+            lose_a_stop()
+        if self.behaviour().get("operon") == "lose a stop":
+            lose_a_stop_while_operon_runs()
+        if self.behaviour().get("operon start") == "lose a stop":
+            lose_a_stop_as_operon_starts()
         if self.behaviour().get("setup") == "error":
             raise RuntimeError(task_config["instruction"])
         if self.behaviour().get("setup") == "odd":
@@ -125,6 +164,8 @@ class DesktopEnv:
                     running.append(pid)
             (PROBE / "running_at_evaluate").write_text(json.dumps(running))
         behaviour = self.behaviour()
+        if behaviour.get("evaluate") == "lose a stop":
+            lose_a_stop()
         if behaviour.get("evaluate") == "error":
             raise ValueError(self.task["instruction"])
         if "score" in behaviour:
@@ -540,6 +581,121 @@ def test_ctrl_c_removes_the_private_folder_and_every_process(world: World,
     assert row["cut_off"] is True and report["summary"]["mean_score"] is None  # KAN-521
     assert "mean score none" in out
     all_gone(world)
+
+
+@pytest.fixture()
+def lose_a_stop(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
+    """Sends SIGINT inside a weakref callback, where Python drops the exception the handler raises."""
+    dropped: list[Any] = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda info: dropped.append(info.exc_type))
+
+    class Thing:
+        pass
+
+    def lose() -> None:
+        if dropped:
+            return
+        thing = Thing()
+        _ref = weakref.ref(thing, lambda _: os.kill(os.getpid(), signal.SIGINT))
+        del thing
+        assert dropped == [KeyboardInterrupt]
+
+    yield lose
+    assert dropped == [KeyboardInterrupt]  # else the test did not test a lost stop
+
+
+@posix
+def test_kan_649_a_stop_lost_in_a_weakref_callback_still_ends_the_run(
+        world: World, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+        lose_a_stop: Callable[[], None]) -> None:
+    world.mode(cost=0.2, hang=True)
+    read_raw, kill_session = runner.read_raw, runner.kill_session
+
+    def read_then_lose(private: Path) -> dict[str, Any]:
+        if (world.fake / "pids").exists():
+            lose_a_stop()
+        return read_raw(private)
+
+    def second_signal_then_kill(proc: subprocess.Popen) -> None:
+        os.kill(os.getpid(), signal.SIGINT)  # must not break the clean-up
+        kill_session(proc)
+
+    monkeypatch.setattr(runner, "read_raw", read_then_lose)
+    monkeypatch.setattr(runner, "kill_session", second_signal_then_kill)
+    before = signal.getsignal(signal.SIGINT)
+    assert world.run("--task-timeout", "3") == 130
+    assert signal.getsignal(signal.SIGINT) is before
+    assert "The run was stopped by a signal." in world.said(capfd)
+    assert [r["id"] for r in world.report()[0]["results"]] == ["001"]
+    all_gone(world)
+
+
+@posix
+@pytest.mark.parametrize("where", ["setup", "operon start", "operon", "evaluate"])
+def test_kan_649_a_stop_the_worker_lost_still_ends_it(world: World, capfd: pytest.CaptureFixture[str],
+                                                      where: str) -> None:
+    world.mode(cost=0.2, hang=where != "evaluate")  # hang: a started operon writes "pids"
+    world.behave(t001={where: "lose a stop"})
+    assert world.run("--task-timeout", "3") == 1
+    assert "The run ended early: exit code " in world.said(capfd)
+    assert not (world.repo / "probe" / "task_env_002").exists()  # no other task was started
+    if where == "setup":
+        assert not (world.fake / "pids").exists()  # no paid operon was started
+    elif where == "operon start":
+        assert not (world.repo / "probe" / "running_at_evaluate").exists()  # stopped at a poll, not at the time limit
+        if (world.fake / "pids").exists():  # the first poll can come before operon wrote them
+            all_gone(world)
+    elif where == "operon":
+        all_gone(world)
+        assert not (world.repo / "probe" / "running_at_evaluate").exists()
+        assert world.report()[0]["results"][0]["cost_usd"] == 0.2  # money already spent is still counted
+    else:
+        assert world.report()[0]["results"][0]["status"] == "passed"  # a finished score is kept
+
+
+@posix
+@pytest.mark.parametrize("call", ["task_001.py", "task_002/"])
+def test_kan_649_a_stop_lost_during_the_fetch_still_ends_it(world: World, capfd: pytest.CaptureFixture[str],
+                                                            monkeypatch: pytest.MonkeyPatch, call: str,
+                                                            lose_a_stop: Callable[[], None]) -> None:
+    served = world.hub.open
+
+    def open_then_lose(request: Any, timeout: float = 0) -> Response:
+        if call in request.full_url:  # a task file, or the last download
+            lose_a_stop()
+        return served(request, timeout)
+
+    monkeypatch.setattr(world.hub, "open", open_then_lose)
+    assert world.fetch() == 130
+    assert "The fetch was stopped by a signal." in world.said(capfd)
+
+
+@posix
+@pytest.mark.parametrize("where", ["between chunks", "before a retry"])
+def test_kan_649_a_stop_lost_during_a_download_ends_it_at_once(world: World, capfd: pytest.CaptureFixture[str],
+                                                               monkeypatch: pytest.MonkeyPatch, where: str,
+                                                               lose_a_stop: Callable[[], None]) -> None:
+    served, calls = world.hub.open, []
+
+    class Slow(Response):
+        def read(self, size: int | None = -1) -> bytes:
+            calls.append("read")
+            lose_a_stop()
+            return super().read(1)
+
+    def open_slowly(request: Any, timeout: float = 0) -> Response:
+        if not request.full_url.endswith("file.txt"):
+            return served(request, timeout)
+        if where == "between chunks":
+            return Slow(world.hub.asset)
+        calls.append("open")
+        lose_a_stop()
+        raise urllib.error.HTTPError(request.full_url, 503, "busy", Message(), None)
+
+    monkeypatch.setattr(world.hub, "open", open_slowly)
+    assert world.fetch() == 130
+    assert len(calls) == 1
+    assert "The fetch was stopped by a signal." in world.said(capfd)
 
 
 PARENT = """

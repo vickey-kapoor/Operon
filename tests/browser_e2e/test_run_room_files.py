@@ -62,12 +62,16 @@ def test_upload_two_files_and_the_model_reads_them(tmp_path: Path, monkeypatch: 
             problems: list[str] = []
             page = _open(browser, url, problems)
             open_options(page)
-            expect(page.get_by_role("button", name="Add files")).to_be_visible()
+            _add_menu(page)
+            expect(page.get_by_role("button", name="Add files", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
             page.locator("#file-input").set_input_files([str(csv), str(extra)])
             page.locator("#file-input").set_input_files(str(pdf))
             chips = page.locator("#file-chips .file-chip-name")
             expect(chips).to_have_text([csv.name, "extra.txt", "report.pdf"])
+            _add_menu(page)
             expect(page.get_by_role("button", name="Use a folder")).to_be_disabled()
+            page.keyboard.press("Escape")
             page.get_by_role("button", name="Remove extra.txt").click()
             expect(chips).to_have_text([csv.name, "report.pdf"])
             _no_sideways_scroll(page)
@@ -126,6 +130,7 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
             problems: list[str] = []
             page = _open(browser, url, problems)
             open_options(page)
+            _add_menu(page)
             page.get_by_role("button", name="Use a folder").click()
             panel = page.get_by_role("dialog", name="Pick a folder to work in")
             expect(panel.locator("#folder-path")).to_have_value(str(home))
@@ -139,7 +144,9 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
             panel.get_by_role("button", name="Use this folder").press("Enter")
             expect(panel).to_be_hidden()
             expect(page.locator("#file-chips .file-chip-name")).to_have_text([str(work)])
-            expect(page.get_by_role("button", name="Add files")).to_be_disabled()
+            _add_menu(page)
+            expect(page.get_by_role("button", name="Add files", exact=True)).to_be_disabled()
+            page.keyboard.press("Escape")
             _no_sideways_scroll(page)
 
             page.fill("#task-input", "Tell me the launch code word")
@@ -154,6 +161,16 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
             assert problems == []
         finally:
             browser.close()
+
+
+def _add_menu(page) -> None:
+    """Open the "+" menu of the task box, where "Add files" and "Use a folder" are."""
+    page.locator("#add-btn").click()
+
+
+def _use_a_folder(page, button) -> None:
+    _add_menu(page)
+    button.click()
 
 
 def _focus_is_in_the_dialog(page) -> bool:
@@ -185,7 +202,7 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
             button = page.get_by_role("button", name="Use a folder")
             panel = page.get_by_role("dialog", name="Pick a folder to work in")
 
-            button.click()
+            _use_a_folder(page, button)
             expect(panel.locator("#folder-path")).to_have_value(str(home))
             typed = panel.get_by_role("button", name="Open", exact=True)
             panel.locator("#folder-path").fill(str(home / "project"))
@@ -200,10 +217,10 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
                     assert _focus_is_in_the_dialog(page), key
             page.keyboard.press("Escape")
             expect(panel).to_be_hidden()
-            expect(button).to_be_focused()
+            expect(page.locator("#add-btn")).to_be_focused()  # "Use a folder" is in the menu, which has closed
 
             # files that arrive while the picker is open: the folder is not taken too
-            button.click()
+            _use_a_folder(page, button)
             panel.get_by_role("button", name="project", exact=True).click()
             expect(panel.locator("#folder-path")).to_have_value(str(home / "project"))
             page.locator("#file-input").set_input_files(str(extra))
@@ -214,7 +231,7 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
 
             # and the other way round
             page.get_by_role("button", name="Remove extra.txt").click()
-            button.click()
+            _use_a_folder(page, button)
             panel.get_by_role("button", name="project", exact=True).click()
             expect(panel.locator("#folder-path")).to_have_value(str(home / "project"))
             panel.get_by_role("button", name="Use this folder").click()
@@ -224,7 +241,7 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
 
             # a refused key inside the picker closes it, so the Connect panel is reachable
             page.route("**/app/api/folders*", lambda route: route.fulfill(status=401, json={"detail": "no"}))
-            button.click()
+            _use_a_folder(page, button)
             expect(panel).to_be_hidden()
             page.locator("#connect-key").click()
             expect(page.locator("#connect-key")).to_be_focused()

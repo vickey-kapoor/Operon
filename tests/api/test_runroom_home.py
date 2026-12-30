@@ -95,9 +95,9 @@ const refresh = async (runs) => { listed = runs; await ctx.refreshRuns(); };
 const row = (id, state, extra) => Object.assign({ run_id: id, intent: "task " + id, state, step_count: 2,
   state_label: { working: "Working", needs_you: "Needs you", finished: "Finished", couldnt_finish: "Couldn't finish",
     stopped: "Stopped", never_started: "Never started" }[state], over: state !== "working" && state !== "needs_you" }, extra);
-const rows = () => $("recent").children.map((a) => a.children.map((c) => c.textContent));
-const waiting = () => [$("waiting").hidden, $("waiting-text").textContent, $("waiting-count").hidden,
-  $("waiting-count").textContent];
+// A row's title and its whole state line; the one word a row shows besides them is in test_runroom_home_chat.py.
+const rows = () => $("recent").children.map((a) => a.children.slice(0, 2).map((c) => c.textContent));
+const waiting = () => [$("waiting-count").hidden, $("waiting-count").textContent];
 const start = async (submit) => {
   posts.length = 0;
   $("task-input").value = "do it";
@@ -247,7 +247,7 @@ const followUp = () => ctx.startFollowUp("again");
 
   // The announced lines: a refresh that changes nothing does not write them again.
   const writes = [];
-  for (const id of ["waiting-text", "waiting-count", "schedule-line"]) {
+  for (const id of ["waiting-count", "schedule-line"]) {
     const node = $(id);
     const real = Object.getOwnPropertyDescriptor(node, "textContent");
     Object.defineProperty(node, "textContent", { get: real.get, set(v) { writes.push(id); real.set.call(this, v); } });
@@ -295,11 +295,11 @@ def test_home_says_what_a_task_will_do_and_the_list_says_who_waits(tmp_path: Pat
     assert out["failed_unset"] == ["Options" + dot + "Ask me: not known yet", ""]
 
     assert out["everything"] == dot.join([
-        "Options", "Works in: This PC's desktop", "Ask me: before every step", "Plan first", "2 files",
+        "Options", "Works in: This PC's desktop", "Ask me: before every step", "Plan first",
         "Runs 2999-01-04 08:00, every week"])
     assert out["line"] == [False, "This task will run on 2999-01-04 08:00 and every week after that. "
                                   "Operon must be running then.", "Schedule"]
-    assert out["folder"][0].endswith(dot + "Plan first" + dot + "Folder: /home/me/project")
+    assert out["folder"][0].endswith(dot + "Plan first")  # the folder is a chip in the task box, not said twice
     assert out["folder"][1:] == [True, "Start"]
     assert out["no_time"][0].endswith(dot + "Runs later, no time picked")
     assert out["no_time"][1] == "Pick a date and time in Options."
@@ -310,13 +310,13 @@ def test_home_says_what_a_task_will_do_and_the_list_says_who_waits(tmp_path: Pat
     assert out["refused"] == "Another task is running"
 
     assert out["before_read"] == ""
-    assert out["empty"] == ["Your tasks will show up here.", [True, "", True, ""]]
+    assert out["empty"] == ["Your tasks will show up here.", [True, ""]]
     assert [line for _, line in out["rows"]] == [
         "Working" + dot + "step 2", "Needs you", "Finished" + dot + "2 steps" + dot + "$0.50",
         "Couldn't finish" + dot + "2 steps", "Stopped" + dot + "2 steps", "Never started" + dot + "2 steps",
         "Never started" + dot + "you can resume it"]
-    assert out["one_waiting"] == [False, "1 task needs you: task b", False, "1 needs you"]
-    assert out["two_waiting"] == [False, "2 tasks need you", False, "2 need you"]
+    assert out["one_waiting"] == [False, "1 needs you"]
+    assert out["two_waiting"] == [False, "2 need you"]
     assert out["same_node"] is True and out["focus"] == [True, "b"]
     assert out["current"] == ["", "page", ""]
     for kind, seen in zip(("resume", "remove"), out["lists"], strict=True):
@@ -326,5 +326,5 @@ def test_home_says_what_a_task_will_do_and_the_list_says_who_waits(tmp_path: Pat
         assert pressed.startswith("a|")
     assert out["resuming"] == "b|open"
     assert out["button_kept"] == [True, False, True]
-    assert out["unchanged_writes"] == [] and out["changed_writes"] == ["waiting-text", "waiting-count"]
-    assert out["samples"] == [3, "Search Wikipedia for the Eiffel Tower and tell me its height", 0, 0]
+    assert out["unchanged_writes"] == [] and out["changed_writes"] == ["waiting-count"]
+    assert out["samples"] == [3, "Compare three quiet keyboards under $100 and tell me which to buy", 0, 0]

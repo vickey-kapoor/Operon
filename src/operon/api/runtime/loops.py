@@ -63,6 +63,11 @@ async def close_built_runtime() -> None:
         except Exception as exc:  # shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
 
+    # KAN-634: no waiting give-up may end its run during the close. It stays saved as waiting.
+    for context in current_runtime().runs.values():
+        if context.give_up_timer is not None:
+            context.give_up_timer.cancel()
+            context.give_up_timer = None
     executors = {id(executor): executor for executor in iter_built_executors()}
     closers = [getattr(executor, "aclose", None) for executor in executors.values()]
     await asyncio.gather(*(close(aclose) for aclose in closers if aclose is not None))
@@ -429,7 +434,17 @@ def _new_browser_loop(*, run_store=None, memory_store=None, loop_cls=AgentLoop):
         environment=UnifiedEnvironment.BROWSER,
         **_loop_layers(services=services),
     )
+    loop.on_gave_up_ended = _announce_ending
     return loop, executor
+
+
+def _announce_ending(run_id: str, status: RunStatus) -> None:
+    """Tell the live views a run that waited after giving up has ended (KAN-634)."""
+    from operon.api.runtime.events import (
+        publish_run_completed,  # events imports the loop modules
+    )
+
+    publish_run_completed(run_id, status)
 
 
 def get_agent_loop() -> AgentLoop:
@@ -564,6 +579,7 @@ def get_desktop_agent_loop() -> AgentLoop:
             environment=UnifiedEnvironment.DESKTOP,
             **_loop_layers(services=services),
         )
+        runtime.desktop_loop.on_gave_up_ended = _announce_ending
         # The API streams the desktop when its executor can (the Linux desktop executor).
         _ws_stream.set_desktop_executor(executor)
     return runtime.desktop_loop

@@ -15,12 +15,13 @@ from .harness import call, say
 from .run_room_server import KEY, open_options, serve_run_room
 
 REASON = "the page needs a **login** I do not have"
-GAVE_UP = "Model gave up: the page needs a login I do not have"
+# The step row is titled "Gave up", so its line does not say it again (KAN-634).
+ROW_REASON = "the page needs a login I do not have"
 ANSWER = "The title is Example Domain"
 # last turn, state button, headline (None: the server's title for a failed run), last label, answer line
 ENDINGS = {
     "answer": (say("The title is **Example Domain**"), "Run again", ANSWER, "Gave the answer", f"Final answer: {ANSWER}"),
-    "give up": (call("give_up", reason=REASON), "Try again", None, "Gave up", GAVE_UP),
+    "give up": (call("give_up", reason=REASON), "Try again", None, "Gave up", ROW_REASON),
     "silent": (say(""), "Run again", "Operon finished this task", "Ended the task", ""),
 }
 

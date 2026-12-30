@@ -51,6 +51,16 @@ class PauseAction(StrictModel):
     named: bool = False  # False when ``do`` is vague (a click by position, an Enter key)
 
 
+class GiveUpWait(StrictModel):
+    """A give-up that waits for the person before the task ends (KAN-634). Both texts are masked."""
+
+    reason: str  # what ``failure_detail`` will be if the task ends
+    said: str  # the model's own words, shown to the person
+    cause: RunFailureCause
+    stop_reason: StopReason
+    until: float  # epoch seconds
+
+
 class AgentState(StrictModel):
     """Local typed state stored for a single agent run."""
 
@@ -169,6 +179,10 @@ class AgentState(StrictModel):
     model_choices: list[str] = Field(default_factory=list, json_schema_extra={"ending": True})
     # KAN-580: the person pressed Stop on the Run room page (a CLI or API stop leaves it False).
     stopped_by_person: bool = Field(default=False, json_schema_extra={"ending": True})
+    # KAN-634: set while a give-up waits for the person; None otherwise.
+    give_up_wait: GiveUpWait | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-634: how many times a give-up waited, for the report.
+    gave_up_waits: int = Field(default=0, ge=0)
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 
@@ -185,6 +199,7 @@ class AgentState(StrictModel):
         self.pause_action = None
         self.model_question = None
         self.model_choices = []
+        self.give_up_wait = None
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
@@ -202,6 +217,8 @@ class AgentState(StrictModel):
             parts.append(self.step_count)
         if self.model_choices:  # KAN-633: only then, so every other question keeps its id
             parts.append(self.model_choices)
+        if self.give_up_wait is not None:  # KAN-634: only then, as above
+            parts.append(self.give_up_wait.model_dump(mode="json"))
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()[:16]
 
     def reopen(self, *, end_marker_only: bool = False) -> None:

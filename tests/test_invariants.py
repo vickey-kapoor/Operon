@@ -1166,3 +1166,22 @@ def test_the_log_split_guard_fires(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _splitlines_on_jsonl_logs(bad) == ["operon/reader.py:2", "operon/reader.py:4"]
+
+
+def _bare_shown_answer(root: Path) -> list[str]:
+    """Files that take the marks off a model's words without masking again (KAN-634)."""
+    return [
+        str(path.relative_to(root))
+        for path in sorted(root.rglob("*.py"))
+        if path.name != "answer_text.py" and re.search(r"\bshown_answer\b\s*[(,\n)]|import .*\bshown_answer\b", path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_marks_come_off_only_with_the_masking_helper() -> None:
+    assert _bare_shown_answer(SRC) == []
+
+
+def test_the_marks_guard_detects_violations(tmp_path: Path) -> None:
+    (tmp_path / "view.py").write_text("line = shown_answer(text)\n", encoding="utf-8")
+    (tmp_path / "other.py").write_text("from operon.core.answer_text import shown_answer as s\n", encoding="utf-8")
+    assert _bare_shown_answer(tmp_path) == ["other.py", "view.py"]

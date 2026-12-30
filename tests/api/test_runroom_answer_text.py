@@ -106,7 +106,8 @@ out.endings = [{ step: 1, label: "Gave up", gave_up: true, answer: input.gave_up
   const built = ctx.buildRow("1", data);
   ctx.stepLog = { rows: { 1: { data } }, order: [], plan: el("div") };
   ctx.describeReplayStep(["1"]);
-  return { row: texts(built.node, "step-answer"), details: texts(built.node, "detail-answer") };
+  return { row: texts(built.node, "step-answer"), details: texts(built.node, "detail-answer"),
+    mark: texts(built.node, "step-mark"), said: texts(built.node, "sr-only") };
 });
 ctx.stepLog = null;
 const silent = { run_id: "r2", state: "finished", done: true, step_count: 1, environment: "desktop",
@@ -184,7 +185,9 @@ def test_the_error_stays_word_for_word_and_is_compared_with_the_raw_words(out: d
 
 def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
     assert out["endings"][0] == {
-        "row": [GAVE_UP_SHOWN], "details": [GAVE_UP_SHOWN],
+        # The row is titled "Gave up", so its reason does not say it again (KAN-634).
+        "row": ["it needs a login"], "details": ["it needs a login"],
+        "mark": ["\u00b7"], "said": ["Stopped"],  # never the green tick of a step that worked
     }
     # The report holds the reason in full once, as the error, so it is not repeated as the last words.
     assert out["gave_up"]["error"] == [GAVE_UP] and out["gave_up"]["said"] == []
@@ -192,5 +195,5 @@ def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
 
 
 def test_a_silent_ending_has_no_answer_line(out: dict) -> None:
-    assert out["endings"][1] == {"row": [], "details": []}
+    assert out["endings"][1] == {"row": [], "details": [], "mark": ["\u2713"], "said": ["Done"]}
     assert out["silent"] == ["Operon finished this task", True]

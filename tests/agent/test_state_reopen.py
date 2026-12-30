@@ -14,7 +14,7 @@ from operon.models.common import (
     RunTaskRequest,
     StopReason,
 )
-from operon.models.state import AgentState, PauseAction
+from operon.models.state import AgentState, GiveUpWait, PauseAction
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 # A value that is not the default, for each field marked ``ending``.
@@ -31,6 +31,10 @@ ENDED_VALUES: dict[str, object] = {
     "model_question": "Which account?",
     "model_choices": ["The work one", "The home one"],
     "stopped_by_person": True,
+    "give_up_wait": GiveUpWait(
+        reason="Model gave up: no", said="no", cause=RunFailureCause.MODEL_GAVE_UP,
+        stop_reason=StopReason.COMPLETION_UNVERIFIED, until=1.0,
+    ),
 }
 
 
@@ -64,6 +68,7 @@ EXPECTED_ENDING_FIELDS = {
     "model_question",
     "model_choices",
     "stopped_by_person",
+    "give_up_wait",
 }
 
 
@@ -109,7 +114,7 @@ async def test_resume_run_reopens_a_stopped_run(monkeypatch: pytest.MonkeyPatch,
     record.status = RunStatus.WAITING_FOR_USER
     await loop.run_store.save_state(record)
 
-    await loop.resume_run(run_id)
+    await loop.resume_run(run_id, answer="go on")  # words answer a question or a give-up (KAN-634)
 
     resumed = await loop.run_store.get_run(run_id)
     assert resumed is not None
@@ -166,7 +171,7 @@ NOT_ENDING = {
     "force_fresh_perception", "last_rule_trace",
     # Run totals: they only grow, and a resume must keep them.
     "done_checks", "intent_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
-    "takeover_count",
+    "takeover_count", "gave_up_waits",
     # The person's control of the run, handled by hand-back and takeover, not by a resume.
     "in_takeover",
     # The pause question: cancel_ask() and the approval paths own it, and a resume may re-pause on it.

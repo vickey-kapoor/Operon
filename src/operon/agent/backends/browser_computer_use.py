@@ -62,8 +62,9 @@ from operon.clients.gemini_computer_use import (
     current_model_override,
     use_model,
 )
+from operon.core.answer_text import safe_cut
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.secret_text import mask_then_cut, saved_json, saved_text
+from operon.core.secret_text import saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.core.untrusted import is_marked_fetch, mark, mark_focus_titles
@@ -1076,7 +1077,7 @@ class BrowserComputerUseBackend(AgentBackend):
     def _words_of(response_payload: dict) -> str:
         """What the model said in a word-only reply: its text parts, "" when it wrote none."""
         # KAN-388: strip the PLAN block first, so a long plan cannot push the words past the cut.
-        return mask_then_cut(visible_words(BrowserComputerUseBackend._all_words_of(response_payload)), 2000)
+        return safe_cut(visible_words(BrowserComputerUseBackend._all_words_of(response_payload)), 2000)
 
     @staticmethod
     def _all_words_of(response_payload: dict) -> str:

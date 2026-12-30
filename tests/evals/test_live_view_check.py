@@ -76,3 +76,22 @@ async def test_the_check_refuses_a_server_with_a_second_model(tmp_path, monkeypa
     with pytest.raises(SystemExit, match="OPERON_STUCK_MODEL"):
         await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
     assert posted == []
+
+
+@pytest.mark.parametrize("waits", ["on", None])
+async def test_the_check_refuses_a_server_that_waits_after_giving_up(tmp_path, monkeypatch, waits) -> None:
+    """KAN-634: nobody can help the check's task."""
+    posted: list[str] = []
+    settings = {"browser_profile": "off", "lessons": "off", "stuck_model": "off"}
+    settings |= {"wait_before_giving_up": waits} if waits else {}
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posted.append(request.url.path)
+        return httpx.Response(200, json=settings)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
+    with pytest.raises(SystemExit, match="OPERON_WAIT_BEFORE_GIVING_UP=off"):
+        await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
+    assert posted == []

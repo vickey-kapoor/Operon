@@ -37,6 +37,12 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `asking`: no yes and no note is taken.
   For `approval` and `needs_you`, `waiting.action` (`{do, yes, named}`, masked, display only, absent when nothing is
   known) words the held step; `waiting.reason` stays whole.
+- **After a give-up (KAN-634, `OPERON_WAIT_BEFORE_GIVING_UP=on`).** `waiting.kind` is `gave_up`, `waiting.reason` the
+  model's own words (empty when it gave none) and `waiting.until` the ISO time the task ends if nobody helps (absent
+  when nothing will end it, such as after a restart before it is resumed). `answer` says what to try, `takeover` and
+  `handback` work as usual, and `end` with `{"question": "<waiting.question>"}` ends the task as failed, as the give-up
+  would have. `approve`, and a `decline` with no note, are refused (409): there is nothing to approve. Taking over ends
+  the wait and its time limit.
 - **Questions (KAN-575, `OPERON_ASK_USER=on`).** The model may ask you something (a CAPTCHA, a sign-in, an unclear
   choice). `waiting.kind` is `question` and `waiting.reason` is the question. `answer` with
   `{"text": "...", "question": "<waiting.question>"}` (at most 1000 characters) gives the model your words as your
@@ -129,7 +135,8 @@ operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick t
 approves, `n` declines, any other text declines with that note, `t` takes over and `s`
 stops. Press Ctrl+C once to take over, and twice to quit. It ends with the report and exits
 0 when the task succeeded. With `--request` and no terminal (a script, for example), a run
-that waits is left paused for the page and the command exits 2.
+that waits is left paused for the page and the command exits 2. A local run with no terminal
+is stopped, except a run that gave up and waits: that one is ended as failed.
 
 ## Routes
 
@@ -186,6 +193,7 @@ GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none o
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}
 POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER), typed or one of waiting.choices; approves nothing
+POST /app/api/runs/{run_id}/end        # {question} end a task that waits after giving up (OPERON_WAIT_BEFORE_GIVING_UP)
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover

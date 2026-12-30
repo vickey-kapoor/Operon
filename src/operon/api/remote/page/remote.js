@@ -109,17 +109,27 @@ function render(run) {
   $("waiting").hidden = !waiting;
   if (waiting) {
     question = waiting.question || null;
-    $("waiting-reason").textContent = waiting.reason;
+    const gaveUp = waiting.kind === "gave_up";
+    $("waiting-reason").textContent = gaveUp ? ["I can't go on.", waiting.reason].filter(Boolean).join("\n")
+      : waiting.reason;
     const choices = waiting.choices || [];
     $("waiting-choices").hidden = !choices.length;
     $("waiting-choices").textContent = choices.length ? "Possible answers: " + choices.join(" / ") : "";
-    const asked = waiting.kind === "question";
+    const asked = waiting.kind === "question" || gaveUp;
     $("answer-form").hidden = !asked;
+    $("answer").placeholder = gaveUp ? "Or tell Operon what to try" : "Your answer";
+    $("end-task").hidden = !gaveUp;
+    $("ends-at").hidden = !waiting.until;
+    $("ends-at").textContent = waiting.until ? "If nobody helps, this task ends at "
+      + new Date(waiting.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "." : "";
     $("yes-no").hidden = asked || !question;
     $("pc-only").hidden = !waiting.pc_only;
     $("approve").hidden = waiting.pc_only;
   }
   $("controls").hidden = run.done;
+  // A note does not answer a give-up: only the box above does, so the second one is not shown.
+  $("message-form").hidden = !!waiting && waiting.kind === "gave_up";
+  $("pause").hidden = $("message-form").hidden;
   $("steps").replaceChildren(...run.steps.map((step) => {
     const item = document.createElement("li");
     item.value = step.step;
@@ -172,6 +182,7 @@ on("pause", "click", () => act("/pause", {}));
 on("stop", "click", () => act("/stop", {}));
 on("approve", "click", () => act("/approve", { question }));
 on("decline", "click", () => act("/decline", { question }));
+on("end-task", "click", () => act("/end", { question }));
 on("answer-form", "submit", async () => {
   await act("/answer", { question, text: $("answer").value });
   $("answer").value = "";

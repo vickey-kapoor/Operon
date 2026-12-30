@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,6 @@ from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
-from operon.api.answer_text import shown_answer
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.plan_view import plan_field
@@ -50,6 +50,7 @@ from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.core.answer_text import plain_answer, safe_to_unmark
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
@@ -433,7 +434,7 @@ def _own_plan_answer(entry: StepLog) -> str | None:
         needles = default_masker().needles()
     except SecretError:
         return None  # an unreadable stored secret: withhold the text (KAN-376)
-    return clip_plan_text(clean_text(answer, needles), MAX_ANSWER_CHARS)
+    return safe_to_unmark(clip_plan_text(clean_text(safe_to_unmark(answer), needles), MAX_ANSWER_CHARS))
 
 
 class _MaskedAction:
@@ -457,7 +458,7 @@ class _MaskedStep:
         self._step = step_index
 
     def text(self, value: str | None) -> str | None:
-        return step_feed.public_text(self._feed, value)
+        return step_feed.public_text(self._feed, None if value is None else safe_to_unmark(value))
 
     def screenshot(self, path: str | None) -> str | None:
         return step_feed.public_screenshot(self._feed, self._step, path)
@@ -565,6 +566,16 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
         reason = getattr(record, "pause_reason", None) or "Check the plan."
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
+    if (wait := getattr(record, "give_up_wait", None)) is not None:  # KAN-634: answered with words, or ended
+        gave_up: dict[str, Any] = {
+            "kind": "gave_up", "gate": None,
+            "reason": plain_answer(record.pause_reason), "question": record.question_id(),
+        }
+        context = current_runtime().peek_run(record.run_id)
+        if context is not None and context.give_up_timer is not None and not context.give_up_timer.done():
+            # When this process will end it. None after a restart, until it is resumed: nothing would.
+            gave_up["until"] = datetime.fromtimestamp(wait.until, UTC).isoformat()
+        return gave_up
     asked = getattr(record, "model_question", None)
     if asked:  # KAN-575: answered with words (``answer``), never approved
         question = {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
@@ -852,7 +863,7 @@ async def decline(
         raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
     bound = question if same_question else None
-    if record.model_question:
+    if record.model_question or record.give_up_wait is not None:
         if note:
             return await answer(run_id, note, question)
         await _resume(loop, record, approve=False, question=bound)
@@ -882,7 +893,8 @@ MESSAGE_MAX = 1000
 async def send_message(run_id: str, note: str) -> dict[str, Any]:
     """Steer a live run: the model reads ``note`` on its next step. Nothing is paused, taken over
     or replaced; the action the model chooses stays its own. It has its own slot, apart from the
-    correction a decline or the live view queues, and the model reads both in arrival order."""
+    correction a decline or the live view queues, and the model reads both in arrival order.
+    A run that gave up and waits takes no next step by itself, so there the words are its answer (KAN-634)."""
     text = (note or "").strip()
     if not text:
         raise FrontDoorError("Type a message first", 422)
@@ -893,13 +905,16 @@ async def send_message(run_id: str, note: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to steer")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; give control back with a note instead")
-    run_control.queue_note(run_id, text)
+    if record.status is RunStatus.WAITING_FOR_USER and record.give_up_wait is not None and not _cut_off(record):
+        await answer(run_id, text)
+    else:
+        run_control.queue_note(run_id, text)
     return {"ok": True}
 
 
 async def answer(run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
-    """Reply to the question the model asked (KAN-575) and keep the run going. The words reach the model as the
-    person's message; nothing is approved. ``question`` is ``waiting.question`` as the person saw it."""
+    """Reply to the question the model asked (KAN-575), or say what to try after it gave up (KAN-634), and keep
+    the run going. The words reach the model as the person's message; nothing is approved. ``question`` is ``waiting.question`` as the person saw it."""
     said = (text or "").strip()
     if not said:
         raise FrontDoorError("Type an answer first", 422)
@@ -915,7 +930,7 @@ async def answer(run_id: str, text: str, question: str | None = None) -> dict[st
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
-    if not record.model_question:
+    if not record.model_question and record.give_up_wait is None:
         raise FrontDoorError("Run is not waiting on a question")
     try:
         check_question(loop, record, question)
@@ -924,6 +939,29 @@ async def answer(run_id: str, text: str, question: str | None = None) -> dict[st
     # The loop queues the words only once nothing can refuse the resume.
     await _resume(loop, record, approve=False, question=question, answer=said)
     _ws_stream.publish_event({"type": "control_ack", "action": "answer", "run_id": run_id})
+    return await run_status(run_id)
+
+
+async def end_gave_up(run_id: str, question: str | None = None) -> dict[str, Any]:
+    """End a run that waits after giving up (KAN-634); it ends as the give-up would have. ``question`` is
+    ``waiting.question`` as the person saw it."""
+    loop, record = await _require_run(
+        run_id,
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
+        and (question is None or question == r.question_id()),
+    )
+    if record.status is not RunStatus.WAITING_FOR_USER:
+        raise FrontDoorError(f"Run is {record.status.value}; nothing to end")
+    if getattr(record, "in_takeover", False):
+        raise FrontDoorError("You are in control; give control back instead")
+    _refuse_cut_off(record)
+    if record.give_up_wait is None:
+        raise FrontDoorError("Run is not waiting after giving up")
+    try:
+        await loop.end_gave_up(run_id, question)
+    except ValueError as exc:
+        raise FrontDoorError(error_for_api(exc)) from exc
+    _ws_stream.publish_event({"type": "control_ack", "action": "end", "run_id": run_id})
     return await run_status(run_id)
 
 
@@ -1260,6 +1298,11 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if takeovers:
         summary += f", {takeovers} takeover{'s' if takeovers != 1 else ''}"
     summary += "."
+    if waits := getattr(record, "gave_up_waits", 0):  # KAN-634: only what the run's state proves
+        summary += f" Operon gave up and waited for you {waits} time{'s' if waits != 1 else ''}"
+        if takeovers:
+            summary += f"; you took over {takeovers} time{'s' if takeovers != 1 else ''}"
+        summary += "."
     final_message = _final_message(steps, record)
     state = run_state.state_fields(
         record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None)
@@ -1286,7 +1329,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,
         "failure_detail": mask_for_api(getattr(record, "failure_detail", None)),
-        "final_message": final_message,
+        "final_message": None if final_message is None else safe_to_unmark(final_message),
         "banner": outcome_banner(record),
         "summary_card": card,
         "steps": record.step_count,
@@ -1328,7 +1371,7 @@ def format_report(report: dict[str, Any]) -> str:
             note = run_state.without_below(note, details=not report.get("stop_reason"))
         lines += [note["title"], note["text"]]  # KAN-635: what happened and what to do, as the Run room says it
     if report.get("final_message") and not (quoted and run_state.whole_reason(report["final_message"]) == quoted):
-        lines.append(f"Last word: {shown_answer(report['final_message'])}")
+        lines.append(f"Last word: {plain_answer(report['final_message'])}")
     facts = [f"mode {report['permission_mode']}"]
     if report.get("model"):
         facts.append(f"model {report['model']['name']}")
@@ -1358,7 +1401,7 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append("Plan:")
         lines.extend(f"  {marks.get(s['status'], '[ ]')} {s['text']}" for s in plan["steps"])
         if plan.get("answer"):
-            lines.append(f"  Answer: {shown_answer(plan['answer'])}")
+            lines.append(f"  Answer: {plain_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
     # Model, provider and page text can hold ESC or bidi characters that would rewrite the lines above them.
     return shown_lines("\n".join(lines))

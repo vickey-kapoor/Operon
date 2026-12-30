@@ -953,11 +953,16 @@ def _typed_spans(text: str) -> list[tuple[int, int]]:
 
 def safe_end(text: str, limit: int) -> int:
     """``limit``, moved back to the start of a typed value or card number that a cut there would leave half: no record
-    of the cut text could mask a half. Nothing is rewritten."""
+    of the cut text could mask a half, also one that markdown marks split (KAN-634). Nothing is rewritten."""
     limit = max(0, min(limit, len(text)))
     typed = default_masker().typed_values()
     window = text[: limit + 10 * max(map(len, typed), default=0) + 40]  # 10: a value as entities
-    for start, end in sorted(_typed_spans(window), reverse=True):
+    spans = _typed_spans(window)
+    kept = [i for i, char in enumerate(window) if char not in "*_`"]
+    if typed and len(kept) < len(window):  # as a view shows it, with the marks off
+        kept.append(len(window))  # a span ends where the next letter starts, so its closing marks are inside it
+        spans += [(kept[a], kept[b]) for a, b in _typed_spans("".join(window[i] for i in kept[:-1]))]
+    for start, end in sorted(spans, reverse=True):
         if start < limit < end:
             limit = start
     return limit

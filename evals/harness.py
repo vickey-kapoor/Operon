@@ -477,6 +477,8 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         env["OPERON_SUBTASK_PLANNER"] = "off"
         # Nor a lesson call, and no scenario learns from another (KAN-572).
         env["OPERON_LESSONS"] = "off"
+        # Nor anyone to help after a give-up (KAN-634).
+        env["OPERON_WAIT_BEFORE_GIVING_UP"] = "off"
         stack.enter_context(patch.dict(os.environ, env))
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.

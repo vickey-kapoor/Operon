@@ -243,6 +243,8 @@ GET  /app/api/folders
 POST /app/api/runs/{run_id}/approve
 POST /app/api/runs/{run_id}/decline
 POST /app/api/runs/{run_id}/message
+POST /app/api/runs/{run_id}/answer
+POST /app/api/runs/{run_id}/end
 POST /app/api/runs/{run_id}/pause
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback
@@ -496,6 +498,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_GIVE_UP_LINE` | off | One line telling the native Claude and GPT computer-use models how to give up in words; such a reply ends the run even before any action (KAN-524) |
 | `OPERON_ASK_USER` | off | The model may ask the person a question (`ask_user`); the run pauses (`waiting.kind` `question`) and the answer, never an approval, goes to the model (KAN-575) |
+| `OPERON_WAIT_BEFORE_GIVING_UP` | off | A give-up waits up to 15 minutes for the person before the run ends (`waiting.kind` `gave_up`); the model's decision is not changed (KAN-634) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
 | `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
 | `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |

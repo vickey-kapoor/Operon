@@ -119,7 +119,11 @@ def press_yes(page) -> None:
     page.evaluate("""() => {
         const yes = [...document.querySelectorAll(".approve-card .btn-approve")].find(
             (b) => !b.disabled && b.getClientRects().length && b.textContent.startsWith("Yes"));
-        if (yes) yes.click();
+        if (!yes) return;
+        yes.scrollIntoView({ block: "nearest" });
+        const box = yes.getBoundingClientRect();
+        // A DOM click would go through whatever lies over the button; a person's would not.
+        if (yes.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) yes.click();
     }""")
 
 

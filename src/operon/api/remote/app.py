@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from operon.agent.loop import QuestionChangedError, StartUrlBlockedError, check_question
 from operon.api import frontdoor, run_state
-from operon.api.answer_text import shown_answer
+from operon.api.answer_text import plain_answer
 from operon.api.auth import _host_name, configured_allowed_hosts
 from operon.api.dependencies import (
     checked_run_id,
@@ -191,7 +191,7 @@ def _pc_only(record: AgentState) -> str | None:
 
 def _shown(text: str | None) -> str | None:
     """An answer without the model's markdown marks (KAN-622); None stays None."""
-    return None if text is None else shown_answer(text)
+    return None if text is None else plain_answer(text)
 
 
 async def _status_view(status: dict[str, Any]) -> dict[str, Any]:

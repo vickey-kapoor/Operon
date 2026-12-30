@@ -42,7 +42,7 @@ from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
-from operon.api.answer_text import shown_answer
+from operon.api.answer_text import plain_answer, safe_to_unmark
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.plan_view import plan_field
@@ -434,7 +434,7 @@ def _own_plan_answer(entry: StepLog) -> str | None:
         needles = default_masker().needles()
     except SecretError:
         return None  # an unreadable stored secret: withhold the text (KAN-376)
-    return clip_plan_text(clean_text(answer, needles), MAX_ANSWER_CHARS)
+    return clip_plan_text(clean_text(safe_to_unmark(answer), needles), MAX_ANSWER_CHARS)
 
 
 class _MaskedAction:
@@ -458,7 +458,7 @@ class _MaskedStep:
         self._step = step_index
 
     def text(self, value: str | None) -> str | None:
-        return step_feed.public_text(self._feed, value)
+        return step_feed.public_text(self._feed, None if value is None else safe_to_unmark(value))
 
     def screenshot(self, path: str | None) -> str | None:
         return step_feed.public_screenshot(self._feed, self._step, path)
@@ -569,7 +569,7 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if (wait := getattr(record, "give_up_wait", None)) is not None:  # KAN-634: answered with words, or ended
         gave_up: dict[str, Any] = {
             "kind": "gave_up", "gate": None,
-            "reason": shown_answer(mask_for_api(record.pause_reason or "")), "question": record.question_id(),
+            "reason": plain_answer(record.pause_reason), "question": record.question_id(),
         }
         context = current_runtime().peek_run(record.run_id)
         if context is not None and context.give_up_timer is not None and not context.give_up_timer.done():
@@ -1329,7 +1329,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,
         "failure_detail": mask_for_api(getattr(record, "failure_detail", None)),
-        "final_message": final_message,
+        "final_message": None if final_message is None else safe_to_unmark(final_message),
         "banner": outcome_banner(record),
         "summary_card": card,
         "steps": record.step_count,
@@ -1371,7 +1371,7 @@ def format_report(report: dict[str, Any]) -> str:
             note = run_state.without_below(note, details=not report.get("stop_reason"))
         lines += [note["title"], note["text"]]  # KAN-635: what happened and what to do, as the Run room says it
     if report.get("final_message") and not (quoted and run_state.whole_reason(report["final_message"]) == quoted):
-        lines.append(f"Last word: {shown_answer(report['final_message'])}")
+        lines.append(f"Last word: {plain_answer(report['final_message'])}")
     facts = [f"mode {report['permission_mode']}"]
     if report.get("model"):
         facts.append(f"model {report['model']['name']}")
@@ -1401,7 +1401,7 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append("Plan:")
         lines.extend(f"  {marks.get(s['status'], '[ ]')} {s['text']}" for s in plan["steps"])
         if plan.get("answer"):
-            lines.append(f"  Answer: {shown_answer(plan['answer'])}")
+            lines.append(f"  Answer: {plain_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
     # Model, provider and page text can hold ESC or bidi characters that would rewrite the lines above them.
     return shown_lines("\n".join(lines))

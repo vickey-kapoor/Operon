@@ -19,7 +19,7 @@ from operon.agent.done_proof import GAVE_UP_PREFIX
 from operon.agent.failure_cause import DETAIL_LIMIT, cause_from_state
 from operon.agent.pause_words import KEPT_JOINERS, show_hidden
 from operon.agent.running_plan import saved_words
-from operon.api.answer_text import shown_answer
+from operon.api.answer_text import plain_answer
 from operon.api.plan_view import plan_field
 from operon.core.paths import safe_run_dir
 from operon.core.runtime import current_runtime
@@ -235,8 +235,8 @@ def _took_no_action(record: Any) -> bool:
 def _quoted(text: str) -> tuple[str, bool]:
     """The model's words as the card may quote them, and whether they were cut: secrets masked, no markdown
     marks, one line, hidden characters written out, no double quotes. Empty when nothing of them may be shown."""
-    plain = " ".join(shown_answer(mask_for_api(text)).split())
-    # Masked again: taking marks out can put a secret back together. Quotes change only after the last mask.
+    plain = " ".join(plain_answer(text).split())
+    # Masked again, now on one line. Quotes change only after the last mask.
     plain = show_hidden(mask_for_api(plain) or "", keep=KEPT_JOINERS).translate(_SINGLE_QUOTES)
     plain = _QUOTE_RUN.sub(r"\1", plain)
     if not says_more_than_secrets(plain.translate(_BLANK_LETTERS)):

@@ -40,6 +40,7 @@ from operon.agent.subtask_planner import REPORTED_LABEL, REPORTED_REASON
 from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
+from operon.api.answer_text import safe_to_unmark
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.paths import safe_run_dir
 from operon.core.secret_text import Needles, clean_text, default_masker
@@ -488,7 +489,7 @@ def _stop_answer(ctx: FeedContext, entry: Any, thought: str, handed_over: Any = 
         raw = raw or getattr(executed, "detail", None) or ""
     elif not raw.strip():
         return ""
-    return _mask(ctx, str(raw), ANSWER_LIMIT, keep_whitespace=True)
+    return _mask(ctx, safe_to_unmark(str(raw)), ANSWER_LIMIT, keep_whitespace=True)
 
 
 def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
@@ -569,7 +570,7 @@ def _mask_lines(ctx: FeedContext, text: str, limit: int) -> str:
     """Mask the whole text, then shorten it; line breaks stay (an answer can be a list)."""
     if ctx.needles is None:
         return ""
-    text = clean_text(text, ctx.needles).strip()
+    text = clean_text(safe_to_unmark(text), ctx.needles).strip()
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 

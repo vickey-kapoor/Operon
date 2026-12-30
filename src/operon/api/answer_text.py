@@ -2,12 +2,18 @@
 
 A port of ``shownAnswer`` and ``unmarked`` in ``runroom/runroom.js``; keep the two alike. The shared examples
 in ``tests/api/answer_text_examples.json`` test both.
+
+Taking the marks off can put a secret back together (``correct *horse* battery``), so a view calls
+``plain_answer`` and not ``shown_answer``, and words sent with their marks for a page to take off go through
+``safe_to_unmark`` first (KAN-634).
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+
+from operon.core.secret_text import mask_for_api
 
 # JavaScript's ``\s``, which is not Python's: it has U+FEFF and lacks U+001C-U+001F and U+0085.
 _SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -24,6 +30,19 @@ _BEFORE = "([{\"'\u201c\u2018"
 _AFTER = ".,;:!?)]}\"'\u201d\u2019\u2026%"
 _NOT_AFTER_OPEN = re.compile(f"[{_SPACE}.,;:!?/)\\]}}\u201d\u2019]")
 _NOT_BEFORE_CLOSE = re.compile(f"[{_SPACE}([{{\u201c\u2018]")
+
+
+def plain_answer(text: str | None) -> str:
+    """The model's words as a view shows them: secrets masked, marks off, and masked again."""
+    return mask_for_api(shown_answer(mask_for_api(text))) or ""
+
+
+def safe_to_unmark(text: str) -> str:
+    """``text`` for a view that sends it with its marks and masks it as before: unchanged, unless taking the marks
+    off would put a secret together, and then masked, without them."""
+    plain = shown_answer(mask_for_api(text))
+    masked = mask_for_api(plain) or ""
+    return masked if masked != plain else text
 
 
 def shown_answer(text: str | None) -> str:

@@ -274,6 +274,25 @@ def test_closing_the_larger_picture_leaves_the_focus_where_the_person_put_it(
             browser.close()
 
 
+def test_a_covered_yes_is_not_pressed(tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content("""<section class="approve-card"><button class="btn-approve">Yes</button></section>
+                <div id="over" style="position:fixed;inset:0"></div>
+                <script>window.pressed = 0; document.querySelector("button").onclick = () => window.pressed++;</script>""")
+            press_yes(page)
+            assert page.evaluate("window.pressed") == 0
+            page.evaluate("document.getElementById('over').remove()")
+            press_yes(page)
+            assert page.evaluate("window.pressed") == 1
+        finally:
+            browser.close()
+
+
 def test_one_walk_from_home_to_the_answer(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
     from playwright.sync_api import expect, sync_playwright
 

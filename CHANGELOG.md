@@ -10,6 +10,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Fixed
+- A stored secret that the model wrote with markdown marks inside it is now masked where the marks are taken off (KAN-634).
+
 ### Removed
 - Five features that were off by default and unused (KAN-568): the one-time plan (`OPERON_PLANNER`), the task
   note sent with each step (`OPERON_TASK_NOTE`), the expected-change check (`OPERON_EXPECT_CHECK`), the Windows 365

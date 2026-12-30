@@ -25,7 +25,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  var MODE_WORDS", "  function desktopLabel()")
   + between("  function pillFor(", "  // ---- step log")
   + between("  var CATEGORY_WORDS", "  function refreshNow()")
-  + between("  function setComposer(", "  function stopRun()")
+  + between("  // ---- the message box", "  // A new run that is told what the ended one did")
   + between("  function updateControl", "  // Hand back may carry");
 
 function el(tag, cls, text) {
@@ -49,16 +49,23 @@ let focused = null;
 const ids = {};
 const $ = (id) => ids[id] || (ids[id] = el("div"));
 const sent = [];
+const said = [];
 const ctx = {
   $, el, JSON, Object, String, encodeURIComponent, window: { alert() {} }, settings: { mode: "" }, getKey: () => "k",
-  stepLog: { tail: el("div"), approvalSig: "" }, control: { busy: false, was: false }, followUpSending: false,
-  renderAgain() {}, renderFollowHint() {}, lastRun: null,
-  composerRunning: false, draftHeld: false, showHeldNote() {}, controlError() {}, plainLabel: (s) => s,
+  stepLog: { tail: el("div"), approvalSig: "" }, control: { was: false },
+  renderAgain() {}, renderFollowHint() {}, renderLargeHow() {}, lastRun: null,
+  controlError() {}, plainLabel: (s) => s, say(id, text) { said.push(text); }, showStop() {}, currentRunId: "r1",
+  document: { get activeElement() { return focused; } },
   renderOptions() {}, refreshNow() {}, noGoodAnswer: () => false,
   api: (path, opts) => { sent.push([path.split("/").pop(), opts && opts.body]); return Promise.resolve({}); },
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((done) => setTimeout(done, 0));
 const tail = () => ctx.stepLog.tail;
 const nodes = () => all(tail());
@@ -75,7 +82,8 @@ function draw(waiting, extra) {
   ctx.renderTail(run(waiting, extra), []);
   const card = tail().firstChild;
   return { head: head(waiting, extra), texts: texts(), buttons: buttons(), cls: card.className,
-    named: card.getAttribute("aria-labelledby"), described: card.getAttribute("aria-describedby") };
+    named: card.getAttribute("aria-labelledby"), described: card.getAttribute("aria-describedby"),
+    title: nodes().filter((n) => n.tag === "h2").map((n) => [n.id, n.textContent]) };
 }
 
 (async () => {
@@ -110,23 +118,25 @@ function draw(waiting, extra) {
     why("Resume to approve, or correct/stop."),
   ];
 
-  // No, then words: the same request as before.
+  // No declines at once. Words in the message box go with it: the same request as before.
   draw(approval({}));
-  const no = () => nodes().find((n) => n.tag === "button" && n.textContent === "No");
-  const form = () => nodes().find((n) => n.tag === "form");
-  const before = [no().getAttribute("aria-expanded"), form().hidden];
   await press("No");
-  const box = nodes().find((n) => n.tag === "input");
-  out.no = [before, no().getAttribute("aria-expanded"), form().hidden, focused === box,
-    nodes().find((n) => n.tag === "label").textContent];
+  out.bare_no = [sent.slice(), texts()];
+  draw(approval({}));
+  const box = $("message-input");
+  $("message-note").hidden = true; // as the page starts
+  ctx.lastRun = run(approval({}));
+  ctx.setComposer(ctx.lastRun);
+  out.no = [buttons(), box.placeholder, $("message-label").textContent];
   // A poll with the same data keeps the card node and the typed words.
   box.value = "half typed";
   const card = tail().firstChild;
   ctx.renderTail(run(approval({})), []);
-  out.kept = [tail().firstChild === card, nodes().find((n) => n.tag === "input") === box, box.value];
-  form().on.submit({ preventDefault() {} });
+  ctx.setComposer(ctx.lastRun);
+  out.kept = [tail().firstChild === card, box.value, $("message-note").hidden];
+  ctx.sendMessage({ preventDefault() {} });
   await tick();
-  out.said_no = [sent.slice(), texts()];
+  out.said_no = [sent.slice(), texts(), said.slice(), box.value];
   // An old poll still reports the pause just answered: the headline must not ask it again.
   out.stale = [head(approval({})), head(approval({ question: "q2" })), head(approval({}), { step_count: 3 })];
 
@@ -180,7 +190,7 @@ def out(tmp_path_factory: pytest.TempPathFactory) -> dict:
 
 def test_the_headline_asks_with_the_best_words_there_are(out: dict) -> None:
     send = "press \u201cSend message\u201d"
-    assert out["named"]["head"] == f"Can I {send}?" and out["named"]["buttons"] == ["Yes, press it", "No", "Say no"]
+    assert out["named"]["head"] == f"Can I {send}?" and out["named"]["buttons"] == ["Yes, press it", "No"]
     assert "This step would send or post something." in out["named"]["texts"]
     assert out["vague_with_category"]["head"] == "Can I submit something that can't be undone?"
     assert out["vague_with_category"]["buttons"][0] == "Yes"
@@ -196,7 +206,8 @@ def test_the_headline_asks_with_the_best_words_there_are(out: dict) -> None:
     assert out["thrash"]["head"] == "Can I try the same spot again?" and out["thrash"]["buttons"][0] == "Yes, try again"
     assert out["needs_you"]["head"] == "Operon needs you" and out["needs_you"]["buttons"][:2] == ["Continue", "No"]
     assert out["named"]["texts"][-2:] == ["Why.", "Operon is waiting for you."]
-    assert out["named"]["named"] == "headline-text" and out["named"]["described"] == "ask-line-0 ask-line-1 ask-line-2"
+    assert out["named"]["title"] == [["ask-title", f"Can I {send}?"]]
+    assert out["named"]["named"] == "ask-title" and out["named"]["described"] == "ask-line-0 ask-line-1 ask-line-2"
 
 
 def test_a_step_a_rule_stopped_cannot_be_approved(out: dict) -> None:
@@ -204,7 +215,7 @@ def test_a_step_a_rule_stopped_cannot_be_approved(out: dict) -> None:
     assert out["deny"]["buttons"] == ["Skip this step"] and "blocked" in out["deny"]["cls"]
     assert out["deny"]["texts"] == [
         "Your rules don't allow this step, so it can't be approved here. Operon can skip it and carry on, "
-        "or you can take control and do it yourself.",
+        "or you can take over and do it yourself.",
         "Blocked by policy: x.",
     ]
     assert out["deny_category"] == "Operon can't make a payment here"
@@ -221,11 +232,12 @@ def test_only_a_known_sentence_at_the_very_end_of_the_reason_is_cut(out: dict) -
     ]
 
 
-def test_no_opens_a_box_that_survives_polls_and_sends_what_was_sent_before(out: dict) -> None:
-    assert out["no"] == [["false", True], "true", False, True, "What should Operon do instead? (optional)"]
-    assert out["kept"] == [True, True, "half typed"]
+def test_no_declines_at_once_and_typed_words_go_with_it_after_surviving_polls(out: dict) -> None:
+    assert out["bare_no"] == [[["decline", {}]], ["You said no. Continuing\u2026"]]
+    assert out["no"] == [["Yes", "No"], "No, do this instead\u2026", "No, do this instead\u2026"]
+    assert out["kept"] == [True, "half typed", True]
     assert out["said_no"] == [[["decline", {"note": "half typed", "question": "q1"}]],
-                              ["You said no. Continuing\u2026"]]
+                              ["You said no. Continuing\u2026"], ["half typed"], ""]
     assert out["stale"] == ["Working on the next step", "Can I take this step?", "Can I take this step?"]
 
 
@@ -234,12 +246,12 @@ def test_the_plan_card_says_only_what_the_headline_does_not(out: dict) -> None:
     assert out["plan"]["texts"] == ["No action has run yet."]
     assert out["plan_on"]["head"] == "Check the plan before Operon goes on" and out["plan_on"]["texts"] == []
     assert out["plan_other"]["texts"] == ["Operon wrote no plan for this task. Write one, or start without one."]
-    assert out["plan"]["buttons"] == ["Start with this plan", "Ask for a new plan", "Ask"]
+    assert out["plan"]["buttons"] == ["Start", "Change"]
     assert out["control"] == [True, False, False, False]
 
 
 def test_a_long_or_many_lined_question_is_shown_whole_in_the_card(out: dict) -> None:
-    warning = "Don't type a password or code here; press Take control and type it on screen."
+    warning = "Don't type a password or code here; press Take over and type it on screen."
     assert out["short"]["head"] == "Which account?" and out["short"]["texts"] == [warning]
     assert out["lines"]["head"] == "Operon has a question"
     assert out["lines"]["texts"] == ["Which account?\nWork or home?", warning]

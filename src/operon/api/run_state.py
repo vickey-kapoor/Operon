@@ -89,7 +89,7 @@ _FAILURES: dict[str, tuple[str, str]] = {
 # KAN-627: the word-only stop of a run that did act, so the title above would not be true.
 _TALKED_AFTER_ACTING = (
     "Operon stopped acting before the task was done",
-    "Its last replies were only words. Look at what it did below, then try again or word the task differently.")
+    "Its last replies were only words. Look at what it did, then try again or word the task differently.")
 _NOT_ACTIONS = frozenset({ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER})
 # What the report below also holds, said only when the run saved its own words (``failure_detail``).
 _SEE_BELOW: dict[str, str] = {
@@ -205,7 +205,7 @@ def _note(
         by_person = getattr(record, "stopped_by_person", False)
         return {
             "title": "You stopped this task" if by_person else "This task was stopped",
-            "text": "What Operon did before that is still listed below." if record.step_count
+            "text": "What Operon did before that is still listed." if record.step_count
             else "Operon had not taken a step yet.",
         }
     if state is RunState.NEVER_STARTED:

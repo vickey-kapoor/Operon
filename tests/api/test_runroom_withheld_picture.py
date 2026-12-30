@@ -22,26 +22,30 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  function showConnect(", "  function ApiError")
+const code = between("  function setText(", "  // ---- the API key") + between("  function showConnect(", "  function ApiError")
   + between("  " + (src.includes("  function dropThumb(") ? "function dropThumb(" : "function loadThumb("), "  function mergeSteps(")
   + between("  function clearImage()", "  function closeLive()")
+  + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
+  + between("  // ---- the larger picture", "  // ---- approve, steer and stop")
   + between("  function lastShotUrl(", "  // ---- take control and hand back");
 function node() {
   return {
-    hidden: false, children: [], text: "", removed: false,
+    hidden: false, children: [], text: "", open: false, classList: { toggle() {} }, style: {},
     set textContent(v) { this.text = v; this.children = []; }, get textContent() { return this.text; },
-    appendChild(c) { this.children.push(c); }, remove() { this.removed = true; },
-    setAttribute() {}, removeAttribute(k) { delete this[k]; }, addEventListener() {}, focus() {},
+    appendChild(c) { this.children.push(c); }, showModal() { this.open = true; }, close() { this.open = false; },
+    setAttribute() {}, getAttribute(k) { return this[k] || null; }, removeAttribute(k) { delete this[k]; },
+    addEventListener() {}, focus() {}, blur() {},
   };
 }
-const nodes = {}, fetches = [], revoked = [], overlays = [];
+const nodes = {}, fetches = [], revoked = [];
 let made = 0, note = "";
 const ctx = {
-  stepLog: {}, live: { on: true, ws: null, objectUrl: null, shotPath: null, shotToken: 0 }, control: {},
+  stepLog: { order: [], rows: {} }, view: { picked: null }, lastRun: null, drivesLive: () => false, inControl: () => false,
+  wantShot() {}, replayWait() {}, quitReplay() {}, keepFocus() {}, live: { on: true, ws: null, objectUrl: null, shotPath: null, shotToken: 0 }, control: {},
   currentRunId: "r1",
   $: (id) => nodes[id] || (nodes[id] = node()),
-  el: () => node(), document: { body: { appendChild: (o) => overlays.push(o) } },
-  getKey: () => "k", showPicture() {}, closePicker() {}, closeReplay() {}, closeLive() {}, openLive() {}, setCaption() {},
+  el: () => node(), document: { activeElement: null },
+  getKey: () => "k", closePicker() {}, closeLive() {}, openLive() {}, setCaption() {},
   stepCaption: () => "", showLiveNote: (t) => { note = t; },
   showFrameUrl: (url) => { ctx.live.objectUrl = url; nodes["live-img"].src = url; nodes["live-img"].hidden = false; },
   URL: { createObjectURL: () => "blob:" + (++made), revokeObjectURL: (u) => revoked.push(u) },
@@ -58,12 +62,23 @@ const answer = async () => {
 };
 (async () => {
   const out = {};
-  const row = { shot: node(), shotUrl: null, blobUrl: null, inflight: false, tries: 0 };
+  const row = { key: "1", data: { step: 1, label: "Waited", screenshot_url: "/s/1" }, shot: node(), shotUrl: null,
+    blobUrl: null, inflight: false, tries: 0, button: node(), thumb: node(), more: node() };
+  ctx.stepLog = { order: ["1"], rows: { "1": row } };
   ctx.loadThumb(row, "/s/1");
   await answer();
-  ctx.openLightbox(row.blobUrl);
+  // The step is picked and looked at in the larger picture.
+  ctx.view.picked = "1";
+  ctx.showPicture();
+  ctx.openLarge();
+  const larger = () => [$("large").open, $("large-body").children.includes($("stage")), $("step-img").src || null,
+    $("step-img").hidden];
+  const $ = ctx.$;
+  out.large_before = larger();
+  row.data = { step: 1, label: "Waited", screenshot_url: null };
   ctx.loadThumb(row, null);
-  out.thumb = [row.shot.children.length, row.blobUrl, row.shotUrl, revoked.slice(), overlays[0].removed];
+  out.thumb = [row.shot.children.length, row.blobUrl, row.shotUrl, revoked.slice()];
+  out.large_after = larger().concat([$("step-note").textContent]);
   ctx.loadThumb(row, "/s/1");
   ctx.loadThumb(row, null);
   await answer(); // late
@@ -80,9 +95,9 @@ const answer = async () => {
   await answer(); // late
   out.liveLate = [nodes["live-img"].hidden, nodes["live-img"].src || null];
 
-  ctx.openLightbox("blob:other");
+  ctx.openLarge();
   ctx.showConnect("");
-  out.connect = overlays[overlays.length - 1].removed;
+  out.connect = [ctx.$("large").open, ctx.$("frame").children.includes(ctx.$("stage"))];
   console.log(JSON.stringify(out));
 })();
 """
@@ -106,12 +121,14 @@ def out(tmp_path_factory: pytest.TempPathFactory) -> dict:
 
 
 def test_a_withheld_picture_leaves_the_step_list(out: dict) -> None:
-    assert out["thumb"][:4] == [0, None, None, ["blob:1"]]
+    assert out["thumb"] == [0, None, None, ["blob:1"]]
     assert out["late"] == [0, None, False]
 
 
-def test_the_larger_view_of_a_withheld_picture_closes(out: dict) -> None:
-    assert out["thumb"][4] is True
+def test_the_larger_view_loses_a_withheld_picture(out: dict) -> None:
+    assert out["large_before"] == [True, True, "blob:1", False]
+    assert out["large_after"] == [
+        True, True, None, True, "There is no picture for this step. It may be private, or it was not kept."]
 
 
 def test_the_live_picture_of_the_step_before_does_not_stay_up(out: dict) -> None:
@@ -120,4 +137,4 @@ def test_the_live_picture_of_the_step_before_does_not_stay_up(out: dict) -> None
 
 
 def test_the_connect_panel_is_not_covered_by_a_larger_view(out: dict) -> None:
-    assert out["connect"] is True
+    assert out["connect"] == [False, True]

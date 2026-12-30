@@ -35,7 +35,11 @@ function el(tag, cls, text) {
 function all(n) { return n.children.flatMap((c) => [c, ...all(c)]); }
 
 let sent, seen, refuse;
+const ids = {};
+const $ = (id) => ids[id] || (ids[id] = el("div"));
 const ctx = {
+  $, document: { activeElement: null }, say() {}, renderFollowHint() {}, setText: (n, t) => { n.textContent = t; },
+  currentRunId: "r1", lastRun: null,
   el, stepLog: { tail: el("div"), approvalSig: "" },
   window: { alert: (t) => seen.push("alert: " + t) },
   refreshNow: () => seen.push("refreshNow"),
@@ -47,7 +51,13 @@ const ctx = {
   },
 };
 vm.createContext(ctx);
-vm.runInContext(src.slice(a, b), ctx);
+const c = src.indexOf("  // ---- the message box"), d = src.indexOf("  // The open run may not be the one followed", c);
+vm.runInContext(src.slice(a, b) + src.slice(c, d), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 
 const tail = () => ctx.stepLog.tail;
 const button = (label) => all(tail()).find((n) => n.tag === "button" && n.textContent === label);
@@ -100,34 +110,29 @@ const press = async (label) => { button(label).on.click(); await tick(); };
 
   reset();
   ctx.renderTail(run("p1", { kind: "plan" }), []);
-  await press("Start with this plan");
+  await press("Start");
   out.plan = sent;
   reset();
   ctx.renderTail(run("p1", { kind: "plan" }), []);
   ctx.renderTail(run("p2", { kind: "plan" }), []);
-  await press("Start with this plan");
+  await press("Start");
   out.plan_redrawn = sent[0][1].question;
 
-  // A decline with words names its question, from both cards; a bare one sends none.
-  const decline = async (first, send, words) => {
-    button(first).on.click();
-    all(tail()).find((n) => n.tag === "input").value = words;
-    button(send);
-    all(tail()).find((n) => n.tag === "form").on.submit({ preventDefault() {} });
+  // Words from the message box decline with their question, on an OK card and on a plan; a bare one sends none.
+  const decline = async (kind, question, words, button) => {
+    reset();
+    ctx.lastRun = run(question, { kind });
+    ctx.renderTail(ctx.lastRun, []);
+    $("message-input").value = words;
+    if (button) button_(button);
+    else ctx.sendMessage({ preventDefault() {} });
     await tick();
+    return sent;
   };
-  reset();
-  ctx.renderTail(run("q1", { kind: "approval" }), []);
-  await decline("No", "Say no", " savings, go ahead ");
-  out.declined = sent;
-  reset();
-  ctx.renderTail(run("p1", { kind: "plan" }), []);
-  await decline("Ask for a new plan", "Ask", "search first");
-  out.plan_declined = sent;
-  reset();
-  ctx.renderTail(run("q1", { kind: "approval" }), []);
-  await decline("No", "Say no", "  ");
-  out.bare = sent;
+  const button_ = (label) => button(label).on.click();
+  out.declined = await decline("approval", "q1", " savings, go ahead ");
+  out.plan_declined = await decline("plan", "p1", "search first");
+  out.bare = await decline("approval", "q1", "  ", "No");
   console.log(JSON.stringify(out));
 })();
 """

@@ -13,7 +13,11 @@ import pytest
 from evals import bench_runner as br
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
-from operon.agent.backends.model_adapter.registry import ModelProfile, Pricing
+from operon.agent.backends.model_adapter.registry import (
+    ModelProfile,
+    Pricing,
+    load_registry,
+)
 from operon.agent.backends.model_adapter.transports import (
     ModelTransportError,
     OpenAIResponsesClient,
@@ -341,3 +345,32 @@ async def test_a_failing_save_does_not_break_the_call(monkeypatch, caplog) -> No
     reply = await client.create(input_items=[], tools=[], previous_response_id=None, before_retry=broken)
     assert reply["id"] == "r2" and client.latest_usage().lost_calls == 1
     assert "could not be saved" in caplog.text
+
+
+async def test_an_error_nothing_names_still_records_the_call(monkeypatch, frame) -> None:
+    client, _ = _client(monkeypatch, RuntimeError("something unforeseen"))
+    backend = _backend(client)
+    shot = frame("step_1")
+
+    with pytest.raises(RuntimeError):
+        await backend.perceive(shot, state())
+
+    await bg_writer.flush()
+    step = Path(shot.artifact_path).parent
+    assert _saved(step, "model_usage.json")["lost_calls"] == 1
+    assert _saved(step, "model_retries.json")["retries"][0]["outcome"] == "lost"
+    assert backend.latest_debug_artifacts().usage.lost_call_max_usd > 0
+
+
+@pytest.mark.parametrize(("name", "short", "long"), [
+    ("openai-computer-use", (2.0, 0.10, 2.5, 10.0), (4.0, 0.20, 5.0, 15.0)),
+    ("gpt-6.2-sol", (2.0, 0.10, 2.5, 10.0), (4.0, 0.20, 5.0, 15.0)),
+    ("gpt-6.3-astra", (8.0, 0.40, 10.0, 40.0), (16.0, 0.80, 20.0, 60.0)),
+])
+def test_a_request_over_272k_input_tokens_bills_all_of_it_at_the_long_context_rates(name, short, long) -> None:
+    client = OpenAIResponsesClient(load_registry()[name])
+    for tokens, (rate, cached, written, out) in ((272_000, short), (272_001, long)):
+        usage = client._usage({"input_tokens": tokens, "output_tokens": 1000,
+                               "input_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 2000}})
+        expected = ((tokens - 3000) * rate + 1000 * cached + 2000 * written + 1000 * out) / 1e6
+        assert usage.estimated_cost_usd == pytest.approx(expected)

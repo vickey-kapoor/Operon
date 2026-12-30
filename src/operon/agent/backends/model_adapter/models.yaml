@@ -119,7 +119,9 @@ opencua-32b:
 # Model id from OpenAI's computer-use guide examples (checked 2026-11-08). Pricing is
 # the Standard tier from OpenAI's pricing page (checked 2026-11-08); without it the
 # profile is refused, since every step would count as $0 and the run cost cap could not
-# stop it. Cached input (prompt-cache hits) bills at its own lower rate.
+# stop it. Cached input (prompt-cache hits) bills at its own lower rate. A request over 272K input tokens (cached ones
+# counted) bills all of it at the long_context rates (developers.openai.com/api/docs/pricing, standard tier, read
+# 2026-12-30), for this model, gpt-6.2-sol and gpt-6.3-astra; cache writes there are 1.25x that tier's input rate.
 openai-computer-use:
   adapter: openai_native
   model: gpt-6.1-sol
@@ -127,7 +129,12 @@ openai-computer-use:
   dashboard_label: GPT
   osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
-  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, cache_write_per_mtok: 2.5, output_per_mtok: 10.0}
+  pricing:
+    input_per_mtok: 2.0
+    cached_input_per_mtok: 0.10
+    cache_write_per_mtok: 2.5
+    output_per_mtok: 10.0
+    long_context: {above_input_tokens: 272000, input_per_mtok: 4.0, cached_input_per_mtok: 0.20, cache_write_per_mtok: 5.0, output_per_mtok: 15.0}
 
 # KAN-361: OpenAI's newer computer-use models. `openai-computer-use` above stays on gpt-6.1-sol on purpose, so old
 # reports and cells keep their meaning; pick a newer one by its own profile name. Both support the computer_use tool
@@ -139,12 +146,15 @@ gpt-6.2-sol:
   label: GPT-6.2 Sol
   osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
-  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, cache_write_per_mtok: 2.5, output_per_mtok: 10.0}
+  pricing:
+    input_per_mtok: 2.0
+    cached_input_per_mtok: 0.10
+    cache_write_per_mtok: 2.5
+    output_per_mtok: 10.0
+    long_context: {above_input_tokens: 272000, input_per_mtok: 4.0, cached_input_per_mtok: 0.20, cache_write_per_mtok: 5.0, output_per_mtok: 15.0}
 
-# Standard tier, checked 2026-12-16. A request over 272K input tokens costs more than this (long-context rate), which
-# this flat price does not count; whether a computer-use run stays below that is not checked (the recordings under
-# evals/recordings hold no input token counts; the largest request seen in four OSWorld runs of this model was 45,828
-# input tokens). OpenAI bills cache writes at 1.25x input (cache_write_per_mtok, per OpenAI's model pages, checked
+# Standard tier, checked 2026-12-16. A request over 272K input tokens bills all of it at the long_context rates
+# (developers.openai.com/api/docs/pricing, read 2026-12-30). OpenAI bills cache writes at 1.25x input (cache_write_per_mtok, per OpenAI's model pages, checked
 # 2026-12-26). A 12-hour cache lifetime bills 2.5x input and is not priced: Operon never asks for it.
 gpt-6.3-astra:
   adapter: openai_native
@@ -152,7 +162,12 @@ gpt-6.3-astra:
   label: GPT-6.3 Astra
   osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
-  pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.40, cache_write_per_mtok: 10.0, output_per_mtok: 40.0}
+  pricing:
+    input_per_mtok: 8.0
+    cached_input_per_mtok: 0.40
+    cache_write_per_mtok: 10.0
+    output_per_mtok: 40.0
+    long_context: {above_input_tokens: 272000, input_per_mtok: 16.0, cached_input_per_mtok: 0.80, cache_write_per_mtok: 20.0, output_per_mtok: 60.0}
 
 # KAN-546: OpenAI's cheapest computer-use model, and the Mind2Web grader (KAN-543). Price from
 # developers.openai.com/api/docs/models/gpt-6-luna.md, stored copy of 2026-12-24. Over 272K input tokens the input,

@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from operon.clients.errors import ModelClientError, google_error_code
+from operon.clients.errors import ModelClientError, google_error_code, shown_text
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
@@ -267,7 +267,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     detail = response.text
                     retryable = response.status_code == 408 or response.status_code == 429 or 500 <= response.status_code < 600
                     last_error = GeminiComputerUseError(
-                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}",
+                        f"Gemini Computer Use HTTP error {response.status_code}: {shown_text(detail)}",
                         status=response.status_code,
                         error_code=google_error_code(detail),
                     )
@@ -313,7 +313,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                 # Connect failures and dropped keep-alive connections (an HTTP/2
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
                 last_error = GeminiComputerUseError(
-                    f"Gemini Computer Use connection failed: {exc!r}", not_connected=True
+                    f"Gemini Computer Use connection failed: {shown_text(repr(exc))}", not_connected=True
                 )
                 delay = schedule.next_delay()
                 call.record("connection", wait_s=delay)

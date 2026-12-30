@@ -3,8 +3,10 @@ hand back, stop and report, over HTTP against a real loop with scripted model ca
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -13,13 +15,17 @@ import httpx
 import pytest
 
 from evals.failure_cause import run_cause
+from operon.agent import loop as agent_loop
 from operon.api import frontdoor, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
 from operon.environments.remote import GuestUnavailableError
 from operon.executor import desktop as desktop_executor
 from operon.executor.live_view import LiveViewMixin
-from operon.models.common import RunStatus, StepRequest
+from operon.models.common import RunStatus, StepRequest, StopReason
+from operon.models.policy import ActionType, AgentAction
+from operon.models.verification import VerificationResult, VerificationStatus
+from operon.store import background_writer
 from operon.store.background_writer import bg_writer
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
 from tests.fixtures.links import link_dir_or_skip
@@ -298,6 +304,115 @@ async def test_the_report_gives_the_stop_answer(monkeypatch, tmp_path, scheduled
 
     assert report["final_message"] == answer
     assert report["timeline"][-1]["text"] == answer
+
+
+def _end_after_the_steps_are_read(monkeypatch, loop, run_id: str) -> None:
+    """KAN-636: the run takes its last step right after a read took the step list."""
+    event_loop = asyncio.get_running_loop()
+    read = frontdoor._steps_and_feed
+    reads = []
+
+    def read_then_end(*args):
+        result = read(*args)
+        if not reads:
+            last = loop.step_run(StepRequest(run_id=run_id))
+            asyncio.run_coroutine_threadsafe(last, event_loop).result(timeout=30)
+        reads.append(1)
+        return result
+
+    monkeypatch.setattr(frontdoor, "_steps_and_feed", read_then_end)
+
+
+async def _one_step_then_done(monkeypatch, tmp_path):
+    done = AgentAction(action_type=ActionType.STOP, text="Saved.")
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE, done])
+    _use(monkeypatch, loop)
+
+    async def verify(_state, decision, _executed) -> VerificationResult:
+        stop = decision.action.action_type is ActionType.STOP
+        return VerificationResult(
+            status=VerificationStatus.SUCCESS if stop else VerificationStatus.UNCERTAIN, expected_outcome_met=stop,
+            stop_condition_met=stop, stop_reason=StopReason.TASK_COMPLETED if stop else None, reason="c")
+
+    monkeypatch.setattr(loop.verifier_service, "verify", verify)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+    await loop.step_run(StepRequest(run_id=run_id))
+    return loop, run_id
+
+
+async def test_kan_636_a_run_that_ends_while_its_status_is_read_shows_its_last_step(
+    monkeypatch, tmp_path, scheduled
+) -> None:
+    loop, run_id = await _one_step_then_done(monkeypatch, tmp_path)
+    _end_after_the_steps_are_read(monkeypatch, loop, run_id)
+
+    status = await frontdoor.run_status(run_id)
+
+    assert status["done"] and status["step_count"] == 2
+    assert [step["step"] for step in status["recent_steps"]] == [1, 2]
+
+
+async def test_kan_636_a_run_that_ends_while_its_report_is_read_shows_its_last_step(
+    monkeypatch, tmp_path, scheduled
+) -> None:
+    loop, run_id = await _one_step_then_done(monkeypatch, tmp_path)
+    _end_after_the_steps_are_read(monkeypatch, loop, run_id)
+
+    report = await frontdoor.build_report(run_id)
+
+    assert report["status"] == "succeeded" and report["steps"] == 2
+    assert [step["step"] for step in report["timeline"]] == [1, 2]
+
+
+async def test_kan_636_a_done_status_waits_for_the_last_step_to_be_written(
+    monkeypatch, tmp_path, scheduled
+) -> None:
+    loop, run_id = await _one_step_then_done(monkeypatch, tmp_path)
+    monkeypatch.setattr(bg_writer, "_sync", False)  # tests write inline by default; the app does not
+    record = await loop.run_store.get_run(run_id)
+    written = threading.Event()
+    append = agent_loop.append_step_log
+
+    def append_late(log_path, entry) -> None:
+        background_writer._thread_pool.submit(written.wait, 30)  # the row stays queued until released
+        append(log_path, entry)
+
+    monkeypatch.setattr(agent_loop, "append_step_log", append_late)
+    last = asyncio.ensure_future(loop.step_run(StepRequest(run_id=run_id)))
+    try:
+        async with asyncio.timeout(10):
+            while record.status not in frontdoor.TERMINAL:
+                await asyncio.sleep(0.01)
+        asked = asyncio.ensure_future(frontdoor.run_status(run_id))
+        await asyncio.wait({asked}, timeout=1)
+    finally:
+        written.set()
+    status = await asked
+    await last
+
+    assert status["done"]
+    assert [step["step"] for step in status["recent_steps"]] == [1, 2]
+
+
+async def test_kan_636_a_stalled_writer_does_not_hold_up_a_finished_runs_status(
+    monkeypatch, tmp_path, scheduled
+) -> None:
+    loop, run_id = await _one_step_then_done(monkeypatch, tmp_path)
+    await loop.step_run(StepRequest(run_id=run_id))
+    monkeypatch.setattr(frontdoor, "FLUSH_TIMEOUT_S", 0.1, raising=False)
+    monkeypatch.setattr(bg_writer, "_sync", False)
+    written = threading.Event()
+    background_writer._thread_pool.submit(written.wait, 30)  # another run's write is stuck
+    bg_writer.append(tmp_path / "other.log", "x")
+    try:
+        status = await asyncio.wait_for(frontdoor.run_status(run_id), 10)
+    finally:
+        written.set()
+        await bg_writer.flush()
+
+    assert status["done"]
+    assert [step["step"] for step in status["recent_steps"]] == [1, 2]
 
 
 def _row(why: str, action_type: str = "click", detail: str = "Clicked at (10, 20)") -> dict:

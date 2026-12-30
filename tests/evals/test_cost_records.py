@@ -289,6 +289,37 @@ def test_a_start_with_no_completed_stop_is_unknown_not_zero(stop) -> None:
     assert "no job completed its stop" in record["detail"]
 
 
+def _failed_start(caller: str = "", stop_step: str = "success") -> dict:
+    """A start job that failed at 10:02 and ran its own stop of the VM (KAN-471)."""
+    job = _job(f"{caller}Start the Google Cloud VM", "10:00:00", "10:02:00", conclusion="failure",
+               steps=[("Start the VM", "success"), ("Stop the VM when the start did not finish", stop_step)])
+    job["steps"][-1]["completed_at"] = "2026-12-20T10:01:30Z"
+    return job
+
+
+@pytest.mark.parametrize("stop_job", [False, True])
+def test_a_failed_start_that_stopped_the_vm_itself_ends_its_time_there(stop_job: bool) -> None:
+    # KAN-471: in a batch the stop job waits for the queued job, so it can run a day later, with the VM long off.
+    late = [_stop("23:00:00", "23:01:00", name="cell A / Stop the Google Cloud VM")] if stop_job else []
+    record = _record([_failed_start("cell A / "), *late])
+    assert record["vm_seconds"] == 90 and record["detail"] is None
+    assert record["jobs"][0]["stopped_vm_at"] == "2026-12-20T10:01:30Z"
+    assert all("stopped_vm_at" not in job for job in record["jobs"][1:])
+
+
+def test_a_failed_start_and_the_next_cell_are_each_counted_once() -> None:
+    record = _record([_failed_start("cell A / "), _stop("12:40:00", "12:40:00", name="cell A / Stop the Google Cloud VM"),
+                      _start("12:00:00", name="cell B / Start the Google Cloud VM"),
+                      _stop("12:30:00", "12:30:00", name="cell B / Stop the Google Cloud VM")])
+    assert record["vm_seconds"] == 90 + 1800
+
+
+@pytest.mark.parametrize("outcome", ["failure", "skipped"])
+def test_a_start_whose_own_stop_did_not_succeed_waits_for_the_stop_job(outcome: str) -> None:
+    assert _record([_failed_start(stop_step=outcome)])["vm_seconds"] is None
+    assert _record([_failed_start(stop_step=outcome), _stop()])["vm_seconds"] == 3600
+
+
 def test_a_vm_that_never_started_is_zero_and_a_run_of_skipped_jobs_has_no_record() -> None:
     dry = _record([_start(step="skipped")])
     refused = _record([_job("Start the Google Cloud VM", "09:00:00", "10:00:00", conclusion="failure")])
@@ -457,6 +488,8 @@ def test_the_job_and_step_names_the_vm_time_reads_are_the_workflows_own() -> Non
     for file, job, step in parts:
         steps = next(j for j in _workflow(file)["jobs"].values() if j.get("name") == job)["steps"]
         assert step in [s.get("name") for s in steps], (file, step)
+    start = _workflow("osworld-vm-start.yml")["jobs"]["start-vm"]["steps"]
+    assert run_costs.VM_START_STOP_STEP in [s.get("name") for s in start]
     for engine in ("osworld-bench.yml", "osworld-full-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"):
         for file, job, _ in parts:  # the job that calls the shared part has the same name, so the record finds it
             caller = next(j for j in _workflow(engine)["jobs"].values() if str(j.get("uses", "")).endswith(file))

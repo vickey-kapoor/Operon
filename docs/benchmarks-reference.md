@@ -82,9 +82,9 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # also writes summary.md (every result, and what to look at first). Keys are taken out of the text files
 # (`evals.sanity scrub`) before the upload: artifact sanity-report[-planner-<id>] (reports, logs, run folders, videos,
 # summary), kept 30 days. The repository is public, so signed-in users can download it; the data is made up.
-# It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs two Approve clicks:
-# press the second right away, the VM bills while it waits. A dry run (dry_run=true) checks the settings, the model keys
-# and the Google sign-in and starts no VM.
+# It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs one Approve click:
+# the VM bills from it, and a start that fails stops the VM and cancels the run. A dry run (dry_run=true) checks the
+# settings, the model keys and the Google sign-in and starts no VM.
 # Each task cut off (time limit, or its run still going) adds 0.25 to the counted spend at once, also for that model's
 # later tasks; a killed or incomplete run or uncounted calls add 0.25 once for that model. The table's total stays the
 # recorded cost and says the real cost may be higher.
@@ -346,7 +346,7 @@ start with are picked by a rule written before anyone read a task (see `evals/os
 print task text, file names or error messages from the datasets.
 
 **Running the tasks** (`evals/osworld_v2.py`, costs credits, needs Vickey's OK for the run and cost): Actions > Run
-OSWorld 2.0 test tasks (own VM) (`osworld-v2-bench.yml`), started by hand only, two Approve clicks. It runs the tasks in
+OSWorld 2.0 test tasks (own VM) (`osworld-v2-bench.yml`), started by hand only, one Approve click. It runs the tasks in
 `evals/osworld_v2_subset.json` (the first five of the 17 runnable tasks, picked by the rule above; with no task to run it
 stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at

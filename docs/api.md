@@ -87,9 +87,15 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   is refused (400) before anything starts, as is an unknown id. A task cannot turn off "Double-check risky steps",
   "Look again before clicking" or "Check the right window is open" where the server has it on, cannot turn "Stay signed in" on where it is off, and turns "Run commands" on only with
   the trust gate on and "Ask me" not Never or "Double-check risky steps" on. A desktop task on another machine can
-  only switch things off. A run keeps its choice through resume and restart, a follow-up and a schedule keep it too
-  and are checked again. A phone and a benchmark take no choice. Run status and report of such a run carry
-  `abilities`, the names it had on.
+  only switch things off. A task's choice is only what it had different from the server when it was asked: a run
+  keeps that through resume and restart, a follow-up and a schedule keep it too and are checked again, and every
+  other ability follows the server's settings as they are then. A run or schedule saved with every value and no
+  record of what changed keeps only what narrows its power. A scheduled task is judged again each
+  time it starts: a switch of its own that then matches the server's setting is not its choice for that run, so a
+  later change of that setting holds for the run too. A follow-up that sends none leaves out what it can no longer have (another model, say), except
+  "Double-check risky steps" with "Ask me" on Never, which refuses. A schedule with `abilities` is listed with
+  `tools_on` and `tools_changed`. A phone and a benchmark take no choice. Run status and report of such a run carry
+  `abilities`, the names it had on, and `abilities_changed` (`[{id, name, on}]`), what differed from the server.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A

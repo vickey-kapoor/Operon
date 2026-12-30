@@ -183,7 +183,7 @@ OSWorld's desktop on the shared Google Cloud VM and checks each with plain code.
 before a paid benchmark; a failed medium or hard one is information about the model, not a sign that something is broken.
 It is never a public score: the dashboard records only its cost, and it is never on the leaderboard or compared with
 OSWorld numbers. A run with all three models is estimated, never measured, at $1 to $2 of model credits (cap $2 at most)
-plus about $0.50 to $1 of machine time. It needs two Approve clicks. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
+plus about $0.50 to $1 of machine time. It needs one Approve click. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
 The other is "Run the Run room with live models (paid)" (`run-room-live.yml`, KAN-603), started by hand after Vickey's OK
 with one Approve click: nine tasks done in the app's page with Gemini, Claude and GPT on made-up local pages. It is a UI

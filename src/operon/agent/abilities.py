@@ -1,8 +1,8 @@
 """The abilities a task can switch on or off for itself (KAN-639): the one list of them.
 
-A task sends ``{name: on}`` for what it wants different. ``resolve`` turns that into the value of every ability,
-which is saved with the run; ``changes`` turns the saved values into the settings ``task_settings_scope`` lays over
-the server's. Without a choice nothing here runs and the server's settings apply.
+A task sends ``{name: on}`` for what it wants different. Only what differs from the server's settings then
+(``changed``) is saved as the task's choice; ``changes`` turns it into the settings ``task_settings_scope`` lays over
+the server's as they are now, so every other ability follows the server. Without a choice nothing here runs.
 """
 
 from __future__ import annotations
@@ -116,6 +116,19 @@ def known(choice: Mapping[str, bool] | None) -> dict[str, bool] | None:
     return None if choice is None else {name: on for name, on in choice.items() if name in _BY_NAME}
 
 
+def own_choice(record: Any) -> dict[str, bool] | None:
+    """What the task of a saved run or schedule (or a request) switched itself.
+
+    One saved with every value and no record of what changed cannot say what was the task's own: only what narrows
+    its power counts (an ability off, a guard on), and the rest follows the server."""
+    choice = getattr(record, "abilities", None)
+    if not isinstance(choice, dict):
+        return None
+    if getattr(record, "abilities_changed", choice) is None:  # a request has no such field
+        choice = {name: on for name, on in choice.items() if on == (name in TASK_GUARDS)}
+    return known(choice)
+
+
 def resolve(choice: Mapping[str, bool], base: Settings) -> dict[str, bool]:
     """Every ability's value for a task that asks for ``choice``. A name not in the list is left out."""
     values = current(base)
@@ -221,7 +234,7 @@ def _why_not(name: str, on: bool, where: _Where) -> str | None:
         if why := _no_effect(name, where):
             return why
     if name == "browser_profile":
-        return "This computer's owner turned it off." if on else None
+        return "Turned off in Operon's settings." if on else None
     if not on:
         return "Turned on for every task on this computer." if name in TASK_GUARDS else None
     if guest:
@@ -268,6 +281,30 @@ def refusal(
     return None
 
 
+def usable(
+    choice: Mapping[str, bool], *, environment: str, model: str | None, mode: str, on_host: bool,
+) -> dict[str, bool]:
+    """An inherited ``choice`` without the changes this task cannot have (the list's grey rows): a follow-up has
+    no list to put them right in. "Double-check risky steps" chosen for a task with "Ask me" on Never is kept, so
+    ``refusal`` stops the follow-up rather than run it unchecked."""
+    base = get_settings()
+    now = current(base)
+    where = _Where(environment, model, mode, on_host, base)
+    kept = {
+        name: on for name, on in choice.items()
+        if name in now and (
+            on == now[name]
+            or name == "intent_check" and on and mode == "auto"
+            or not (_why_not(name, on, where) or _no_effect(name, where)))
+    }
+    wanted = resolve(kept, base)
+    if wanted["run_shell"] and not now["run_shell"] and mode == "auto" and not wanted["intent_check"]:
+        kept.pop("run_shell")
+    if wanted["task_files"] and not now["task_files"] and not (wanted["read_file"] and wanted["list_dir"]):
+        kept.pop("task_files")
+    return kept
+
+
 def options(*, environment: str, model: str | None, mode: str, on_host: bool) -> list[dict[str, Any]]:
     """The list the page shows: each ability, the server's setting, and whether a task can change it."""
     base = get_settings()
@@ -308,14 +345,42 @@ def choice_scope(choice: Mapping[str, bool] | None, permission_mode: str | None)
 
 def run_scope(record: Any):
     """``choice_scope`` for a run's saved record (or a request) that may hold no choice."""
-    choice = getattr(record, "abilities", None)
-    return choice_scope(
-        choice if isinstance(choice, dict) else None, getattr(record, "permission_mode", None))
+    return choice_scope(own_choice(record), getattr(record, "permission_mode", None))
 
 
-def used(saved: Mapping[str, Any]) -> list[str]:
-    """The names of the abilities a run had on, read from its ``settings.json``."""
+def changed(choice: Mapping[str, bool]) -> dict[str, bool]:
+    """What ``choice`` has different from the server's settings."""
+    with server_settings_scope():
+        now = current(get_settings())
+    return {name: on for name, on in choice.items() if name in now and now[name] != on}
+
+
+def named(picked: Mapping[str, bool]) -> list[dict[str, Any]]:
+    """``{name: on}`` in the list's order, with each id and the name a person reads."""
+    return [{"id": a.name, "name": a.label, "on": picked[a.name]} for a in ABILITIES if a.name in picked]
+
+
+def counts(
+    choice: Mapping[str, bool], *, environment: str, model: str | None, mode: str | None, on_host: bool,
+) -> tuple[int, int]:
+    """How many abilities a task saved with ``choice`` would have on if it started now, and how many of them
+    differ from the server's settings."""
+    with server_settings_scope():
+        now = current(get_settings())
+        with choice_scope(choice, mode):
+            seen = get_settings()
+            values = current(seen)
+    where = _Where(environment, model, "", on_host, seen)
+    on = sum(values[a.name] and _no_effect(a.name, where) is None for a in ABILITIES)
+    return on, sum(values[name] != now[name] for name in now)
+
+
+def used(saved: Mapping[str, Any], *, environment: str, model: str | None, on_host: bool) -> list[str]:
+    """The names of the abilities a run had on, read from its ``settings.json``; one that does nothing for its
+    environment and model is left out, as on the list."""
     base = get_settings()
     values = {field: saved[env] for field, env in base.env_names().items() if env in saved}
     seen = base.model_copy(update=values)
-    return [ability.label for ability in ABILITIES if current(seen)[ability.name]]
+    where = _Where(environment, model, "", on_host, seen)
+    on = current(seen)
+    return [a.label for a in ABILITIES if on[a.name] and _no_effect(a.name, where) is None]

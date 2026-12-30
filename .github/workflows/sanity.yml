@@ -10,10 +10,10 @@ run-name: Sanity test (manual)${{ inputs.planner != 'none' && format(', planner 
 # nothing starts it for you: it is started by hand, after Vickey's OK. The models share max_cost_usd.
 #
 # Jobs: check-inputs (free, no key, outside paid-runs), then start-vm, run and stop-vm. start-vm and stop-vm are
-# shared with the benchmarks on this VM (osworld-vm-start.yml, osworld-vm-stop.yml). start-vm and run each wait for
-# Vickey's Approve in paid-runs (KAN-282), so a run needs two Approve clicks; the VM bills from the first one. run
-# checks out the default branch only, and each model's step holds only that model's key (and, with a planner, the
-# Anthropic key).
+# shared with the benchmarks on this VM (osworld-vm-start.yml, osworld-vm-stop.yml). start-vm and run wait for
+# Vickey's Approve in paid-runs (KAN-282) at the same time, so one click approves both (KAN-471); the VM bills from the
+# click, and a start that fails stops it and cancels the run. run checks out the default branch only, and each model's
+# step holds only that model's key (and, with a planner, the Anthropic key).
 #
 # planner (KAN-605): claude-sonnet-5-5 plans over each screen model. It is a second arm with its own folders, labels
 # and artifact name, never compared with a run without it. Each task then gets 1.5 times its time limit.
@@ -55,6 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
+    outputs:
+      runner_label: ${{ steps.label.outputs.label }}
     env:
       MODEL: ${{ inputs.model }}
       PLANNER: ${{ inputs.planner }}
@@ -85,8 +87,13 @@ jobs:
           if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$DRY_RUN" != true ]; then
             echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
           fi
+      # A label only this run's one-job runner has (KAN-471: picked here, so the job on the VM can wait for it while
+      # start-vm still runs). The run id is public: the random part keeps the label unguessable.
+      - name: Pick this run's runner label
+        id: label
+        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
 
-  # Shared (osworld-vm-start.yml): waits for the first Approve, checks the keys, then starts the VM, which bills from
+  # Shared (osworld-vm-start.yml): waits for Vickey's Approve, checks the keys, then starts the VM, which bills from
   # then on. In a dry run it checks the keys and the Google sign-in and starts nothing.
   start-vm:
     name: Start the Google Cloud VM
@@ -98,6 +105,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/osworld-vm-start.yml
     with:
+      runner_label: ${{ needs.check-inputs.outputs.runner_label }}
       # The shared start checks keys by model name, and always Gemini's. It takes one screen model and one planner,
       # so "all" names GPT as the model and Claude as the planner: then all three keys are checked before the VM
       # starts. Without the planner input no planner runs, and the name is only for the key check. A chosen planner is
@@ -113,16 +121,16 @@ jobs:
 
   run:
     name: Run the sanity tasks
-    needs: [check-inputs, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    needs: check-inputs
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     # The one-job runner start-vm put on operon-osworld (docs/osworld-runner.md), under this run's own label.
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    runs-on: ${{ needs.check-inputs.outputs.runner_label }}
     # Worst case, as bench_runner.job_minutes counts it: 30 min of setup, then five tasks of each level for each of
     # the three models, each its time limit (easy 420 s, medium 600 s, hard 900 s: 8 h in all) and 10 min for the
     # reset, waits and check (7.5 h). 30 + 480 + 450 = 960. With a planner each task gets 1.5 times its limit, and
     # that worst case (1215 min) does not fit.
     # Google stops the VM 1020 min after it boots (max_run_duration, infra/gcp), which is before this job starts,
-    # and a late second Approve eats further into that. So in both arms the run starts no task that could still be
+    # and a late start of this job eats further into that. So in both arms the run starts no task that could still be
     # running 940 min into this job, or less than 60 min before Google stops the VM (--stop-at), and shows the rest
     # as not run.
     timeout-minutes: 960
@@ -243,6 +251,27 @@ jobs:
       - name: Close any task machine left running
         if: always()
         run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f -v
+
+  # KAN-471: the job on the VM is approved by the same click as start-vm and queues for start-vm's runner. When the
+  # start fails, no runner comes, so the run cancels itself. Only when this file was started directly, the one way
+  # it is started today: a caller's run may have other paid jobs, which a cancel would end too.
+  cancel-if-start-failed:
+    name: Cancel the run when the VM did not start
+    needs: [check-inputs, start-vm]
+    if: >-
+      ${{ !cancelled() && needs.start-vm.result != 'success' && needs.start-vm.result != 'skipped' &&
+      inputs.dry_run != 'true' && contains(github.workflow_ref, '/sanity.yml@') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "The VM did not start (a failed start or a rejected Approve), so this run is cancelled: the waiting job would never get a runner." >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up, and the VM must
   # not keep billing. In a dry run it only signs in and reads the VM's status.

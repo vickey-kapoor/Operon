@@ -304,6 +304,23 @@ def _jobs(begin: str, end: str, caller: str = "", stop: str = "success") -> list
     ]
 
 
+def _self_stopped(stop_job_end: str | None) -> list[dict]:
+    """A batch cell whose failed start stopped the VM at 10:01:30, and whose stop job came at ``stop_job_end``."""
+    start, stop = _jobs("2026-12-20T10:00:00+00:00", stop_job_end or "2026-12-20T10:00:00+00:00", "cell A / ")
+    start |= {"conclusion": "failure", "stopped_vm_at": "2026-12-20T10:01:30Z"}
+    return [start, stop] if stop_job_end else [start]
+
+
+@pytest.mark.parametrize("late", [None, "2026-12-21T10:00:00+00:00"])
+def test_a_start_that_stopped_the_vm_itself_ends_its_span_there(late: str | None) -> None:
+    # KAN-471: the stop job may come a day later; the VM was already off.
+    jobs = _self_stopped(late)
+    assert _seconds(jobs) == 90
+    assert cb.recorded_spans(jobs, "operon-osworld (n2-standard-4)", 90)
+    [(begin, end)] = cb.widest_spans(jobs, None)
+    assert (end - begin).total_seconds() == 90
+
+
 def _seconds(jobs: list[dict]) -> int:
     """What ``run_costs.vm_seconds`` holds for these jobs when every start has its stop."""
     return round(sum((b - a).total_seconds() for a, b in cb.vm_spans(jobs) or []))

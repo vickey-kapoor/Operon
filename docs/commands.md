@@ -76,7 +76,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
 # The one exception (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): the sanity test, 15 tasks of our own on real
 # models (documents, web, spreadsheets, files, judgment; easy, medium, hard; browser and desktop), on the Google Cloud VM
-# (sanity.yml, by hand after her OK, two Approve clicks). It is that day's one paid run, needs Vickey's OK and Approve
+# (sanity.yml, by hand after her OK, one Approve click). It is that day's one paid run, needs Vickey's OK and Approve
 # each time, and is never a public score or on the leaderboard.
 # The second exception (KAN-603): the live Run room tasks, a UI test of the app with three real models on made-up local
 # pages (run-room-live.yml, by hand after her OK and Approve, capped at $0.50;

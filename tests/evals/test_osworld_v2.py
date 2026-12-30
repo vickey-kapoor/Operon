@@ -608,14 +608,13 @@ def test_kan_649_a_stop_lost_in_a_weakref_callback_still_ends_the_run(
 @pytest.mark.parametrize("where", ["setup", "evaluate"])
 def test_kan_649_a_stop_the_worker_lost_still_ends_it(world: World, capfd: pytest.CaptureFixture[str],
                                                       where: str) -> None:
-    world.mode(cost=0.2, hang=where == "setup")  # lost before operon runs, or after it ended
+    world.mode(cost=0.2, hang=where == "setup")  # hang: a started operon writes "pids"
     world.behave(t001={where: "lose a stop"})
     assert world.run("--task-timeout", "3") == 1
     assert "The run ended early: exit code " in world.said(capfd)
     assert not (world.repo / "probe" / "task_env_002").exists()  # no other task was started
     if where == "setup":
-        assert not (world.repo / "probe" / "running_at_evaluate").exists()  # stopped at once, never scored
-        all_gone(world)
+        assert not (world.fake / "pids").exists()  # no paid operon was started
     else:
         assert world.report()[0]["results"][0]["status"] == "passed"  # a finished score is kept
 
@@ -634,6 +633,52 @@ def test_kan_649_a_stop_lost_during_the_fetch_still_ends_it(world: World, capfd:
 
     monkeypatch.setattr(world.hub, "open", open_then_lose)
     assert world.fetch() == 130
+    assert "The fetch was stopped by a signal." in world.said(capfd)
+
+
+@posix
+def test_kan_649_a_stop_lost_while_operon_runs_ends_it_at_the_next_poll(tmp_path: Path) -> None:
+    stop = runner.StopAsked()
+    polls = 0
+
+    def check() -> None:
+        nonlocal polls
+        polls += 1
+        stop.asked = polls == 3  # before the start, a poll, then the lost stop
+        stop.check()
+
+    code = f"import os, time; open({str(tmp_path / 'pid')!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    run = runner.capped_run(tmp_path / "runs", 1.0, 0.5, [], check_stop=check)
+    with pytest.raises(KeyboardInterrupt):
+        run([sys.executable, "-c", code], timeout=20)
+    assert not alive(int((tmp_path / "pid").read_text()))
+
+
+@posix
+@pytest.mark.parametrize("where", ["between chunks", "before a retry"])
+def test_kan_649_a_stop_lost_during_a_download_ends_it_at_once(world: World, capfd: pytest.CaptureFixture[str],
+                                                               monkeypatch: pytest.MonkeyPatch, where: str,
+                                                               lose_a_stop: Callable[[], None]) -> None:
+    served, calls = world.hub.open, []
+
+    class Slow(Response):
+        def read(self, size: int | None = -1) -> bytes:
+            calls.append("read")
+            lose_a_stop()
+            return super().read(1)
+
+    def open_slowly(request: Any, timeout: float = 0) -> Response:
+        if not request.full_url.endswith("file.txt"):
+            return served(request, timeout)
+        if where == "between chunks":
+            return Slow(world.hub.asset)
+        calls.append("open")
+        lose_a_stop()
+        raise urllib.error.HTTPError(request.full_url, 503, "busy", Message(), None)
+
+    monkeypatch.setattr(world.hub, "open", open_slowly)
+    assert world.fetch() == 130
+    assert len(calls) == 1
     assert "The fetch was stopped by a signal." in world.said(capfd)
 
 

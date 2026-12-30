@@ -368,7 +368,8 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
                check_stop: Callable[[], None] = lambda: None) -> Callable[..., subprocess.CompletedProcess]:
     """A ``subprocess.run`` for ``bench_runner.run_one`` that stops operon at the task's cost cap or time limit,
     with its whole process group. ``demo_recording`` replaces the model by a free replay of that recording.
-    ``check_stop`` raises when a stop was asked for; it is called at every poll and when operon has ended."""
+    ``check_stop`` raises when a stop was asked for; it is called before operon starts, at every poll and when
+    operon has ended."""
 
     def run(cmd: list[str], *, env: dict[str, str] | None = None, timeout: float | None = None,
             **_: Any) -> subprocess.CompletedProcess:
@@ -382,6 +383,7 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
             capped.append(True)
             return True
 
+        check_stop()  # a stop lost during the task's setup must not start a paid operon
         done = run_in_group(cmd, env=env, timeout=timeout, stop_when=over, poll_s=poll_s)
         check_stop()  # a stop kills operon first, which ends the wait before the next poll
         return done
@@ -559,7 +561,7 @@ def _tree(hub: tasks_tool.Hub, folder: str, number: str) -> list[dict[str, Any]]
 
 
 def _download(opener: Any, token: str, url: str, target: Path, entry: dict[str, Any],
-              sleep: Callable[[float], None]) -> bool:
+              sleep: Callable[[float], None], check_stop: Callable[[], None] = lambda: None) -> bool:
     """Stream one asset to ``target`` and check the size and hash the tree gave. False after the last try."""
     lfs = entry.get("lfs") or {}
     size = lfs.get("size", entry.get("size"))
@@ -573,6 +575,7 @@ def _download(opener: Any, token: str, url: str, target: Path, entry: dict[str, 
         try:
             with opener.open(request, timeout=tasks_tool.TIMEOUT_S) as response, target.open("wb") as out:
                 while chunk := response.read(1 << 20):
+                    check_stop()
                     done += len(chunk)
                     if done > (size if isinstance(size, int) else ASSET_LIMIT_BYTES):
                         break
@@ -647,7 +650,7 @@ def fetch_tasks(repo: Path, subset: list[dict[str, str]], numbers: list[str], pr
             target = assets / path
             target.parent.mkdir(parents=True, exist_ok=True)
             url = tasks_tool._resolve_url(tasks_tool.ASSETS_REPO, tasks_tool.ASSETS_COMMIT, path)
-            if not _download(opener, token, url, target, entry, sleep):
+            if not _download(opener, token, url, target, entry, sleep, check_stop):
                 raise tasks_tool.Stopped(f"task {users[0]}: an asset could not be downloaded and checked")
     for number, paths in named.items():
         if not all((assets / p).exists() or (assets / unquote(p)).exists() for p in paths):
@@ -1167,12 +1170,16 @@ def run_fetch(args: argparse.Namespace, subset: list[dict[str, str]], numbers: l
     private: Path | None = None
     done = False
     with stop_signals() as stop:
+        def pause(seconds: float) -> None:
+            sleep(seconds)
+            stop.check()
+
         try:
             private = make_private(private_path(args.work_dir).parent)
             opener = opener or urllib.request.build_opener(tasks_tool.Redirects())
             with warnings.catch_warnings():  # a parser warning repeats characters of the task
                 warnings.simplefilter("ignore")
-                fetch_tasks(repo, subset, numbers, private, tasks_tool.Hub(token, opener, sleep), opener, token, sleep,
+                fetch_tasks(repo, subset, numbers, private, tasks_tool.Hub(token, opener, pause), opener, token, pause,
                             stop.check)
             stop.check()
             write_manifest(private, numbers)

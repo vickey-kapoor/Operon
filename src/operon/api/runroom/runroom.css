@@ -73,7 +73,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .card { padding: 18px 12px 10px 22px; border: 1px solid #D4D4D4; border-radius: 28px; background: #fff; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06); }
 /* One ring around the whole box while the task has the keyboard, none on the text area inside it. */
 .card:focus-within:has(textarea:focus) { border-color: transparent; outline: 2px solid #2A66E0; }
-.card textarea { display: block; width: 100%; resize: vertical; border: 0; background: transparent; padding: 0 8px 0 0; font-size: 17px; line-height: 1.5; }
+.card textarea { display: block; width: 100%; max-height: 40vh; overflow-y: auto; resize: none; border: 0; background: transparent; padding: 0 8px 0 0; font-size: 17px; line-height: 1.5; }
 .home .card textarea:focus-visible { outline: none; }
 .card textarea::placeholder { color: #5D5D5D; }
 .card .file-chips { margin: 8px 0 0; }
@@ -88,11 +88,16 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .options-wrap svg { position: absolute; top: 12px; left: 12px; pointer-events: none; }
 .options-btn { min-width: 0; max-width: 100%; min-height: 44px; padding: 8px 12px 8px 40px; background: none; border: 0; border-radius: 22px; text-align: left; overflow-wrap: anywhere; font-weight: 500; cursor: pointer; }
 .options-btn .warn { font-weight: 700; color: #8F4A00; }
-/* The model and the arrow stay together, and take a line of their own when the model's price needs it. */
+/* The model and the arrow stay together, and take a line of their own when the model's name needs it. */
 .send-group { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; margin-left: auto; }
-.model-opt { display: flex; flex: 0 1 auto; min-width: 0; }
-.model-pick { min-width: 0; max-width: 100%; min-height: 44px; padding: 0 4px; background: #fff; border: 0; border-radius: 22px; color: #5D5D5D; font-size: 13px; text-overflow: ellipsis; cursor: pointer; }
-.model-pick:hover { background: #F4F4F4; }
+/* Closed, the model shows its name only. The real select lies over it, see-through, and keeps the clicks,
+   the keyboard and the list. */
+.model-opt { position: relative; display: flex; align-items: center; min-width: 0; min-height: 44px; border-radius: 22px; }
+.model-opt:hover { background: #F4F4F4; }
+.model-opt:has(select:focus-visible) { outline: 2px solid #2A66E0; outline-offset: 2px; }
+.model-name { min-width: 0; padding: 6px 10px; color: #5D5D5D; font-size: 14px; overflow-wrap: anywhere; }
+.model-name::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 2px 3px 8px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.model-pick { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 /* The arrow is drawn over the button's words, which stay as its name ("Start", "Schedule", "Starting"). */
 .start-arrow { position: relative; padding: 0; overflow: hidden; font-size: 0; }
 .start-arrow::before { content: ""; position: absolute; top: 14px; left: 21px; width: 2.4px; height: 17px; border-radius: 2px; background: currentColor; }
@@ -101,6 +106,9 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); align-items: start; gap: 8px 14px; margin: 8px 10px 0 0; padding: 4px 0 8px; border-top: 1px solid #E3E3E3; }
 .opt { min-width: 0; margin: 0; padding: 0; border: 0; }
 .opt .field-label { margin: 8px 0 4px; padding: 0; font-size: 15px; font-weight: 500; color: #0D0D0D; }
+/* A legend sits on its box's edge; floated, it is laid out like the "Ask me" label beside it. */
+.options legend.field-label { float: left; width: 100%; }
+.options legend + * { clear: both; }
 .schedule-fields { grid-column: 1 / -1; }
 .options .mode-select, .options .text-input { border-color: #8E8E8E; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }

@@ -103,6 +103,10 @@ def test_a_row_shows_one_word_and_says_its_whole_state_in_its_title_and_name(tmp
     [n.className, n.textContent, n.getAttribute("aria-hidden")])]);
   out.bar = p.$("waiting");
   out.count = [p.shown("waiting-count"), p.$("history-btn").getAttribute("aria-label")];
+  out.title = [p.$("history-btn").getAttribute("title")];
+  p.server.others = [];
+  await p.tick();
+  out.title.push(p.$("history-btn").getAttribute("title"));
 """)
     dot = " \u00b7 "
     assert [title for title, _ in out["rows"]] == [
@@ -115,6 +119,7 @@ def test_a_row_shows_one_word_and_says_its_whole_state_in_its_title_and_name(tmp
     assert [name for name, _, _ in finished] == ["r-intent", "r-status sr-only"]
     assert out["bar"] is None  # the orange bar is gone: the row says it, and the narrow button keeps its count
     assert out["count"] == ["1 needs you", "Task history, 1 task needs you"]
+    assert out["title"] == ["Task history, 1 task needs you", "Task history"]  # the tip says what the name says
 
 
 def test_the_closed_options_button_does_not_repeat_what_the_box_shows(tmp_path: Path) -> None:
@@ -122,8 +127,12 @@ def test_the_closed_options_button_does_not_repeat_what_the_box_shows(tmp_path: 
   const p = await home({}, (server) => { server.defaults = { model_choice: { browser: MODELS, desktop: MODELS } }; });
   const button = () => p.$("options-btn").textContent;
   out.model = [p.$("model-opt").hidden, p.$("model-opt").closest("#options"), p.$("model-select").children[0].textContent];
+  const model = () => [p.$("model-name").textContent, p.$("model-name").getAttribute("aria-hidden"),
+    p.$("model-select").title];
+  out.closed = [model()];
   p.$("model-select").value = "flash";
   p.fire(p.$("model-select"), "change");
+  out.closed.push(model());
   await files(p, ["a.csv", "b.txt"]);
   out.plain = button();
   out.chips = [chips(p), p.$("file-chips").closest("#options")];
@@ -136,6 +145,10 @@ def test_the_closed_options_button_does_not_repeat_what_the_box_shows(tmp_path: 
   out.open = [button(), p.$("options").hidden, p.$("options-btn").getAttribute("aria-expanded")];
 """)
     assert out["model"] == [False, None, "Lite, $0.10 in and $0.40 out per million tokens, default"]
+    # Closed: the name alone, hidden from a screen reader, which reads it as the list's value; the description
+    # holds the price and "default", never the name again.
+    assert out["closed"] == [["Lite", "true", "$0.10 in and $0.40 out per million tokens, default"],
+                             ["Flash", "true", "$0.75 in and $3.75 out per million tokens"]]
     assert out["plain"] == "Options"
     assert out["chips"] == [["a.csv", "b.txt"], None]  # in the task box, in sight with Options closed
     dot = " \u00b7 "
@@ -251,3 +264,28 @@ def test_the_arrow_is_named_for_what_it_will_do(tmp_path: Path) -> None:
     assert out["later"] == ["Schedule", "Schedule", False]
     assert out["scheduling"] == ["Scheduling", "Scheduling", True]
     assert out["starting"] == ["Starting", "Starting", True]
+
+
+def test_the_task_box_is_as_tall_as_its_words_however_they_got_there(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await home();
+  const box = p.$("task-input");
+  Object.defineProperty(box, "scrollHeight", { get: () => 20 * Math.max(2, box.value.split("\n").length) });
+  const height = () => box.style.height;
+  box.value = "one";
+  p.fire(box, "input");
+  out.typed = [height()];
+  box.value = "1\n2\n3\n4";
+  p.fire(box, "input");
+  out.typed.push(height());
+  await p.click(p.$("samples").children[0]);       // a suggestion fills it
+  out.suggestion = height();
+  box.value = "1\n2\n3";                            // filled by the page, then a refresh
+  await p.tick();
+  out.refreshed = height();
+  box.style.height = "untouched";
+  await p.tick();                                   // the same words: nothing is measured or moved
+  out.same = height();
+""")
+    assert out["typed"] == ["40px", "80px"]
+    assert out["suggestion"] == "40px" and out["refreshed"] == "60px" and out["same"] == "untouched"

@@ -74,6 +74,37 @@ def _home(page, expect) -> None:
         m = document.getElementById('main').getBoundingClientRect(); return [c.top - m.top, m.bottom - c.bottom]; })()""")
     assert above < below
 
+    # open Options: the two labels share a line, the same way under the thin line, and the columns line up
+    options.click()
+    tops = page.evaluate("""['#options legend', 'label[for=mode-select]', '#options input[name=env]', '#mode-select']
+        .map(s => document.querySelector(s).getBoundingClientRect())
+        .map(r => [Math.round(r.top), Math.round(r.top + r.height / 2)])""")
+    assert tops[0][0] == tops[1][0] and abs(tops[2][1] - tops[3][1]) <= 1, tops
+    options.click()
+
+    # the model, closed: its name alone; the select over it keeps the keyboard, and the ring is drawn around both
+    model = page.locator("#model-select")
+    if model.is_visible():
+        name = model.evaluate("s => s.options[s.selectedIndex].text.split(',')[0]")
+        expect(page.locator("#model-name")).to_have_text(name)
+        assert model.evaluate("s => getComputedStyle(s).opacity") == "0" and model.bounding_box()["height"] >= 44
+        assert name not in model.get_attribute("title") and "million tokens" in model.get_attribute("title")
+
+    # the task box has no drag corner, grows with its words and stops at 40% of the window
+    height = "() => document.getElementById('task-input').offsetHeight"
+    assert task.evaluate("t => getComputedStyle(t).resize") == "none"
+    task.fill("")
+    empty = page.evaluate(height)
+    task.fill("one line")
+    assert page.evaluate(height) == empty
+    task.fill("a line\n" * 5)
+    assert page.evaluate(height) > empty
+    task.fill("a line\n" * 60)
+    assert page.evaluate(height) <= 0.4 * 900 + 1
+    assert task.evaluate("t => t.scrollHeight > t.clientHeight")
+    task.fill("")
+    assert page.evaluate(height) == empty
+
     # suggestions, by keyboard: they fill the box and start nothing
     research = page.get_by_role("button", name="Research", exact=True)
     research.press("Enter")
@@ -103,6 +134,9 @@ def _home(page, expect) -> None:
         expect(page.locator("#model-select")).to_be_focused()
         page.keyboard.press("Tab")
     expect(page.get_by_role("button", name="Start", exact=True)).to_be_focused()
+    if model.is_visible():
+        page.keyboard.press("Shift+Tab")
+        assert page.evaluate("getComputedStyle(document.getElementById('model-opt')).outlineStyle") == "solid"
 
     # an attached file is a chip in the box, with Options closed
     page.locator("#file-input").set_input_files({"name": "a-long-price-list-name-for-the-chip.csv",

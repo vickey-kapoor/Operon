@@ -327,8 +327,10 @@
     // On a task page the list is closed: its button says when another task waits.
     var others = waiting.filter(function (r) { return r.run_id !== currentRunId; }).length;
     $("history-dot").hidden = !others;
-    $("history-btn").setAttribute("aria-label", "Task history"
-      + (!others ? "" : others === 1 ? ", 1 task needs you" : ", " + others + " tasks need you"));
+    var name = "Task history"
+      + (!others ? "" : others === 1 ? ", 1 task needs you" : ", " + others + " tasks need you");
+    $("history-btn").setAttribute("aria-label", name);
+    $("history-btn").setAttribute("title", name);
   }
 
   // ---- the day a task was last touched, in this computer's own time zone (KAN-628) ----
@@ -718,6 +720,7 @@
       if (pickedModel === picked) pickedModel = "";
       renderOptions();
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
+      renderOptions();
       clearAgain();
       $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
       $("schedule-note").hidden = false;
@@ -1096,6 +1099,13 @@
       if (o.id === choice.default) item.text += ", default";
       return item;
     }), taskModel(env));
+    // Closed, the control shows the name only; the price and "default" are in its list and its description,
+    // without the name, which a screen reader has already read as the picked value.
+    var picked = choice.options.filter(function (o) { return o.id === taskModel(env); })[0];
+    if (!picked) return;
+    setText($("model-name"), String(picked.name));
+    $("model-select").title = modelText(Object.assign({}, picked, { name: "" })).replace(/^, /, "")
+      + (picked.id === choice.default ? ", default" : "");
   }
 
   function renderModelSettings() {
@@ -1163,7 +1173,23 @@
     return parts;
   }
 
+  // The task box is as tall as its words, up to its CSS max-height, after which it scrolls. Measured again
+  // only when the words or the width change, so a refresh moves nothing.
+  function growTask() {
+    var box = $("task-input");
+    var sig = box.value + "|" + box.clientWidth;
+    if (!box.style || box.grownFor === sig || !box.scrollHeight) return; // no layout: the page is not shown
+    var main = $("main");
+    var scrolled = [main.scrollTop, box.scrollTop];
+    box.style.height = "auto";
+    box.style.height = box.scrollHeight + "px";
+    main.scrollTop = scrolled[0];
+    box.scrollTop = scrolled[1];
+    box.grownFor = sig;
+  }
+
   function renderOptions() {
+    growTask(); // Run again, a sent task and a new page all come through here
     var later = $("schedule-on").checked;
     var at = $("schedule-at").value;
     $("schedule-fields").hidden = !later;
@@ -3963,6 +3989,7 @@
       b.addEventListener("click", function () {
         $("task-input").value = text;
         dropAgain();
+        renderOptions();
         $("task-input").focus();
       });
       $("samples").appendChild(b);
@@ -3972,6 +3999,12 @@
     renderMode();
 
     $("task-form").addEventListener("submit", submitTask);
+    $("task-input").addEventListener("input", growTask);
+    // Shown again, or another width: the same words take another height. A frame later, so that setting the
+    // height is not answered inside the observer's own call.
+    if (window.ResizeObserver) {
+      new window.ResizeObserver(function () { window.requestAnimationFrame(growTask); }).observe($("task-input"));
+    }
     initTaskFiles();
     initSchedule();
     initReplay();

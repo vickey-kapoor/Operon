@@ -117,7 +117,7 @@ machines a desktop run can use ([environments](docs/environments.md)). More in t
 
 **The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task,
 press Start, and watch the run with a live view. **Options** picks a hidden browser or the desktop, when Operon asks you
-first, the plan first, files or a folder, and a later time. Each run has its own address (`/app/runs/<id>`) that reopens
+first, the plan first and a later time; the **+** in the task box adds files or a folder. Each run has its own address (`/app/runs/<id>`) that reopens
 after a reload. A task's page is a chat beside Operon's screen. Your tasks are listed down the left on the home page, behind the
 **Task history** button on a task's page, and behind **Your tasks** in a narrow window. `operon open --run RUN_ID` opens one run.
 The page is served from loopback only. The command passes your access key (the API key) to the page in the address fragment (never printed,

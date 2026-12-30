@@ -1833,6 +1833,16 @@
       })
       .catch(function () {
         if (row.token !== token) return;
+        // Tried again by itself: an ended task has no poll to ask again. The picture stays "on its way"
+        // meanwhile, so nothing says it failed and Play waits until the tries are used up.
+        if (row.tries < 3) {
+          setTimeout(function () {
+            if (row.token !== token || stepLog !== log) return;
+            row.inflight = false;
+            loadThumb(row, row.data && row.data.screenshot_url);
+          }, 400);
+          return;
+        }
         row.inflight = false;
         showPicture();
         replayWait();
@@ -2091,7 +2101,7 @@
     }
     img.hidden = !src;
     var note = !row || src ? "" : !live.on ? "The picture is hidden." : !url ? NO_STEP_PICTURE
-      : row.tries >= 1 && !row.inflight ? "The picture could not be loaded." : "Loading the picture...";
+      : row.tries >= 3 && !row.inflight ? "The picture could not be loaded." : "Loading the picture...";
     setText($("step-note"), note);
     $("step-note").hidden = !note;
     setText($("step-caption"), row && url && live.on

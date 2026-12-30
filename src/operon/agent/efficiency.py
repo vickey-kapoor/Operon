@@ -58,6 +58,7 @@ from operon.core.paths import (
     safe_run_dir,
 )
 from operon.core.secret_text import REDACTED, WITHHELD
+from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ REDUNDANT_CATEGORIES = frozenset({
     "no_meaningful_progress_across_steps",
 })
 _PROGRESS_STATUSES = frozenset({"success", "progressing_stable"})
+FLUSH_TIMEOUT_S = 5.0
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -156,6 +158,10 @@ async def efficiency_for_response(run: Any, run_store: Any) -> dict[str, Any] | 
     root = getattr(run_store, "root_dir", None)
     if status not in {"succeeded", "failed", "cancelled"} or root is None:
         return None
+    try:  # KAN-643: the last step may still be queued; the writer is shared, so a stuck write is not waited out
+        await asyncio.wait_for(bg_writer.flush(), FLUSH_TIMEOUT_S)  # flush shields the writes
+    except TimeoutError:
+        logger.warning("Run %s: its writes are not done; scoring what is on disk", run.run_id)
     try:
         return await asyncio.to_thread(run_efficiency, safe_run_dir(root, run.run_id))
     except Exception:

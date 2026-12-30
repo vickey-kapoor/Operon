@@ -303,6 +303,9 @@ const button = (label) => find((n) => n.tag === "button" && n.textContent === la
   for (const want of ["I can't go on.", "<b>A robot check</b>", "If nobody helps, this task ends at " + at + "."]) {
     if (words.filter((text) => text === want).length !== 1) throw new Error("not once: " + want + " in " + words);
   }
+  const classOf = (text) => find((n) => n.textContent === text).className;
+  if (classOf("<b>A robot check</b>") !== "ask-text") throw new Error("the reason is not the dark line");
+  if (classOf("If nobody helps, this task ends at " + at + ".") !== "approve-why") throw new Error("the end time is not quiet");
   const labels = JSON.stringify(nodes().filter((n) => n.tag === "button").map((n) => [n.textContent, n.className]));
   if (labels !== JSON.stringify([["Take over", "btn-approve"], ["End task", "btn-decline btn-quiet"]])) throw new Error(labels);
   if (box.placeholder !== "Or tell Operon what to try") throw new Error(box.placeholder);

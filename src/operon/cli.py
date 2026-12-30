@@ -392,9 +392,11 @@ async def drive(
         waiting = status.get("waiting")
         if waiting is not None and waiting["kind"] == "asking":
             waiting = None  # KAN-473: the question is still being written, so follow the run until it is there
-        if waiting is not None and waiting["kind"] == "gave_up" and get_settings().auto_confirm:
-            # KAN-634: there is nothing to say yes to, so an unattended run ends.
-            out("Operon gave up and nobody is here to help (OPERON_AUTO_CONFIRM): ending the task.")
+        unattended = "OPERON_AUTO_CONFIRM" if get_settings().auto_confirm else (
+            "no terminal to ask" if not interactive and not leave_paused else "")
+        if waiting is not None and waiting["kind"] == "gave_up" and unattended:
+            # KAN-634: there is nothing to say yes to, so an unattended run ends as failed.
+            out(f"Operon gave up and nobody is here to help ({unattended}): ending the task.")
             status = await _end(client, run_id, waiting, out)
             continue
         if (waiting is not None and waiting["kind"] in {"needs_you", "question"} and auto_confirmed < _MAX_AUTO_CONFIRMS

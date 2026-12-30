@@ -45,9 +45,9 @@
     }).join("\n");
   }
 
-  // A step's answer line. A give-up's reason already opens with "Model gave up: ", so it gets no other name.
+  // A step's answer line. A give-up's row is titled "Gave up", so its reason drops "Model gave up: ".
   function answerLine(s) {
-    return (s.gave_up ? "" : "Final answer: ") + shownAnswer(s.answer);
+    return s.gave_up ? shownAnswer(s.answer).replace(/^Model gave up: /, "") : "Final answer: " + shownAnswer(s.answer);
   }
 
   // One line without its paired *, _ and ` marks.
@@ -1784,8 +1784,9 @@
   function fillRow(row, s) {
     var failed = s.ok === false;
     row.node.className = "step-row" + (failed ? " bad" : "") + (s.gave_up ? " gave-up" : "");
-    row.mark.textContent = failed ? "\u2717" : "\u2713";
-    row.said.textContent = failed ? "Failed" : "Done";
+    // A give-up did nothing that worked, so no tick: a neutral dot (KAN-634).
+    row.mark.textContent = failed ? "\u2717" : s.gave_up ? "\u00b7" : "\u2713";
+    row.said.textContent = failed ? "Failed" : s.gave_up ? "Stopped" : "Done";
     row.label.textContent = plainLabel(s.label);
     row.thumb.setAttribute("aria-label", row.said.textContent + " " + row.label.textContent);
     row.answer.className = s.answer ? "step-answer" : "no-answer"; // only an answer is a .step-answer
@@ -2613,10 +2614,10 @@
   function buildGaveUp(run) {
     var w = run.waiting;
     var lines = [];
-    if (w.reason) lines.push(el("p", "approve-why", w.reason));
+    if (w.reason) lines.push(el("p", "ask-text", w.reason));
     if (w.until) {
       var at = new Date(w.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      lines.push(el("p", "ask-text", "If nobody helps, this task ends at " + at + "."));
+      lines.push(el("p", "approve-why", "If nobody helps, this task ends at " + at + "."));
     }
     var card = askCard("gave-up-card", run, lines);
     var actions = el("div", "approve-actions");
@@ -3786,7 +3787,9 @@
     var btn = $("control-btn");
     var on = !!run.in_takeover && !run.done && !run.over;
     // At the plan check nothing has a screen to take over yet: the card is the whole answer.
-    btn.hidden = !!(run.done || run.over) || (!on && !!run.waiting && run.waiting.kind === "plan");
+    // A give-up's card holds its own Take over (KAN-634), so it is not offered twice.
+    var onCard = !!run.waiting && (run.waiting.kind === "plan" || run.waiting.kind === "gave_up");
+    btn.hidden = !!(run.done || run.over) || (!on && onCard);
     btn.textContent = on ? "Hand back" : "Take over";
     btn.classList.toggle("black", on);
     btn.disabled = busy();

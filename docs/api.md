@@ -135,7 +135,8 @@ operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick t
 approves, `n` declines, any other text declines with that note, `t` takes over and `s`
 stops. Press Ctrl+C once to take over, and twice to quit. It ends with the report and exits
 0 when the task succeeded. With `--request` and no terminal (a script, for example), a run
-that waits is left paused for the page and the command exits 2.
+that waits is left paused for the page and the command exits 2. A local run with no terminal
+is stopped, except a run that gave up and waits: that one is ended as failed.
 
 ## Routes
 

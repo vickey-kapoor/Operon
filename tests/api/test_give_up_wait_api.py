@@ -207,4 +207,18 @@ async def test_auto_confirm_ends_it_and_never_answers(monkeypatch, tmp_path) -> 
     assert (await loop.run_store.get_run(report["run_id"])).approval_count == 0
 
 
+async def test_no_terminal_ends_it_as_failed(monkeypatch, tmp_path) -> None:
+    loop, _ = _make(monkeypatch, tmp_path)
+    monkeypatch.setattr(tasks, "schedule_auto_run", _REAL_SCHEDULE)
+    lines: list[str] = []
+    code, report = await cli.drive(
+        cli.LocalClient(), {"intent": "Save the form", "max_steps": 8},
+        ask=lambda _: pytest.fail("asked"), out=lines.append, interactive=False, poll_s=0.01,
+    )
+
+    assert code == 1 and report["status"] == "failed"
+    assert "Operon gave up and nobody is here to help (no terminal to ask): ending the task." in lines
+    assert not any(line.startswith("Waiting for you") for line in lines)
+
+
 _REAL_SCHEDULE = tasks.schedule_auto_run

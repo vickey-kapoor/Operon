@@ -81,6 +81,7 @@ from operon.agent.perception.fresh_look import (
 )
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
 from operon.agent.perception.smart_capture import ReducedScreen
+from operon.agent.perception.unchanged_note import unchanged_note
 from operon.agent.phone_limits import phone_refusal, refused_result
 from operon.agent.policy import PolicyService
 from operon.agent.policy.click_text import make_click_reader, read_click_text
@@ -3272,6 +3273,8 @@ class AgentLoop:
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
+        if get_settings().unchanged_note:
+            await self._note_unchanged_screen(ctx)
         if frames := self._pop_small_frames():
             self._scratch(ctx.run_id).small_frames = frames  # sent with the next screenshot
         await self._verify_attempt(ctx)
@@ -3621,6 +3624,17 @@ class AgentLoop:
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if callable(add_hints):
             add_hints([note], source="change_note", run_id=ctx.run_id)
+
+    async def _note_unchanged_screen(self, ctx: StepContext) -> None:
+        """OPERON_UNCHANGED_NOTE (KAN-613): tell the model its action left the screen as it was. Advisory only.
+
+        Not after a cancelled page dialog: Operon itself stopped that action's effect."""
+        add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+        if not callable(add_hints) or ctx.cancelled_dialog is not None:
+            return
+        note = await asyncio.to_thread(unchanged_note, ctx.before_artifact_path, ctx.last_attempt)
+        if note:
+            add_hints([note], source="unchanged_note", run_id=ctx.run_id)
 
     def _flag_loop(self, ctx: StepContext, progress_trace: ProgressTrace) -> None:
         """OPERON_LOOP_FLAG (KAN-85): record the tracker's loop on the run; tell the model once per episode.

@@ -134,10 +134,31 @@ def changes(choice: Mapping[str, bool], base: Settings, mode: str) -> dict[str, 
     saved: what would now be refused stays as the server has it."""
     now, values = current(base), resolve(choice, base)
     diff = {name: on for name, on in values.items() if now[name] != on}
-    checked = mode != "auto" or base.intent_check or values["intent_check"]
-    if diff.get("run_shell") and not (base.trust_gate and checked):
-        del diff["run_shell"]
+    while True:  # an ability that stands on another is judged on what is left after the refusals, in any order
+        made = _allowed(diff, values, now, base)
+        after = base.model_copy(update=made)
+        unmet = [name for name, on in diff.items() if on and not _stands(name, after, mode)]
+        if not unmet:
+            return made
+        for name in unmet:
+            del diff[name]
 
+
+def _stands(name: str, after: Settings, mode: str) -> bool:
+    """Whether what ``name``, switched on by the task, needs is there in ``after``, the settings the run will have."""
+    if name == "run_shell":  # someone has to judge a command: the person, or the double check
+        return after.trust_gate and (mode != "auto" or after.intent_check)
+    if name == "task_files":
+        has = current(after)
+        return has["read_file"] and has["list_dir"]
+    return True
+
+
+def _allowed(
+    diff: Mapping[str, bool], values: Mapping[str, bool], now: Mapping[str, bool], base: Settings,
+) -> dict[str, Any]:
+    """The settings for ``diff``, the abilities a run has otherwise than the server: what the scope would refuse
+    (a guard switched off, a model with no price) is left out."""
     made: dict[str, Any] = {name: on for name, on in diff.items() if name not in _GEMINI_ONLY}
     if "task_files" in diff:
         made["task_files"] = diff["task_files"]
@@ -151,7 +172,6 @@ def changes(choice: Mapping[str, bool], base: Settings, mode: str) -> dict[str, 
     if any(name in diff for name in TOOL_NAMES):
         after = {**now, **diff}
         made["tools"] = ",".join(name for name in TOOL_NAMES if after[name])
-    # What the scope would refuse (a guard switched off, a model with no price) stays as the server has it.
     return {name: value for name, value in made.items() if not task_setting_problem(base, {name: value})}
 
 

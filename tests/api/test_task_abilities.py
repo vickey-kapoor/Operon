@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import itertools
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ from operon.api.runtime import loops, tasks
 from operon.api.server import create_app
 from operon.core.settings import Settings, get_settings, task_settings_scope
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
+from operon.models.policy import ActionType, AgentAction
 from operon.store.run_store import FileBackedRunStore
 from operon.store.schedules import ScheduleStore
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
@@ -340,3 +342,60 @@ async def test_a_task_with_no_choice_is_as_before(monkeypatch, tmp_path) -> None
     assert await frontdoor.check_abilities(RunTaskRequest(intent="x"), "browser") is None
     run_id = (await frontdoor.begin_run(RunTaskRequest(intent="x", mode="batch"), "browser")).run_id
     assert (await loop.run_store.get_run(run_id)).abilities is None
+
+
+async def test_a_resumed_run_whose_check_lost_its_price_gets_no_commands(monkeypatch, tmp_path) -> None:
+    loop = _loop(monkeypatch, tmp_path)
+    choice = abilities.resolve({"run_shell": True, "intent_check": True}, get_settings())
+    run_id = await _started(loop, abilities=choice, permission_mode="auto")
+    seen = _probe(monkeypatch, loop)
+    monkeypatch.setenv("OPERON_INTENT_CHECK_MODEL", "gemini-made-up")
+    await loop.step_run(StepRequest(run_id=run_id))
+    assert (seen[run_id]["intent_check"], seen[run_id]["run_shell"]) == (False, False)
+
+
+@pytest.mark.parametrize("mode", ["auto", "risky", "ask"])
+@pytest.mark.parametrize("priced", [True, False])
+@pytest.mark.parametrize("trust_gate", ["on", "off"])
+def test_a_task_never_has_commands_nothing_would_judge(monkeypatch, mode, priced, trust_gate) -> None:
+    monkeypatch.setenv("OPERON_TRUST_GATE", trust_gate)
+    if not priced:
+        monkeypatch.setenv("OPERON_INTENT_CHECK_MODEL", "gemini-made-up")
+    for server_shell, server_check, asked_shell, asked_check in itertools.product((True, False), repeat=4):
+        monkeypatch.setenv("OPERON_TOOLS", "all" if server_shell else "off")
+        monkeypatch.setenv("OPERON_INTENT_CHECK", "on" if server_check else "off")
+        choice = {"run_shell": asked_shell, "intent_check": asked_check}
+        with abilities.choice_scope(choice, mode):
+            run = get_settings()
+            shell = abilities.current(run)["run_shell"]
+        if shell and not server_shell:  # switched on by the task's own choice
+            assert asked_shell and trust_gate == "on", choice
+            assert mode != "auto" or run.intent_check, choice  # a mode that asks, or the check is on
+            assert server_check or mode != "auto" or priced, choice  # and a check the task switched on has a price
+
+
+def test_files_of_a_task_need_the_tools_that_are_left(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    choice = abilities.resolve({"read_file": False}, get_settings())  # fine: the server has "Use my files" on
+    monkeypatch.setenv("OPERON_TASK_FILES", "off")
+    with abilities.choice_scope(choice, "risky"):
+        assert not get_settings().task_files
+
+
+async def test_a_command_waits_for_the_person_when_the_check_has_no_key(monkeypatch, tmp_path) -> None:
+    call = AgentAction(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "ls"}, text="x")
+    loop, executor = build_loop(monkeypatch, tmp_path / "runs", [call])
+    monkeypatch.setattr(loops, "get_agent_loop", lambda: loop)
+    (tmp_path / "runs").mkdir(exist_ok=True)
+    (tmp_path / "runs" / "f.png").write_bytes(b"png")
+    choice = abilities.resolve({"run_shell": True, "intent_check": True}, get_settings())
+    run_id = await _started(loop, abilities=choice, permission_mode="auto")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    response = await loop.step_run(StepRequest(run_id=run_id))
+
+    assert response.status is RunStatus.WAITING_FOR_USER
+    assert not [done for done in executor.executed if done.tool == "run_shell"]
+    saved = next((tmp_path / "runs" / run_id).glob("step_*/intent_check.json")).read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY" in saved  # the check could not run, and said why

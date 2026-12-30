@@ -409,7 +409,7 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     only on the puzzle page (upstream's repository lists the passwords)."""
     return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=False,
                          gemini_base_url=gemini_base_url,
-                         extra={"OPERON_PLANNER": "off", "OPERON_BENCHMARK": "on", "OPERON_TRUST_GATE": "on",
+                         extra={"OPERON_BENCHMARK": "on", "OPERON_TRUST_GATE": "on",
                                 "OPERON_TRUST_ALLOW_DOMAINS": "127.0.0.1", "OPERON_TRUST_DENY": "",
                                 "OPERON_BROWSER_PROFILE": "off"})  # no puzzle starts with another one's storage
 

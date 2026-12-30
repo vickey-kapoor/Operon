@@ -98,7 +98,7 @@ jobs:
       - name: Refuse to run all jobs again
         run: |
           if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
-            echo "::error::Do not re-run all jobs: start a new run, and put this run's id ($GITHUB_RUN_ID) in resume_run_ids only if it ran tasks"; exit 1
+            echo "::error::Nothing ran: do not re-run all jobs, start a new run, and put this run's id ($GITHUB_RUN_ID) in resume_run_ids only if it ran tasks"; exit 1
           fi
       # The reports are data from an earlier run: read by jq, never executed, and saved under names made here (the
       # artifact's file names are not used). A report that cannot be had stops the run here, since leaving it out would

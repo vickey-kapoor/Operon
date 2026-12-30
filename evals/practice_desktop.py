@@ -612,7 +612,7 @@ class PracticeEnv(sanity.SanityEnv):
 def operon_env(url: str, runs_root: str | None, model: str, gemini_model: str = "",
                gemini_base_url: str = "") -> dict[str, str]:
     """``sanity.operon_env`` with the chosen Gemini model."""
-    return desktop_env(SPEC, url, runs_root, model, gemini_model=gemini_model, extra={"OPERON_PLANNER": "off"},
+    return desktop_env(SPEC, url, runs_root, model, gemini_model=gemini_model,
                        gemini_base_url=gemini_base_url)
 
 

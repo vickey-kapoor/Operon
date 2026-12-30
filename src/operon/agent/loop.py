@@ -65,14 +65,6 @@ from operon.agent.perception import (
     smart_capture,
 )
 from operon.agent.perception.capture import CaptureService
-from operon.agent.perception.expect_check import (
-    EXPECT_INSTRUCTION,
-    EXPECT_REMINDER_EVERY,
-    NO_SCREEN_EFFECT_ACTIONS,
-    compare,
-    mismatch_note,
-    parse_expectation,
-)
 from operon.agent.perception.fresh_look import (
     CHANGED_THRESHOLD,
     PEEK_TIMEOUT_S,
@@ -82,12 +74,6 @@ from operon.agent.perception.fresh_look import (
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
 from operon.agent.perception.smart_capture import ReducedScreen
 from operon.agent.phone_limits import phone_refusal, refused_result
-from operon.agent.planner import (
-    PLANNER_DEADLINE_S,
-    PLANNER_USAGE_FILE,
-    make_plan,
-    plan_hint,
-)
 from operon.agent.policy import PolicyService
 from operon.agent.policy.click_text import make_click_reader, read_click_text
 from operon.agent.policy.file_guard import (
@@ -178,7 +164,6 @@ from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
     action_uses_secret,
     available_names,
-    mask_outside_placeholders,
     secrets_hint,
 )
 from operon.executor.browser import Executor
@@ -1029,10 +1014,6 @@ class RunScratch:
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
     # KAN-553: the typed-value count this run's files were last rewritten for.
     typed_scrubbed: int = 0
-    # KAN-116: the last step that got the "write an Expect line" reminder.
-    expect_reminded: int = 0
-    # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
-    plan_steps: list[str] | None = None
     # KAN-571 (OPERON_SMART_CAPTURE): the last action's small frames, and the last step's screen made small.
     small_frames: list[bytes] = field(default_factory=list)
     last_screen: ReducedScreen | None = None
@@ -1055,7 +1036,6 @@ class RunScratch:
         """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
         The gate approvals, the pause request and the restore flag stay: a restart re-prepares a
         run through this and then restores its pending approval."""
-        self.expect_reminded = 0
         self.pending_start_url = None
         self.secret_site_approved = None
         self.dialog_pause = None
@@ -1101,7 +1081,6 @@ class AgentLoop:
         recovery_manager: RecoveryManager,
         memory_store: MemoryStore | None = None,
         gemini_client: GeminiClient | None = None,
-        planner_client: Any = None,
         done_check_client: Any = None,
         intent_check_client: Any = None,
         lesson_client: Any = None,
@@ -1122,7 +1101,6 @@ class AgentLoop:
         self.recovery_manager = recovery_manager
         self.memory_store = memory_store
         self.gemini_client = gemini_client
-        self.planner_client = planner_client
         self.done_check_client = done_check_client
         self.intent_check_client = intent_check_client
         self.lesson_client = lesson_client
@@ -1260,7 +1238,7 @@ class AgentLoop:
             return
         try:
             backend = self.perception_service
-            # The same plan scopes a step has (``step_run`` and the planner stage).
+            # The same plan scopes a step has (``step_run`` and the planner model's stage).
             review = getattr(record, "plan_review", None) is not None
             with running_plan_scope(review), planner_owns_plan_scope(_planner_active(record)):
                 fingerprint = prompt_fingerprint(backend) if isinstance(backend, AgentBackend) else None
@@ -1311,14 +1289,14 @@ class AgentLoop:
             record.permission_mode = request.permission_mode
             await self.run_store.save_state(record)
         if given is not None:
-            # KAN-397: saved before the planner or any step, so both see the files.
+            # KAN-397: saved before any step, so every model call sees the files.
             if given.files:
                 run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
                 record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
             record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
         if earlier is not None:
-            # KAN-554: saved before the planner or any step, so both see it.
+            # KAN-554: saved before any step, so every model call sees it.
             record.follow_up_of = earlier.run_id
             record.earlier_task = earlier.account
             record.earlier_requests = earlier.requests
@@ -1353,10 +1331,8 @@ class AgentLoop:
                     AgentAction(action_type=ActionType.NAVIGATE, url=request.start_url)
                 )
         if request.start_url and start_check is not None:
-            # Paused before the planner's wait, so no /step can run in that window.
+            # Paused before anything else is awaited, so no /step can run in that window.
             record = await self._pause_for_start_url(record, request.start_url, start_check)
-        await self._write_plan(record)
-        self._send_expect_instruction(record.run_id)
         await self._flush_recovered_errors(record.run_id)
         return RunResponse(
             run_id=record.run_id,
@@ -1508,53 +1484,6 @@ class AgentLoop:
                 source="start_url_failed",
                 run_id=run_id,
             )
-
-    async def _write_plan(self, record) -> None:
-        """One-shot planner (OPERON_PLANNER): a cheaper model plans once; the plan is a first-step hint.
-
-        Any failure means no plan, never a failed run. The plan and its cost are saved as
-        ``plan.json`` in the run folder so a benchmark can count them.
-        """
-        settings = get_settings()
-        if not settings.planner or settings.subtask_planner:  # KAN-396: the planner model writes the plan
-            return
-        try:
-            client = self.planner_client
-            if client is None:
-                from operon.clients.gemini import GeminiHttpClient
-
-                client = GeminiHttpClient(model=settings.planner_model, timeout_seconds=8.0, max_retries=0)
-            # The run's start waits on this (the remote CLI gives start 30 s), so planning
-            # gets a short overall deadline and then the run goes on without a plan.
-            try:
-                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record) + earlier_task_note(record)), timeout=PLANNER_DEADLINE_S)
-            except TimeoutError:
-                logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
-                return
-            run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
-            if usage is not None:
-                # Where run-cost accounting looks (evals run_usage, observer summaries).
-                run_dir.mkdir(parents=True, exist_ok=True)
-                (run_dir / PLANNER_USAGE_FILE).write_text(usage.model_dump_json(indent=2), encoding="utf-8")
-            if not steps:
-                return
-            add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-            if callable(add_hints):
-                add_hints([plan_hint(steps)], source="planner", run_id=record.run_id)
-            self._scratch(record.run_id).plan_steps = list(steps)
-            shown = [mask_outside_placeholders(step, saved_text) for step in steps]
-            saved: dict[str, Any] = {
-                "model": settings.planner_model,
-                "steps": shown,
-                "usage": usage.model_dump(mode="json") if usage is not None else None,
-            }
-            if any(WITHHELD in step for step in shown):
-                # No steps at all: a withheld line must never reach the model as a plan step (KAN-426).
-                saved.update(steps=[], withheld=WITHHELD)
-            run_dir.mkdir(parents=True, exist_ok=True)
-            (run_dir / "plan.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
-        except Exception as exc:  # a planner problem must never fail a run
-            self._recovered(record.run_id, "planner", exc)
 
     @staticmethod
     def _test_safe_mode_enabled() -> bool:
@@ -2123,7 +2052,7 @@ class AgentLoop:
         The request's ``clear_desktop`` decides when it is set. Otherwise only a benchmark run
         (``benchmark`` set) or a run on a throwaway machine (an environment provider with
         ``throwaway`` set: a sandbox, a container, a benchmark VM; not ``live``, and not a lasting
-        machine such as an Azure VM or a Cloud PC) hides them. A task on your own PC leaves your
+        machine such as an Azure VM) hides them. A task on your own PC leaves your
         windows where they are."""
         if request.clear_desktop is not None:
             return request.clear_desktop
@@ -2444,7 +2373,6 @@ class AgentLoop:
         await self._smart_capture_stage(ctx)
         if self._consume_override_hint(ctx):
             self._forget_failed_checks(ctx.run_id)
-        self._add_task_note(ctx)
         self._add_secrets_hint(ctx)
         await self._add_lessons_hint(ctx)
         if (early := await self._planner_stage(ctx)) is not None:
@@ -2779,7 +2707,6 @@ class AgentLoop:
                     state.step_count,
                     state.action_history,
                     state.verification_history,
-                    max_items=settings.task_note_max_items,
                 ),
                 instructions=_instructions_for_checker(state),
                 decisions=planner.decisions,
@@ -3230,7 +3157,6 @@ class AgentLoop:
             await self._check_done_proof(ctx)
             await self._check_done_claim(ctx)
             self._planner_after_checks(ctx)
-        self._check_expected_change(ctx)
 
     async def _execute_attempt(self, ctx: StepContext) -> None:
         decision = ctx.decision
@@ -3496,7 +3422,7 @@ class AgentLoop:
             client = GeminiHttpClient(
                 model=settings.lesson_model, timeout_seconds=lessons.LESSON_DEADLINE_S - 2, max_retries=0
             )
-        history = lessons.history_of(state, self._saved_plan_steps(run_id), settings.task_note_max_items)
+        history = lessons.history_of(state)
         cause = state.failure_cause.value if state.failure_cause else "unknown"
         prompt = lessons.build_prompt(state.intent, cause, state.failure_detail, history)
         step_index = max(1, state.step_count)
@@ -3552,49 +3478,6 @@ class AgentLoop:
             (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8")
         if result.usage is not None:
             (step_dir / lessons.LESSON_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
-
-    def _add_task_note(self, ctx: StepContext) -> None:
-        """Send the running task note with this step (OPERON_TASK_NOTE, KAN-102).
-
-        Built from the run's own history, no model call. Allowed in the thin harness: it
-        changes what the model sees, never its action. Saved as ``task_note.txt``.
-        """
-        settings = get_settings()
-        if not settings.task_note:
-            return
-        state = ctx.record
-        note = build_task_note(
-            state.intent,
-            state.step_count,
-            state.action_history,
-            state.verification_history,
-            plan_steps=self._saved_plan_steps(ctx.run_id),
-            max_items=settings.task_note_max_items,
-        )
-        if not note:
-            return
-        add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-        if callable(add_hints):
-            add_hints([note], source="task_note", run_id=ctx.run_id)
-        try:
-            step_dir = safe_run_dir(self.run_store.root_dir, ctx.run_id) / f"step_{ctx.step_index}"
-            step_dir.mkdir(parents=True, exist_ok=True)
-            (step_dir / "task_note.txt").write_text(saved_text(note), encoding="utf-8")
-        except OSError as exc:
-            self._recovered(ctx.run_id, "task_note", exc)
-
-    def _saved_plan_steps(self, run_id: str) -> list[str]:
-        """The planner's steps: as this process got them, else (after a restart) from ``plan.json``, which holds
-        them masked. Empty when no plan was written."""
-        kept = self._peek(run_id).plan_steps
-        if kept is not None:
-            return list(kept)
-        try:
-            data = json.loads((safe_run_dir(self.run_store.root_dir, run_id) / "plan.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        steps = data.get("steps") if isinstance(data, dict) else None
-        return [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else []
 
     def _pass_on_change_note(self, ctx: StepContext) -> None:
         """Hand the model the executor's between-step change note, as text (KAN-111).
@@ -3678,24 +3561,6 @@ class AgentLoop:
             scratch.stuck_reason = "failed_checks"
         elif new_loop:
             scratch.stuck_reason = "loop"
-
-    def _send_expect_instruction(self, run_id: str, step_index: int = 0) -> None:
-        """Ask the model to write an ``Expect:`` line before each action (OPERON_EXPECT_CHECK)."""
-        if not get_settings().expect_check:
-            return
-        try:
-            if self._backend_reports_expected_change():
-                return
-            add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-            if callable(add_hints):
-                add_hints([EXPECT_INSTRUCTION], source="expect_instruction", run_id=run_id)
-                self._scratch(run_id).expect_reminded = step_index
-        except Exception as exc:  # an advisory hint must never fail a run
-            self._recovered(run_id, "expect_instruction", exc)
-
-    def _backend_reports_expected_change(self) -> bool:
-        """Whether the backend's own answer carries expected_change (set by a backend that reports it)."""
-        return getattr(self.perception_service, "reports_expected_change", False) is True
 
     async def _check_done_proof(self, ctx: StepContext) -> None:
         """A free check of the model's "done" against the run log (OPERON_DONE_PROOF, KAN-332, KAN-333).
@@ -3911,67 +3776,6 @@ class AgentLoop:
             usage=result.usage,
         )
 
-    def _check_expected_change(self, ctx: StepContext) -> None:
-        """Compare the model's expectation with the screen change; hint on a mismatch (KAN-116).
-
-        Advisory only: never touches the verification result, retries or the action.
-        """
-        if not get_settings().expect_check:
-            return
-        try:
-            executed = ctx.executed_action
-            if executed is None or not executed.success or executed.action.action_type in NO_SCREEN_EFFECT_ACTIONS:
-                return
-            if ctx.dialog_captured:
-                return
-            ratio = ctx.screen_change_ratio
-            if ratio is None:
-                return
-            # A missing screenshot reads as "no change"; that is not evidence.
-            after_path = executed.artifact_path
-            if not (ctx.before_artifact_path and after_path):
-                return
-            if not (Path(ctx.before_artifact_path).exists() and Path(after_path).exists()):
-                return
-            decision = ctx.decision
-            # A backend's NONE is a real "none" only when the model actually supplied the field.
-            reliable = self._backend_reports_expected_change() and "expected_change" in getattr(
-                decision, "model_fields_set", ()
-            )
-            expectation = parse_expectation(
-                decision.rationale or "", decision.expected_change, field_is_reliable=reliable
-            )
-            if expectation is None:
-                # The model did not say what it expects: remind it now and then.
-                if ctx.step_index - self._peek(ctx.run_id).expect_reminded >= EXPECT_REMINDER_EVERY:
-                    self._send_expect_instruction(ctx.run_id, ctx.step_index)
-                return
-            observation = compare(expectation, ratio)
-            note = mismatch_note(expectation, observation) if observation else None
-            if note:
-                add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-                if callable(add_hints):
-                    add_hints([note], source="expect_check", run_id=ctx.run_id)
-            step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
-            step_dir.mkdir(parents=True, exist_ok=True)
-            (step_dir / "expect_check.json").write_text(
-                json.dumps(
-                    {
-                        "step_index": ctx.step_index,
-                        "kind": expectation.kind.value,
-                        "text": saved_text(expectation.text),
-                        "source": expectation.source,
-                        "change_ratio": round(ratio, 5),
-                        "mismatch": note is not None,
-                        "note": None if note is None else saved_text(note),
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-        except Exception as exc:  # an advisory check must never fail a step
-            self._recovered(ctx.run_id, "expect_check", exc)
-
     def _set_dialog_policy(self, ctx: StepContext) -> None:
         """Tell the executor how to answer the page's confirm/prompt/beforeunload dialogs (KAN-172).
 
@@ -4026,7 +3830,6 @@ class AgentLoop:
         if not (isinstance(pending, tuple) and len(pending) == 3):
             return
         ctx.cancelled_dialog = pending
-        ctx.dialog_captured = True
 
     def _hint_cancelled_dialog(self, ctx: StepContext, *, asked: bool) -> None:
         """Tell the model (advisory hint) about a dialog Operon cancelled, and whether the person was asked."""
@@ -4131,16 +3934,13 @@ class AgentLoop:
     def _absorb_dialog_message(self, ctx: StepContext) -> None:
         """Fold a JS dialog message the executor accepted into this step's perception summary.
 
-        Marks the step (``ctx.dialog_captured``) so the expect-check does not read the
-        screen change against the model's expectation. Only updates in-memory state,
-        avoiding a second run_store.update_state call.
+        Only updates in-memory state, avoiding a second run_store.update_state call.
         """
         if not hasattr(self.executor, "pop_last_dialog_message"):
             return
         dialog_msg = self.executor.pop_last_dialog_message(ctx.run_id)
         if not dialog_msg:
             return
-        ctx.dialog_captured = True
         logger.info("JS dialog captured: %r — injecting into perception summary", dialog_msg)
         ctx.perception = ctx.perception.model_copy(
             update={"summary": (ctx.perception.summary or "") + f" {_page_text(dialog_msg)}"}

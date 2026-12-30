@@ -1,6 +1,8 @@
 # Benchmarks and eval tools
 
-Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
+Benchmarks cost real credits: run only when asked. A paid workflow run cannot be re-run, nor can a cell of a batch
+(it would spend a new cap, KAN-534): start a new run. A dry run can be re-run, except the OSWorld full list's.
+Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
 all five on Gemini (gemini-3.5-flash-lite) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), Claude Haiku 5.5 and GPT-6 Luna too, and Gemini 3.6 Flash, 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
@@ -78,7 +80,6 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # later tasks; a killed or incomplete run or uncounted calls add 0.25 once for that model. The table's total stays the
 # recorded cost and says the real cost may be higher.
 # A model whose every task broke down fails its step (KAN-515, evals.failure_cause.no_score); the other models still run.
-# A paid run cannot be re-run (it would spend a new cap): start a new one. A dry run can be re-run.
 .venv\Scripts\python -m evals.sanity --list    # free
 # Its free check (scripted right and wrong answers on the real desktop and the real app; workflow sanity-free.yml):
 #   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]   (KVM, Docker)
@@ -112,8 +113,8 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Long suite: 21 multi-app tasks from the /apps/ workspace page (email -> act -> reply), 20-50 steps each
 .venv\Scripts\python -m evals.live_bench --suite long
 .venv\Scripts\python -m evals.local_apps   # serve the local site on :8765 to look at it
-# Perception experiments (KAN-115): the settle, note, planner, expect cell words (batch cells refuse them now) turned on
-# OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE / OPERON_PLANNER / OPERON_EXPECT_CHECK for that cell, e.g. "browser thin dynamic x3 settle note".
+# Perception experiments (KAN-115): the settle and note cell words (batch cells refuse them now) turned on
+# OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE for that cell, e.g. "browser thin dynamic x3 settle note".
 # Dynamic suite (KAN-114): 7 tasks on screens that move (toasts, spinners, errors that vanish, late results),
 # graded from /state (evals/dynamic_apps.py, dynamic_tasks.py). Measures OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE (A/B is KAN-115).
 # In no season. Browser only; run it by hand:
@@ -308,7 +309,6 @@ built page.
   so it is never imported; upstream's public repository already lists the passwords. `webgames-site` (the built page, kept
   1 day, for the next job) holds upstream's task file with every password too.
 - The dashboard imports `webgames-report` only (Environment "WebGames"; score is solved or not).
-- A paid run cannot be re-run, nor can a WebGames cell of a batch (it would spend a new cap): start a new one. A dry run can.
 - Its cost record is the same as Mind2Web's and WebArena's (KAN-521, "Cost records" below): `usage` per puzzle, `prices`
   in the report, and a puzzle cut off by Ctrl+C keeps a row with what it spent, outside every count, rate and mean.
 - Cost is not measured yet. The first run should be 5 puzzles with a low cap, asked for by cell:

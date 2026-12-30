@@ -115,12 +115,12 @@ def test_list_needs_no_site(tasks_file: Path, capsys) -> None:
 
 
 def test_the_settings_are_set_not_inherited(monkeypatch) -> None:
-    for name in ("OPERON_PLANNER", "OPERON_TRUST_ALLOW_DOMAINS", "OPERON_TRUST_GATE", "OPERON_BENCHMARK",
+    for name in ("OPERON_TRUST_ALLOW_DOMAINS", "OPERON_TRUST_GATE", "OPERON_BENCHMARK",
                  "OPERON_DONE_CHECK", "OPERON_TOOLS", "OPERON_BROWSER_PROFILE", "GEMINI_API_BASE_URL"):
         monkeypatch.setenv(name, "something-else")
     env = w.operon_env("/r")
     assert env["OPERON_TRUST_ALLOW_DOMAINS"] == "127.0.0.1" and env["OPERON_TRUST_GATE"] == "on"
-    assert env["OPERON_PLANNER"] == "off" and env["OPERON_BENCHMARK"] == "on" and env["OPERON_TOOLS"] == "off"
+    assert env["OPERON_BENCHMARK"] == "on" and env["OPERON_TOOLS"] == "off"
     assert env["OPERON_DONE_CHECK"] == "off" and env["OPERON_BROWSER_PROFILE"] == "off"
     assert env["GEMINI_API_BASE_URL"].startswith("https://generativelanguage.googleapis.com/")
 

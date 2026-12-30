@@ -220,13 +220,12 @@ async def test_runaway_revisits_are_wasted_and_honest_scrolls_are_not() -> None:
     from evals.scenarios import (
         cu_multi_field_form,
         cu_scroll_twice,
-        cu_scroll_twice_revisit,
     )
 
     runaway = (await run_scenario(cu_relaunch_runaway())).efficiency
     assert runaway is not None
     assert runaway["wasted_steps"] >= 9 and runaway["wasted_revisit"] >= 9
-    for factory in (cu_scroll_twice, cu_scroll_twice_revisit, cu_multi_field_form):
+    for factory in (cu_scroll_twice, cu_multi_field_form):
         efficiency = (await run_scenario(factory())).efficiency
         assert efficiency is not None and efficiency["wasted_steps"] == 0, factory.__name__
 

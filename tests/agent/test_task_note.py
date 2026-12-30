@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 
 import pytest
 
-from evals.harness import run_scenario
-from evals.scenarios import cu_click_then_done
 from operon.agent.resume_hint import build_resume_hint
 from operon.agent.structure.backend import ActResult, RawControl
 from operon.agent.structure.fake import FakeStructureBackend
@@ -90,25 +87,17 @@ def test_only_the_last_max_items_actions_are_listed_with_true_step_numbers() -> 
     assert "9. clicked" not in note
 
 
-def test_plan_steps_are_included_when_present() -> None:
-    note = build_task_note(
-        "t", 1, [_executed(_click(1, 1))], [_verdict(VerificationStatus.SUCCESS)], plan_steps=["open the page", "search"]
-    )
-
-    assert "Plan: 1. open the page; 2. search" in note
-
-
 def test_long_notes_drop_the_oldest_lines_first_and_stay_capped() -> None:
     actions = [
         _executed(AgentAction(action_type=ActionType.TYPE, text="x" * 200, x=i, y=i)) for i in range(1, 51)
     ]
     verdicts = [_verdict(VerificationStatus.SUCCESS)] * 50
 
-    note = build_task_note("t", 50, actions, verdicts, plan_steps=["step " * 20] * 8, max_items=50)
+    note = build_task_note("t", 50, actions, verdicts, max_items=50)
 
     assert len(note) <= MAX_NOTE_CHARS
     assert "50. typed" in note
-    assert "1. typed" not in note
+    assert "\n1. typed" not in note
 
 
 def test_a_type_stopped_before_typing_is_not_called_typed() -> None:
@@ -234,73 +223,13 @@ def test_a_stored_secret_with_odd_spacing_is_masked_before_the_spaces_are_joined
         _executed(AgentAction(action_type=ActionType.NAVIGATE, url=value)),
     ]
 
-    note = build_task_note(f"log in with {value}", 2, actions, [], plan_steps=[f"enter {value}"])
+    note = build_task_note(f"log in with {value}", 2, actions, [])
 
     assert "horse" not in note
-    assert note.count(REDACTED) == 4
+    assert note.count(REDACTED) == 3
 
 
-def _prompt_text(request) -> str:
-    return str(request)
-
-
-async def test_flag_on_sends_the_first_action_with_the_second_step() -> None:
-    scenario = dataclasses.replace(cu_click_then_done(), env={"OPERON_TASK_NOTE": "on"})
-
-    result = await run_scenario(scenario)
-
-    assert result.outcome == "success", result.summary()
-    assert "Task so far" not in _prompt_text(result.model_requests[0])
-    assert "1. clicked" in _prompt_text(result.model_requests[1])
-
-
-async def test_flag_off_prompts_are_unchanged() -> None:
-    off = await run_scenario(cu_click_then_done())
-    explicit_off = await run_scenario(dataclasses.replace(cu_click_then_done(), env={"OPERON_TASK_NOTE": "off"}))
-    on = await run_scenario(dataclasses.replace(cu_click_then_done(), env={"OPERON_TASK_NOTE": "on"}))
-
-    assert [_prompt_text(r) for r in off.model_requests] == [_prompt_text(r) for r in explicit_off.model_requests]
-    assert all("Task so far" not in _prompt_text(r) for r in off.model_requests)
-    # The same first prompt either way; only later steps differ.
-    assert _prompt_text(off.model_requests[0]) == _prompt_text(on.model_requests[0])
-    assert _prompt_text(off.model_requests[1]) != _prompt_text(on.model_requests[1])
-
-
-async def test_task_note_file_is_saved_and_plan_json_is_read(tmp_path) -> None:
-    import json
-    from types import SimpleNamespace
-
-    from operon.agent.loop import AgentLoop
-
-    (tmp_path / "r1").mkdir()
-    (tmp_path / "r1" / "plan.json").write_text(json.dumps({"steps": ["open the page", 7, "search"]}), encoding="utf-8")
-    hints: list[tuple] = []
-    perception = SimpleNamespace(add_advisory_hints=lambda h, source="", run_id="": hints.append((h, source, run_id)))
-    loop = AgentLoop.__new__(AgentLoop)
-    loop.run_store = SimpleNamespace(root_dir=tmp_path)
-    loop.perception_service = perception
-    loop._runs = {}
-    assert loop._saved_plan_steps("r1") == ["open the page", "search"]
-    assert loop._saved_plan_steps("missing") == []
-
-    from unittest.mock import patch
-
-    from operon.core.settings import Settings
-
-    record = SimpleNamespace(
-        intent="do it", step_count=1, action_history=[_executed(_click(5, 6))],
-        verification_history=[_verdict(VerificationStatus.SUCCESS)],
-    )
-    ctx = SimpleNamespace(record=record, run_id="r1", step_index=2)
-    with patch("operon.agent.loop.get_settings", return_value=Settings.from_env({"OPERON_TASK_NOTE": "on"})):
-        loop._add_task_note(ctx)
-
-    saved = (tmp_path / "r1" / "step_2" / "task_note.txt").read_text(encoding="utf-8")
-    assert "Plan: 1. open the page; 2. search" in saved and "1. clicked (5,6)" in saved
-    assert hints == [([saved], "task_note", "r1")]
-
-
-def test_a_new_task_note_replaces_the_queued_one_in_every_hint_store() -> None:
+def test_a_new_replaced_note_drops_the_queued_one_in_every_hint_store() -> None:
     from operon.agent.backends.browser_claude_computer_use import (
         BrowserClaudeComputerUseBackend,
     )
@@ -320,11 +249,11 @@ def test_a_new_task_note_replaces_the_queued_one_in_every_hint_store() -> None:
         attr = "_hints" if cls in (ModelAdapterBackend, OpenAIComputerUseBackend) else "_advisory_hints"
         setattr(backend, attr, {})
         backend._corrected = set()
-        backend.add_advisory_hints(["old note"], source="task_note", run_id="r")
-        backend.add_advisory_hints(["plan"], source="planner", run_id="r")
-        backend.add_advisory_hints(["new note"], source="task_note", run_id="r")
+        backend.add_advisory_hints(["old note"], source="subtask", run_id="r")
+        backend.add_advisory_hints(["other"], source="change_note", run_id="r")
+        backend.add_advisory_hints(["new note"], source="subtask", run_id="r")
         texts = [h for h, _ in getattr(backend, attr)["r"]]
-        assert texts == ["plan", "new note"], cls.__name__
+        assert texts == ["other", "new note"], cls.__name__
 
 
 def _controls_call(backend: FakeStructureBackend, count: int = 3) -> ExecutedAction:

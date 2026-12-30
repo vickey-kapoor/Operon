@@ -161,7 +161,7 @@ def test_zooms_never_push_out_the_current_screen(real: int, earlier_zooms: int) 
 def test_the_first_turns_notes_leave_out_what_is_kept_elsewhere_or_was_one_time() -> None:
     hints = [
         ("MEMORY", "memory"), ("WORDS", "user_override"), ("MESSAGE", "user_note"),
-        ("YES-ONCE", "model_confirmation_answer"), ("STALE", "task_note"),
+        ("YES-ONCE", "model_confirmation_answer"), ("STALE", "subtask"),
     ]
     assert kept_advice(hints) == "Notes given with the first turn of this run:\n- MEMORY"
 

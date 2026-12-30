@@ -91,10 +91,19 @@ jobs:
           if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
           if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
 
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so check-grader, run and grade
+      # refuse it in their `if`.
+      - name: Refuse to run again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
+
   check-grader:
     name: Check the grader works
     needs: check-inputs
-    if: ${{ inputs.dry_run != 'true' }}
+    # A re-run would spend a whole new cap, so it is refused (KAN-534); in a batch the attempt is benchmark.yml's.
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: paid-runs
@@ -133,7 +142,7 @@ jobs:
   run:
     name: Run the web tasks
     needs: check-grader
-    if: ${{ inputs.dry_run != 'true' }}
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     # 25 tasks at about 8 minutes each plus setup is under 4 hours; GitHub expressions cannot do arithmetic, so one
     # ceiling (the platform maximum) serves every limit. The cost cap stops the run well before it for any real model.
@@ -223,7 +232,7 @@ jobs:
   grade:
     name: Grade with the official grader
     needs: run
-    if: ${{ !cancelled() && inputs.dry_run != 'true' && needs.run.result != 'skipped' }}
+    if: ${{ !cancelled() && inputs.dry_run != 'true' && needs.run.result != 'skipped' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: paid-runs

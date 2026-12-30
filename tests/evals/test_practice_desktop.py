@@ -243,7 +243,7 @@ def test_the_cap_stops_the_run_and_charges_a_cut_off_task_the_reserve(tmp_path: 
     report = json.loads(path.read_text(encoding="utf-8"))
     assert len(seen) == ran and len(report["results"]) == ran
     assert bool(report["budget_stop"]) is (ran < 9) and report["part"] == "osworld-verified"
-    assert seen[0]["OPERON_ENVIRONMENT"] == "osworld" and seen[0]["OPERON_PLANNER"] == "off"
+    assert seen[0]["OPERON_ENVIRONMENT"] == "osworld"
 
 
 def test_the_gemini_model_reaches_the_task(tmp_path: Path) -> None:

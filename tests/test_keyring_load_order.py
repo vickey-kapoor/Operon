@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from operon import cli
 from operon.api.server import create_app
 
+pytestmark = pytest.mark.usefixtures("load_env_files")
+
 
 @pytest.fixture
 def folder(tmp_path, monkeypatch):

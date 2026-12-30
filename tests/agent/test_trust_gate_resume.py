@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,7 @@ import pytest
 
 from operon.agent.loop import AgentLoop
 from operon.agent.policy.trust_gate import TrustGate
+from operon.agent.tools import summary as tool_summary
 from operon.core.runtime import current_runtime
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus, StepRequest
@@ -355,3 +357,68 @@ async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: 
 
     assert loop._peek("run-1").dialog_approved is None
     assert loop._peek("run-1").dialog_skipped_fp is None
+
+
+def _tool_call(name: str, **args: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.TOOL, tool=name, tool_args=args, text=tool_summary(name, args))
+
+
+_FILES = Path.cwd() / "lookalike-files"  # never created: the executor is a mock
+
+_LOOKALIKE_CALLS = {
+    "newline": (
+        _tool_call("run_shell", command="echo purchase # b\nrm x"),
+        _tool_call("run_shell", command="echo purchase # b rm x"),
+    ),
+    "spacing": (
+        _tool_call("run_shell", command="rm 'purchase  a'"),
+        _tool_call("run_shell", command="rm 'purchase a'"),
+    ),
+    "content": (
+        _tool_call("write_file", path=f"{_FILES}/purchase.txt", content="keep"),
+        _tool_call("write_file", path=f"{_FILES}/purchase.txt", content="erase"),
+    ),
+    "case": (
+        _tool_call("write_file", path=f"{_FILES}/purchase/Notes.txt", content="x"),
+        _tool_call("write_file", path=f"{_FILES}/purchase/notes.txt", content="x"),
+    ),
+}
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same_process", "after_restart"])
+@pytest.mark.parametrize("case", list(_LOOKALIKE_CALLS))
+async def test_a_yes_to_a_tool_call_does_not_cover_a_lookalike_call(
+    monkeypatch: pytest.MonkeyPatch, case: str, restart: bool
+) -> None:
+    """KAN-501: the one-line summary reads the same for both calls, but each needs its own yes."""
+    asked, other = _LOOKALIKE_CALLS[case]
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(_FILES))  # so only the trust gate asks
+    loop, execute, _ = _loop(monkeypatch, [asked, other])
+
+    first = await loop.step_run(StepRequest(run_id="run-1"))
+    if restart:
+        loop._runs.clear()  # only state.json's saved question is left
+    await loop.resume_run("run-1")
+    second = await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert first.status is RunStatus.WAITING_FOR_USER
+    execute.assert_not_called()
+    assert second.status is RunStatus.WAITING_FOR_USER
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same_process", "after_restart"])
+@pytest.mark.parametrize("case", list(_LOOKALIKE_CALLS))
+async def test_a_yes_to_a_tool_call_covers_the_identical_call(
+    monkeypatch: pytest.MonkeyPatch, case: str, restart: bool
+) -> None:
+    asked, _ = _LOOKALIKE_CALLS[case]
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(_FILES))  # so only the trust gate asks
+    loop, execute, _ = _loop(monkeypatch, [asked, asked.model_copy(deep=True)])
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+    if restart:
+        loop._runs.clear()
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert [c.args[0] for c in execute.call_args_list] == [asked]

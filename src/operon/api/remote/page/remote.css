@@ -11,3 +11,4 @@ button { min-width: 6rem; }
 #steps li { margin-bottom: 6px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 p, li, h2 { overflow-wrap: anywhere; }
+#waiting-reason { white-space: pre-line; overflow-wrap: anywhere; }

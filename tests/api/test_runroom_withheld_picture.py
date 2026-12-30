@@ -27,7 +27,8 @@ const code = between("  function setText(", "  // ---- the API key") + between("
   + between("  function clearImage()", "  function closeLive()")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
   + between("  // ---- the larger picture", "  // ---- approve, steer and stop")
-  + between("  function lastShotUrl(", "  // ---- take control and hand back");
+  + between("  function lastShotUrl(", "  // ---- take control and hand back")
+  + between("  function nowhere(", "  function lateFocus(");
 function node() {
   return {
     hidden: false, children: [], text: "", open: false, classList: { toggle() {} }, style: {},

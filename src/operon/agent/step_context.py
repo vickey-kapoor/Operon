@@ -25,7 +25,7 @@ from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import ScreenPerception
 from operon.models.policy import PolicyDecision
 from operon.models.recovery import RecoveryDecision
-from operon.models.state import AgentState
+from operon.models.state import AgentState, GiveUpWait
 from operon.models.verification import VerificationResult
 
 
@@ -80,6 +80,8 @@ class StepContext:
     plan_now: str | None = None
     # KAN-396: the planner model agreed with this step's "done".
     planner_approved: bool = False
+    # KAN-634: this step's give-up waits for the person instead of ending the run.
+    give_up_wait: GiveUpWait | None = None
 
     # Gates a person approved for this action, captured before the gate stage uses the approval up (KAN-207).
     approved_gates: frozenset[str] = frozenset()

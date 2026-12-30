@@ -114,6 +114,19 @@ def fits(page: Any, where: str) -> None:
     page.set_viewport_size({"width": 1280, "height": 800})
 
 
+def press_yes(page) -> None:
+    """Press the card's Yes if it can be pressed now. One step in the page: the card can leave between two."""
+    page.evaluate("""() => {
+        const yes = [...document.querySelectorAll(".approve-card .btn-approve")].find(
+            (b) => !b.disabled && b.getClientRects().length && b.textContent.startsWith("Yes"));
+        if (!yes) return;
+        yes.scrollIntoView({ block: "nearest" });
+        const box = yes.getBoundingClientRect();
+        // A DOM click would go through whatever lies over the button; a person's would not.
+        if (yes.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) yes.click();
+    }""")
+
+
 @contextmanager
 def serve_run_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list, tools: tuple[str, ...] = (), *, planner: Any = None

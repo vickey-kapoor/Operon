@@ -10,6 +10,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Fixed
+- A stored secret that the model wrote with markdown marks inside it is now masked where the marks are taken off (KAN-634).
+
 ### Removed
 - Five features that were off by default and unused (KAN-568): the one-time plan (`OPERON_PLANNER`), the task
   note sent with each step (`OPERON_TASK_NOTE`), the expected-change check (`OPERON_EXPECT_CHECK`), the Windows 365
@@ -23,9 +26,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ### Changed
 - A task that couldn't finish says what happened and what to do, in the Run room, on the phone and in
-  `operon run`: the model's reason for giving up; whether the AI model did not accept the key, had too many requests or a
-  used-up limit, was not working, or could not be reached; and, at a step, time or dollar limit, the plan step it
-  was on (KAN-635).
+  `operon run`. It gives the model's reason for giving up. When the AI model was the trouble, it says which: the key was
+  not accepted, there were too many requests or a limit was used up, the service was not working, or the model could not
+  be reached or did not answer in time. At a step, time or dollar limit it names the plan step the run was on (KAN-635).
 - Home in the Run room looks like a chat: one task box with "+" for files or a folder, Options and the model, three
   suggestions under it, and your tasks listed by day (KAN-628).
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the
@@ -36,6 +39,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   model's file tools cannot open the profile folder (KAN-573).
 
 ### Added
+- With `OPERON_WAIT_BEFORE_GIVING_UP=on` (off by default), a task Operon gives up on waits up to 15 minutes for you
+  before it ends: take over the same screen and hand back, say what to try, or end it (KAN-634).
 - With `OPERON_ASK_USER=on`, Operon's question can come with 2 to 4 ready-made answers, one button each; you can
   still type something else, and a picked answer approves no action (KAN-633).
 - A new switch, `OPERON_SMART_CAPTURE` (off by default), waits for a still screen and sends the model small

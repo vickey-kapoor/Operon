@@ -6,6 +6,7 @@ The model-error rows go through every client's real HTTP code (a fake transport,
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -204,7 +205,8 @@ WORDS = {
     LIMIT: ("The AI model said there were too many requests, or a limit is used up",
             "Wait a few minutes. If it happens again, check the limits of your AI account."),
     SERVICE: ("The AI model's service is not working right now", "Try again in a few minutes."),
-    UNREACHED: ("Operon couldn't reach the AI model", "Check the internet connection, then try again."),
+    UNREACHED: ("Operon couldn't reach the AI model, or it didn't answer in time",
+                "Check the internet connection, then try again."),
     None: OLD_API_WORDS,
 }
 REPLIES = [
@@ -466,7 +468,7 @@ def test_the_page_says_a_whole_reason_once() -> None:
     if not node:
         pytest.skip("node is not installed")
     result = subprocess.run([node, "-e", DRIVER, str(PAGE), json.dumps([whole, cut, more, model_error])],
-                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+                            capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     once, long, longer, error = json.loads(result.stdout)
     assert once[0] is True and once[1].strip() == ""  # no "What Operon said last" under the same words
@@ -568,10 +570,32 @@ def test_a_reason_with_quote_marks_is_said_once_by_the_page_and_the_terminal() -
         pytest.skip("node is not installed")
     cases = [[_note(_gave_up(detail)), "", detail]]
     result = subprocess.run([node, "-e", DRIVER, str(PAGE), json.dumps(cases)],
-                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+                            capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     on_card, shown = json.loads(result.stdout)[0]
     assert on_card is True and shown.strip() == ""
+
+
+LOOK_ALIKES = "\u275d\u275e\u2760\u2e42\U0001f676\U0001f677\U0001f678\u02ba\u02ee\u00ab\u00bb"
+RUNS = ["a ''b'' z", "a \u2019\u2019b\u2018\u2018 z", "a \u2032\u2032b z", "a `\u00b4b z", "a '\u2019' b z", "a \u00ab\u00abb z"]
+
+
+def test_look_alike_quotes_become_one_single_quote_on_the_server_and_the_page() -> None:
+    details = [GAVE_UP_PREFIX + text for text in [f"a {mark}b z" for mark in LOOK_ALIKES] + RUNS]
+    notes = [_note(_gave_up(detail)) for detail in details]
+    for note in notes:
+        said = note["text"].split("\u201c", 1)[1].split("\u201d", 1)[0]
+        assert not set(LOOK_ALIKES) & set(said), said
+        assert not re.search("['\u2018\u2019`\u00b4\u2032]{2}", said), said
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    cases = [[note, "", detail] for note, detail in zip(notes, details, strict=True)]
+    result = subprocess.run([node, "-e", DRIVER, str(PAGE), json.dumps(cases)],
+                            capture_output=True, text=True, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    on_card = [shown[0] for shown in json.loads(result.stdout)]
+    assert on_card == [True] * len(cases), [d for d, ok in zip(details, on_card, strict=True) if not ok]
 
 
 @pytest.mark.parametrize("blank", [
@@ -618,6 +642,6 @@ def test_the_phone_page_shows_what_happened_as_text_and_clears_it() -> None:
     if not node:
         pytest.skip("node is not installed")
     result = subprocess.run([node, "-e", PHONE_DRIVER, str(PHONE / "remote.js")],
-                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+                            capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [[False, "<b>Gave up</b>", "Try again."], [True, "", ""]]

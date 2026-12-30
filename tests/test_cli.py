@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
+import queue
+import random
+import select
+import subprocess
+import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
@@ -1403,7 +1411,11 @@ async def test_the_live_lines_of_a_run_hold_nothing_hidden() -> None:
             return {"run_id": "r1", "environment": "browser", "permission_mode": "ask", "recent_steps": steps,
                     "done": False, "in_takeover": False, "waiting": waiting, "plan": {"steps": [{"text": BAD}]}}
 
-    replies, lines, prompts = iter(["e", "", ""]), [], []
+        async def approve(self, run_id, plan=None, question=None):
+            sent.append(plan)
+            return await super().approve(run_id, plan, question)
+
+    replies, lines, prompts, sent = iter(["e", "", ""]), [], [], []
 
     def ask(prompt: str) -> str:
         prompts.append(prompt)
@@ -1413,6 +1425,7 @@ async def test_the_live_lines_of_a_run_hold_nothing_hidden() -> None:
 
     printed = "".join(lines + prompts)
     assert not {"\x1b", "\u202e", "\r"} & set(printed) and "\\x1b[2J\\u202e" in printed
+    assert sent == [[BAD]]  # kept as it was written, not as it was shown
     step_lines = [line for line in lines if line.startswith(("    1.", "    2."))]
     assert len(step_lines) == 2 and not any("\n" in line for line in step_lines) and JOINED in step_lines[0]
 
@@ -1435,3 +1448,274 @@ def test_the_list_of_interrupted_runs_holds_nothing_hidden(monkeypatch, capsys) 
 def test_an_error_is_printed_with_nothing_hidden(capsys) -> None:
     cli._print_error("operon run", RuntimeError(BAD))
     assert capsys.readouterr().err == "operon run: x\\x1b[2J\\u202e\ny\n"
+
+
+@pytest.mark.parametrize("command", [["run", "x", "--request"], ["runs", "--interrupted", "--request"]])
+def test_a_bad_key_file_error_holds_nothing_hidden(capsys, tmp_path, command) -> None:
+    path = str(tmp_path / "no\u202esuch")
+
+    assert cli.main([*command, "--api-key-file", path]) != 0
+    err = capsys.readouterr().err
+    assert "\u202e" not in err and "no\\u202esuch" in err
+
+
+_GAVE_UP = {"kind": "gave_up", "gate": None, "reason": "a robot check", "question": "q1"}
+_OK_WAIT = {"kind": "approval", "gate": "risky", "reason": "Approval needed", "question": "q2"}
+
+
+def _view(waiting=None, *, done=False) -> dict:
+    return {"run_id": "r1", "environment": "browser", "permission_mode": "risky", "recent_steps": [], "done": done,
+            "in_takeover": False, "waiting": waiting}
+
+
+class _WaitingClient(_FakeClient):
+    """Gave up and waits; each later ``status`` is the next of ``then``, a function of the test."""
+
+    def __init__(self, *then) -> None:
+        super().__init__()
+        self.then, self.declined = list(then), []
+
+    async def start(self, payload):
+        return _view(_GAVE_UP)
+
+    async def status(self, run_id):
+        return await self.then.pop(0)()
+
+    async def decline(self, run_id, note, question=None):
+        self.declined.append(note)
+        return _view(done=True)
+
+    async def report(self, run_id):
+        return {"status": "failed"}
+
+
+def _says(view: dict):
+    async def status() -> dict:
+        return view
+
+    return status
+
+
+async def test_a_wait_that_ends_closes_the_open_give_up_prompt() -> None:
+    typed: queue.Queue[str] = queue.Queue()
+    client, lines = _WaitingClient(_says(_view(_GAVE_UP)), _says(_view(done=True))), []
+
+    code, report = await asyncio.wait_for(
+        cli.drive(client, {"intent": "x"}, ask=lambda _: typed.get(), out=lines.append, poll_s=0.01), 10)
+
+    assert (code, report) == (1, {"status": "failed"}) and lines[-1] == "report"
+    assert "\nOperon no longer waits for this answer." in lines
+    typed.put("")  # lets the reading thread go
+
+
+@pytest.mark.parametrize(("early", "after"), [(True, 0.6), (False, 0.6), (False, 0.1)],
+                         ids=["typed-too-early", "typed-after-the-question", "typed-0.1s-after-it"])
+async def test_the_next_prompt_takes_over_the_read_left_open(monkeypatch, early, after) -> None:
+    now = [0.0]
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
+    typed: queue.Queue[str] = queue.Queue()
+    asked: list[str] = []
+    lines: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return typed.get()
+
+    def out(line: str) -> None:
+        lines.append(line)
+        if line.startswith("[y] approve") and lines.count(line) == 1:  # the first time it is shown
+            now[0] += after
+            typed.put("n" if after >= 0.5 else "")
+        elif line.startswith("Not used") and now[0] and after < 0.5:
+            now[0] += 1
+            typed.put("n")
+
+    async def working_and_a_line_is_typed() -> dict:
+        if early:
+            typed.put("")  # Enter: at an approval prompt this would be a yes
+            while not any(line.startswith("Not used") for line in lines):
+                await asyncio.sleep(0.01)
+        return _view()
+
+    client = _WaitingClient(_says(_view()), working_and_a_line_is_typed, _says(_view(_OK_WAIT)))
+
+    await asyncio.wait_for(cli.drive(client, {"intent": "x"}, ask=ask, out=out, poll_s=0.01), 10)
+
+    assert client.approved == 0 and client.declined == [None]
+    dropped = early or after < 0.5
+    asked_again = sum(line.startswith("[y] approve") for line in lines)
+    assert asked_again == (2 if not early and after < 0.5 else 1)  # shown again after a line dropped as too soon
+    assert any(line.startswith("Not used") for line in lines) is dropped
+    assert len(asked) == (2 if dropped else 1)  # one reader: a second read only after a line was dropped
+
+
+def test_the_terminal_read_is_like_input(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO("try this\n"))
+
+    assert cli._terminal_input("Type: ") == "try this" and capsys.readouterr().out == "Type: "
+    with pytest.raises(EOFError):
+        cli._terminal_input("Type: ")
+
+
+async def test_end_of_input_at_the_give_up_prompt_still_raises() -> None:
+    def ask(prompt: str) -> str:
+        raise EOFError
+
+    with pytest.raises(EOFError):
+        await cli.drive(_WaitingClient(), {"intent": "x"}, ask=ask, out=lambda _: None, poll_s=0.01)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_operon_run_exits_by_itself_when_the_wait_ends_and_nobody_types(tmp_path) -> None:
+    """A real process on a real terminal: the unanswered ``input()`` must not hold the exit."""
+    import pty
+
+    looks: list[str] = []
+    report = {"status": "failed", "outcome": "Failed", "intent": "x", "summary": "Gave up.",
+              "permission_mode": "risky", "run_dir": "d"}
+
+    class Server(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/health":
+                reply = {}
+            elif self.path.endswith("/report"):
+                reply = report
+            else:
+                looks.append(self.path)
+                reply = _view(_GAVE_UP) if len(looks) < 2 else _view(done=True)
+            self._send(reply)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._send(_view(_GAVE_UP))
+
+        def _send(self, reply):
+            body = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    master, slave = pty.openpty()
+    src = str(Path(cli.__file__).resolve().parents[1])
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from operon.cli import main; sys.exit(main(sys.argv[1:]))",
+         "run", "x", "--request", "--api", f"http://127.0.0.1:{server.server_port}"],
+        stdin=slave, stdout=slave, stderr=slave, cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": src, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"},
+    )
+    os.close(slave)
+    printed = b""
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:  # Linux: the other end is closed
+                    break
+                if not chunk:
+                    break
+                printed += chunk
+        assert process.wait(timeout=10) == 1, printed
+    finally:
+        process.kill()
+        os.close(master)
+        server.shutdown()
+        server.server_close()
+    text = printed.decode()
+    assert "Type what to try / takeover / end:" in text and "Failed: x" in text and "Fatal Python error" not in text
+
+
+async def test_a_line_the_reader_holds_when_the_wait_is_left_answers_no_later_prompt(monkeypatch) -> None:
+    """The thread has the line, but its result is not at the loop yet when the run is seen to ask something else."""
+    now = [0.0]
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
+    typed: queue.Queue[str] = queue.Queue()
+    lines: list[str] = []
+
+    def out(line: str) -> None:
+        lines.append(line)
+        if line.startswith("[y] approve"):
+            now[0] += 1
+            typed.put("n")
+
+    def ask(prompt: str) -> str:
+        if prompt.startswith("[y] approve"):
+            out(prompt)  # as input() shows it
+        return typed.get()
+
+    async def enter_while_the_loop_is_busy() -> dict:
+        typed.put("")  # at an approval prompt this would be a yes
+        time.sleep(0.05)  # on purpose: the loop cannot run, the reading thread can
+        return _view(_OK_WAIT)
+
+    client = _WaitingClient(enter_while_the_loop_is_busy)
+    await asyncio.wait_for(cli.drive(client, {"intent": "x"}, ask=ask, out=out, poll_s=0.01), 10)
+
+    assert client.approved == 0 and client.declined == [None]
+    assert any(line.startswith("Not used") for line in lines)
+
+
+async def test_a_line_typed_before_a_prompt_never_answers_it_however_the_threads_fall(monkeypatch) -> None:
+    now = [0.0]  # stands still until the early line was dropped, so the machine's speed does not matter
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
+    chance = random.Random(634)
+    for round_number in range(300):
+        typed: queue.Queue[str] = queue.Queue()
+        lines: list[str] = []
+        reader = cli._Reader(lambda _prompt: typed.get(), lines.append)
+        reader.open("gave up: ")
+
+        early = threading.Timer(chance.random() * 0.002, typed.put, [""])
+        early.start()
+        await asyncio.sleep(chance.random() * 0.002)
+        if chance.random() < 0.5:
+            time.sleep(chance.random() * 0.002)  # the loop is busy
+        reader.leave()
+        read = reader.open("approve? ")  # at once: the early line may not be read yet
+        early.join()
+        while not any(line.startswith("Not used") for line in lines):
+            await asyncio.sleep(0.0005)
+        now[0] += 1
+        typed.put("n")
+
+        assert await asyncio.wait_for(read, 5) == "n", round_number
+
+
+def test_ctrl_c_at_a_prompt_takes_over_and_is_not_end_of_input(monkeypatch) -> None:
+    """On Windows a console read is started again after Ctrl+C, on any thread (CPython 3.14, winconsoleio.c): the
+    handler counts it and ``readline`` goes on to the next line. A faked console that does the same."""
+    interrupts = cli._Interrupts()
+
+    class Console(io.StringIO):
+        def readline(self, *args):
+            interrupts(None, None)  # Ctrl+C while the read is open
+            return "n\n"
+
+    monkeypatch.setattr(sys, "stdin", Console())
+    client = _WaitingClient(_says(_view()))
+    client.took_over = 0
+
+    async def take_over(run_id):
+        client.took_over += 1
+        return _view(done=True)
+
+    client.take_over = take_over
+
+    async def declined_then_running(run_id, note, question=None):
+        return _view()
+
+    client.decline = declined_then_running
+    client.start = lambda payload: _says(_view(_OK_WAIT))()
+
+    asyncio.run(cli.drive(client, {"intent": "x"}, ask=cli._terminal_input, out=lambda _: None,
+                          interrupts=interrupts, poll_s=0.01))
+
+    assert client.took_over == 1

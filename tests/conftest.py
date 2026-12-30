@@ -17,6 +17,8 @@ os.environ["OPERON_SUBTASK_PLANNER"] = "off"
 os.environ["OPERON_DONE_CHECK"] = "off"
 os.environ["OPERON_INTENT_CHECK"] = "off"
 os.environ["OPERON_LESSONS"] = "off"
+# KAN-634: nor make a give-up in a test wait 15 minutes for a person.
+os.environ["OPERON_WAIT_BEFORE_GIVING_UP"] = "off"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")
@@ -71,6 +73,12 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
 def _no_phone_notices(monkeypatch):
     """KAN-555: a machine's own topic must never get a test's notices. A test that wants one sets its own."""
     monkeypatch.delenv("OPERON_PHONE_NOTIFY_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_cost_cap(monkeypatch):
+    """KAN-533: importing the API server loads the machine's .env. A test that wants a run cost cap sets its own."""
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 
 from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.core.answer_text import safe_cut
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan
@@ -297,9 +298,9 @@ def cut_keeping_plan(text: str, limit: int) -> str:
     A secret is masked before the cut; this becomes the rationale the gates and done checks read, so it is
     never replaced by the withheld line (KAN-426)."""
     if not running_plan_on():
-        return cut_without_fragment(text, limit)
+        return safe_cut(text, limit, cut_without_fragment)
     plan = parse_plan_block(text)
-    words = cut_without_fragment(strip_plan_block(text), limit)
+    words = safe_cut(strip_plan_block(text), limit, cut_without_fragment)
     if plan is None:
         return words
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()

@@ -45,9 +45,9 @@
     }).join("\n");
   }
 
-  // A step's answer line. A give-up's reason already opens with "Model gave up: ", so it gets no other name.
+  // A step's answer line. A give-up's row is titled "Gave up", so its reason drops "Model gave up: ".
   function answerLine(s) {
-    return (s.gave_up ? "" : "Final answer: ") + shownAnswer(s.answer);
+    return s.gave_up ? shownAnswer(s.answer).replace(/^Model gave up: /, "") : "Final answer: " + shownAnswer(s.answer);
   }
 
   // One line without its paired *, _ and ` marks.
@@ -1784,8 +1784,9 @@
   function fillRow(row, s) {
     var failed = s.ok === false;
     row.node.className = "step-row" + (failed ? " bad" : "") + (s.gave_up ? " gave-up" : "");
-    row.mark.textContent = failed ? "\u2717" : "\u2713";
-    row.said.textContent = failed ? "Failed" : "Done";
+    // A give-up did nothing that worked, so no tick: a neutral dot (KAN-634).
+    row.mark.textContent = failed ? "\u2717" : s.gave_up ? "\u00b7" : "\u2713";
+    row.said.textContent = failed ? "Failed" : s.gave_up ? "Stopped" : "Done";
     row.label.textContent = plainLabel(s.label);
     row.thumb.setAttribute("aria-label", row.said.textContent + " " + row.label.textContent);
     row.answer.className = s.answer ? "step-answer" : "no-answer"; // only an answer is a .step-answer
@@ -2329,6 +2330,9 @@
     largeOpener = null;
     $("frame").appendChild($("stage"));
     showPicture();
+    // The close event comes after the browser gave the focus back, and the person may have moved on since.
+    var now = document.activeElement;
+    if (now !== opener && !nowhere(now)) return;
     opener.focus();
     keepFocus(opener); // hidden by now: on to the message box
   }
@@ -2406,6 +2410,7 @@
     if (w.kind === "plan") {
       return "Check the plan before Operon " + (/before Operon goes on/.test(w.reason || "") ? "goes on" : "starts");
     }
+    if (w.kind === "gave_up") return "I can't go on.";
     if (w.kind === "question") {
       var asked = String(w.reason || "");
       return asked.trim() && asked.length <= 140 && !/[\r\n\u2028\u2029]/.test(asked) ? asked : "Operon has a question";
@@ -2608,6 +2613,32 @@
     return card;
   }
 
+  // KAN-634: Operon gave up and waits before the task ends. Words from the message box are what to try next.
+  function buildGaveUp(run) {
+    var w = run.waiting;
+    var lines = [];
+    if (w.reason) lines.push(el("p", "ask-text", w.reason));
+    if (w.until) {
+      var at = new Date(w.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      lines.push(el("p", "approve-why", "If nobody helps, this task ends at " + at + "."));
+    }
+    var card = askCard("gave-up-card", run, lines);
+    var actions = el("div", "approve-actions");
+    var take = askButton("btn-approve", "Take over");
+    var end = askButton("btn-decline btn-quiet", "End task");
+    actions.appendChild(take);
+    actions.appendChild(end);
+    card.appendChild(actions);
+    take.addEventListener("click", function () {
+      // As the top button does; with the run already in the person's hands there is nothing to take.
+      if (!inControl()) toggleControl("");
+    });
+    end.addEventListener("click", function () {
+      answer(run, "end", { question: w.question }, "You ended the task.", [take, end]);
+    });
+    return card;
+  }
+
   // KAN-558: not answer(): after a resume a run that had been waiting asks again at the same step, and
   // that card must be drawn, not taken for one already answered.
   function buildInterrupted(run) {
@@ -2674,18 +2705,19 @@
     // In control, only that card is shown: what waits stays as it is, typed text and all, until Hand back.
     if (run.in_takeover && !run.done) return;
     var w = run.waiting;
-    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "interrupted");
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "gave_up" || w.kind === "interrupted");
     // A plan or question card holds typed text, so only a new pause (a later step) may redraw it.
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
     // KAN-633: so are the choices, which the server withholds once one of them is a saved secret.
     var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question, w.choices].join("|")
-      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
+      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question, w.until].join("|");
     var stale = asks && answeredPause(run); // the card they just answered: never draw it again
     if (asks && !stale) {
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
-        var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion : w.kind === "interrupted" ? buildInterrupted : buildApproval;
+        var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion
+          : w.kind === "gave_up" ? buildGaveUp : w.kind === "interrupted" ? buildInterrupted : buildApproval;
         var card = build(run);
         tail.appendChild(card);
         stepLog.approvalSig = sig;
@@ -2727,6 +2759,7 @@
     decline: ["No, do this instead\u2026", "say no and tell Operon to do this instead"],
     plan: ["Ask for a different plan", "ask for a new plan with it"],
     answer: ["Or type an answer", "send it as your answer"],
+    tryit: ["Or tell Operon what to try", "send it as what to try"],
     handback: ["Tell me what you did", "hand back with this note"],
     followup: ["What should I do next?", "start a new task with it"]
   };
@@ -2806,7 +2839,7 @@
     if (run.in_takeover) return "handback";
     var w = run.waiting;
     if (!w || run.status !== "waiting_for_user" || answeredPause(run)) return "message";
-    var kind = w.kind === "question" ? "answer" : w.kind === "plan" ? "plan"
+    var kind = w.kind === "question" ? "answer" : w.kind === "gave_up" ? "tryit" : w.kind === "plan" ? "plan"
       : w.kind === "approval" || w.kind === "needs_you" ? "decline" : "message";
     return kind === "message" ? kind : kind + "|" + w.question;
   }
@@ -2904,10 +2937,11 @@
     var send = $("message-send");
     if (kind !== "message") {
       var question = lastRun.waiting.question;
-      var body = kind === "answer" ? { text: text, question: question } : { note: text, question: question };
-      var line = kind === "answer" ? "You answered. Continuing\u2026"
+      var words = kind === "answer" || kind === "tryit"; // both go to /answer
+      var body = words ? { text: text, question: question } : { note: text, question: question };
+      var line = kind === "answer" ? "You answered. Continuing\u2026" : kind === "tryit" ? "Continuing with that\u2026"
         : kind === "plan" ? "You asked for a new plan." : "You said no. Continuing\u2026";
-      answer(lastRun, kind === "answer" ? "answer" : "decline", body, line, [send], sentFromBox(currentRunId, text));
+      answer(lastRun, words ? "answer" : "decline", body, line, [send], sentFromBox(currentRunId, text));
       return;
     }
     var note = $("message-note");
@@ -3106,7 +3140,9 @@
     // The step row's "Final answer:" line goes only while the page shows those words elsewhere.
     if (answer || (ended && stepLog && stepLog.reportOpen && report)) $("run").setAttribute("data-final", "1");
     else $("run").removeAttribute("data-final");
-    if (failed && onTheCard(run, lastAnswer(rows))) $("run").setAttribute("data-said", "1");
+    // KAN-634: the card of a waiting give-up says the reason, so its step row does not say it again.
+    var waits = !run.done && !!run.waiting && run.waiting.kind === "gave_up" && !!run.waiting.reason;
+    if (waits || (failed && onTheCard(run, lastAnswer(rows)))) $("run").setAttribute("data-said", "1");
     else $("run").removeAttribute("data-said");
   }
 
@@ -3229,9 +3265,10 @@
     if (!note || !given.test(String(said || ""))) return false;
     // The card's quote holds no double quotes (run_state._quoted), so the words are compared the same way.
     var reason = plainText(shownAnswer(String(said).replace(given, "")))
-      .replace(/[\u201c\u201e\u201f\u301d]/g, "\u2018")
-      .replace(/[\u201d\u301e\u301f\u2033]/g, "\u2019")
-      .replace(/["\uff02]/g, "'");
+      .replace(/[\u201c\u201e\u201f\u301d\u275d\u2760\u2e42\u{1f676}\u{1f678}\u00ab]/gu, "\u2018")
+      .replace(/[\u201d\u301e\u301f\u2033\u275e\u02ba\u02ee\u{1f677}\u00bb]/gu, "\u2019")
+      .replace(/["\uff02]/g, "'")
+      .replace(/(['\u2018\u2019\u201a\u201b`\u00b4\u2032\u2035\u02b9\u02bb\u02bc\u02c8\uff07\uff40\u275b\u275c\u275f])['\u2018\u2019\u201a\u201b`\u00b4\u2032\u2035\u02b9\u02bb\u02bc\u02c8\uff07\uff40\u275b\u275c\u275f]+/g, "$1");
     return !!reason && plainText(note.text).indexOf("\u201c" + reason + "\u201d") >= 0;
   }
 
@@ -3754,7 +3791,9 @@
     var btn = $("control-btn");
     var on = !!run.in_takeover && !run.done && !run.over;
     // At the plan check nothing has a screen to take over yet: the card is the whole answer.
-    btn.hidden = !!(run.done || run.over) || (!on && !!run.waiting && run.waiting.kind === "plan");
+    // A give-up's card holds its own Take over (KAN-634), so it is not offered twice.
+    var onCard = !!run.waiting && (run.waiting.kind === "plan" || run.waiting.kind === "gave_up");
+    btn.hidden = !!(run.done || run.over) || (!on && onCard);
     btn.textContent = on ? "Hand back" : "Take over";
     btn.classList.toggle("black", on);
     btn.disabled = busy();

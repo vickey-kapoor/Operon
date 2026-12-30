@@ -49,6 +49,9 @@ class RunContext:
     override_hint: str | None = None
     # When the hint arrived, on the same count as ``person_notes``, so the two keep their order (KAN-407).
     override_hint_seq: int = 0
+    # A correction still unread when a give-up began to wait (KAN-634): the next step reads it, but it is no
+    # reply to that wait. (arrival number, text)
+    earlier_hint: tuple[int, str] | None = None
     arrivals: int = 0
     # What the person decided that the next step has not read yet (KAN-395): (arrival number, sentence).
     decisions: list[tuple[int, str]] = field(default_factory=list)
@@ -61,6 +64,8 @@ class RunContext:
     person_instructions: list[tuple[str, str]] = field(default_factory=list)
     # The background task stepping the run (``api/runtime/tasks.py``).
     auto_run_task: asyncio.Task | None = None
+    # KAN-634: ends a give-up nobody helped with, after the wait.
+    give_up_timer: asyncio.Task | None = None
     # This process started the run, so resume skips the environment check (KAN-194).
     created_here: bool = False
     # A person approved the trust gate for the action about to run.

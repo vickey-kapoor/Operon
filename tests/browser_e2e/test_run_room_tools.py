@@ -181,3 +181,53 @@ def test_choose_the_tools_of_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert problems == []
         finally:
             browser.close()
+
+
+def test_start_waits_for_the_list_of_the_model_picked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-test-key")  # so a Claude model can be picked; never called
+    script = [call("click_at", x=500, y=500), say("Done.")]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context().new_page()
+            sent: list[dict] = []
+            page.on("request", lambda r: sent.append(json.loads(r.post_data))
+                    if r.method == "POST" and r.url.endswith("/app/api/runs") else None)
+            page.goto(f"{url}/app#key={KEY}")
+            _open(page)
+            _switch(page, "Write files").uncheck()
+            page.keyboard.press("Escape")
+
+            # The list shown is Claude's, which cannot have "Write files"; the next model's is held back.
+            open_options(page)
+            page.select_option("#model-select", _CLAUDE)
+            _open(page)
+            expect(_switch(page, "Write files")).to_be_disabled()
+            page.keyboard.press("Escape")
+            ids = page.locator("#model-select option:not([disabled])").evaluate_all("all => all.map(o => o.value)")
+            other = [name for name in ids if name.startswith("gemini-")][1]  # not the server's own model
+            held: list = []
+            page.route(lambda address: f"/app/api/defaults?model={other}" in address, held.append)
+            page.select_option("#model-select", other)
+            page.fill("#task-input", "Say done")
+            send, error = page.locator("#send"), page.locator("#home-error")
+
+            # The list cannot be read: nothing starts, the words stay and the page says so.
+            send.click()
+            expect(send).to_have_text("Starting")
+            held.pop().fulfill(status=500, json={"detail": "broken"})
+            expect(error).to_contain_text("nothing started")
+            expect(page.locator("#task-input")).to_have_value("Say done")
+            assert sent == []
+
+            # Pressed again: nothing is sent until the list is there, then the task starts with the tool off.
+            send.click()
+            expect(send).to_have_text("Starting")
+            assert sent == []
+            held.pop().continue_()
+            page.wait_for_url("**/app/runs/*")
+            assert [(body["model"], body["abilities"]) for body in sent] == [(other, {"write_file": False})]
+        finally:
+            browser.close()

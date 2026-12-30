@@ -399,7 +399,7 @@ def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) ->
             if value is not None:
                 counts[name] = (counts[name] or 0) + value
         # An earlier "message" entry is the model asked declining; the last one made the reply.
-        asked = model if entry.get("type") == "message" and entry is not entries[-1] else answered
+        asked = model if entries and entry.get("type") == "message" and entry is not entries[-1] else answered
         by = entry.get("model") if entries else answered
         priced = estimate_usage_cost(
             provider="anthropic",

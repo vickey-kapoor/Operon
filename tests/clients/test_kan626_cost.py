@@ -650,3 +650,14 @@ async def test_a_request_with_no_token_limit_still_raises_its_own_error() -> Non
         await client._post_json({"model": MODEL, "messages": []}, request_kind="policy")
 
     assert client.latest_usage().lost_calls == 1
+
+
+async def test_a_usage_typed_message_with_no_iterations_is_priced_as_served() -> None:
+    usage = {"type": "message", "input_tokens": 1000, "output_tokens": 100}
+    client = _client(Script(_reply(model="claude-fable-5-2", usage=usage)))  # asked: Sonnet 5.5
+
+    await client.generate_turn(system="s", messages=[])
+
+    served = client.latest_usage()
+    assert served.estimated_cost_usd == pytest.approx((1000 * 8 + 100 * 40) / 1_000_000)
+    assert not served.lost_calls

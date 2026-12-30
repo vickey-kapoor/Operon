@@ -67,7 +67,6 @@ async def test_a_finished_run_leaves_no_run_state_on_the_loop(monkeypatch: pytes
     scratch.dialog_approved = ("accept", "Delete?")
     scratch.dialog_skipped_fp = "kept"
     scratch.pause_requested = True
-    scratch.expect_reminded = 2
     scratch.pending_restored = True
     scratch.structure_controls_judged = {"Save"}
     loop._trust_approved[run_id] = True
@@ -119,14 +118,14 @@ def test_releasing_backend_state_resets_and_keeps_exactly_these_fields() -> None
     from operon.agent.loop import RunScratch
 
     reset = {
-        "expect_reminded", "pending_start_url", "secret_site_approved",
+        "pending_start_url", "secret_site_approved",
         "dialog_pause", "dialog_approved", "dialog_skipped_fp", "planner_given", "planner_fail_asked",
         "small_frames", "last_screen", "failed_checks", "was_looping", "stuck_reason", "strong_step", "file_guard_blocked",
         "answered_model",
     }  # fmt: skip
     kept = {
         "structure_controls_judged", "pending_gate", "approved_gate_action", "pending_audit",
-        "pause_requested", "opening_start_url", "pending_restored", "proof_rows", "plan_steps",
+        "pause_requested", "opening_start_url", "pending_restored", "proof_rows",
         "planner_reason", "writing_question", "typed_scrubbed",
     }  # fmt: skip
     names = {f.name for f in dataclasses.fields(RunScratch)}
@@ -140,7 +139,7 @@ def test_releasing_backend_state_resets_and_keeps_exactly_these_fields() -> None
         "secret_site_approved": "x.test", "pause_requested": True, "pending_start_url": "https://x.test",
         "opening_start_url": True, "pending_restored": True, "dialog_pause": ("alert", "m", False, None, 1),
         "dialog_approved": ("accept", "m"), "dialog_skipped_fp": "k", "proof_rows": [{"r": 1}],
-        "expect_reminded": 3, "plan_steps": ["a"], "planner_reason": "why", "planner_given": True,
+        "planner_reason": "why", "planner_given": True,
         "planner_fail_asked": True, "writing_question": True, "typed_scrubbed": 2,
         "small_frames": [b"f"], "last_screen": "screen", "failed_checks": 1, "was_looping": True,
         "stuck_reason": "loop", "strong_step": True, "file_guard_blocked": True, "answered_model": "gemini-3.8-flash",

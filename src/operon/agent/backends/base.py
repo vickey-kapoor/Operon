@@ -40,7 +40,7 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
 
 
 # Notes where only the newest counts: a queued one is replaced, never stacked, when no model turn ran.
-REPLACED_SOURCES = frozenset({"task_note", "subtask", "lessons"})
+REPLACED_SOURCES = frozenset({"subtask", "lessons"})
 
 
 def drop_replaced(bucket: list[tuple[str, str]], source: str) -> None:

@@ -286,7 +286,7 @@ def test_the_task_note_never_shows_the_model_a_withheld_line(monkeypatch, stored
     _unreadable(monkeypatch)
     step = ExecutedAction(action=AgentAction(action_type=ActionType.CLICK, x=1, y=1), success=True, detail="ok")
 
-    note = build_task_note("Sign in", 1, [step], [], plan_steps=["open the page " * 20])
+    note = build_task_note("open the page " * 20, 1, [step], [])
 
     assert "open the page" in note and "withheld" not in note
 
@@ -330,79 +330,6 @@ def test_the_done_check_files_are_masked(monkeypatch, stored, readable: bool, tm
     assert record["verdict"] == "rejected"
 
 
-def _plan_loop(monkeypatch, tmp_path: Path, steps: list[str]) -> AgentLoop:
-    class Planner:
-        async def generate_policy(self, prompt):
-            return json.dumps({"steps": steps})
-
-        def latest_usage(self):
-            return None
-
-    loop = _loop(tmp_path)
-    loop.planner_client = Planner()
-    monkeypatch.setenv("OPERON_PLANNER", "on")
-    asyncio.run(loop._write_plan(SimpleNamespace(run_id="r1", intent="t")))
-    return loop
-
-
-def test_plan_json_is_masked_and_the_model_still_gets_the_raw_steps(monkeypatch, stored, tmp_path: Path) -> None:
-    loop = _plan_loop(monkeypatch, tmp_path, ["Open it", f"Type {stored}"])
-
-    saved = (tmp_path / "r1" / "plan.json").read_text(encoding="utf-8")
-    assert stored not in saved and json.loads(saved)["steps"] == ["Open it", "Type [secret]"]
-    assert loop._saved_plan_steps("r1") == ["Open it", f"Type {stored}"]
-    hint = loop.perception_service.add_advisory_hints.call_args.args[0][0]
-    assert stored in hint
-    loop._runs.clear()  # a restart: only the file is left
-    assert loop._saved_plan_steps("r1") == ["Open it", "Type [secret]"]
-
-
-def test_an_unreadable_secret_leaves_plan_json_without_steps(monkeypatch, stored, tmp_path: Path) -> None:
-    _unreadable(monkeypatch)
-    loop = _plan_loop(monkeypatch, tmp_path, ["Open it", f"Type {stored}"])
-
-    saved = json.loads((tmp_path / "r1" / "plan.json").read_text(encoding="utf-8"))
-    assert saved["steps"] == [] and "withheld" in saved["withheld"]
-    assert loop._saved_plan_steps("r1") == ["Open it", f"Type {stored}"]
-    loop._runs.clear()
-    assert loop._saved_plan_steps("r1") == []
-
-
-def test_plan_json_keeps_a_placeholder_when_a_stored_value_is_the_word_secret(monkeypatch, stored, tmp_path: Path) -> None:
-    word = "sec" + "ret"
-    vault.set_secret("word", word)
-    step = "Type {{secret:BANK}}"
-    loop = _plan_loop(monkeypatch, tmp_path, [step, "Say " + word])
-    loop._runs.clear()  # a restart: the model gets what the file holds
-    assert loop._saved_plan_steps("r1") == [step, "Say [secret]"]
-
-
-def test_an_unreadable_secret_withholds_a_plan_step_that_is_only_a_placeholder(monkeypatch, stored, tmp_path: Path) -> None:
-    _unreadable(monkeypatch)
-    loop = _plan_loop(monkeypatch, tmp_path, ["{{secret:BANK}}", "{{secret:PIN}}"])
-    saved = json.loads((tmp_path / "r1" / "plan.json").read_text(encoding="utf-8"))
-    assert saved["steps"] == [] and "withheld" in saved["withheld"]
-    loop._runs.clear()
-    assert loop._saved_plan_steps("r1") == []
-
-
-@pytest.mark.parametrize("readable", [True, False])
-def test_task_note_txt_is_masked_and_the_hint_is_not(monkeypatch, stored, readable: bool, tmp_path: Path) -> None:
-    if not readable:
-        _unreadable(monkeypatch)
-    monkeypatch.setenv("OPERON_TASK_NOTE", "on")
-    loop = _loop(tmp_path)
-    state = _state(acted=True)
-    state.intent = f"Sign in with {stored}"
-
-    loop._add_task_note(SimpleNamespace(record=state, run_id="run-426", step_index=2))
-
-    assert stored in loop.perception_service.add_advisory_hints.call_args.args[0][0]
-    (note,) = tmp_path.glob("run-426/step_2/task_note.txt")
-    saved = note.read_text(encoding="utf-8")
-    assert stored not in saved and ("[secret]" if readable else "withheld") in saved
-
-
 @pytest.mark.parametrize("readable", [True, False])
 def test_done_proof_json_is_masked(monkeypatch, stored, readable: bool, tmp_path: Path) -> None:
     from tests.agent.test_done_proof_loop import _proof_files, _run, _scenario
@@ -418,24 +345,6 @@ def test_done_proof_json_is_masked(monkeypatch, stored, readable: bool, tmp_path
     marker = "[secret]" if readable else "withheld"
     assert marker in records[0]["closing_message"] and marker in records[0]["findings"][0]["detail"]
     assert marker in records[0]["note"]
-
-
-@pytest.mark.parametrize("readable", [True, False])
-def test_expect_check_json_is_masked(monkeypatch, stored, readable: bool, tmp_path: Path) -> None:
-    from tests.agent.test_loop import _expect_ctx_with_files
-
-    if not readable:
-        _unreadable(monkeypatch)
-    monkeypatch.setenv("OPERON_EXPECT_CHECK", "on")
-    loop = _loop(tmp_path)
-
-    loop._check_expected_change(_expect_ctx_with_files(tmp_path, f"Expect: content - {stored} shows", 0.0))
-
-    saved = (tmp_path / "step_1" / "expect_check.json").read_text(encoding="utf-8")
-    assert stored not in saved
-    record = json.loads(saved)
-    marker = "[secret]" if readable else "withheld"
-    assert marker in record["text"] and marker in record["note"]
 
 
 # ── replay recordings are built from these files ──────────────────────────

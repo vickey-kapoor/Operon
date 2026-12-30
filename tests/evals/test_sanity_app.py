@@ -260,7 +260,7 @@ def test_a_browser_task_runs_through_the_app_with_no_vm_and_the_benchmark_settin
     assert job["max_steps"] == 15 and job["timeout_s"] == 420.0
     assert job["video"] == str((tmp_path / "out" / "gemini" / "videos" / "button-app.webm").resolve())
     assert env["OPERON_ENVIRONMENT"] == "live" and env["BROWSER_HEADLESS"] == "true"
-    assert env["OPERON_PLANNER"] == env["OPERON_TOOLS"] == "off" and env["OPERON_AUTO_CONFIRM"] == "on"
+    assert env["OPERON_TOOLS"] == "off" and env["OPERON_AUTO_CONFIRM"] == "on"
     assert env["OPERON_BROWSER_MODEL"] == s.operon_env("http://x", None, "")["OPERON_DESKTOP_MODEL"]
 
 

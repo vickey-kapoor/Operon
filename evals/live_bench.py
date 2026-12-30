@@ -354,7 +354,7 @@ def run_usage(run_id: str) -> dict:
         if step_missing_usage(step):
             steps_without_usage += 1
     usage_files = sorted(_run_dir(run_id).glob("step_*/*_usage.json"))
-    planner_file = _run_dir(run_id) / "planner_usage.json"  # the one-shot planner's call (KAN-112)
+    planner_file = _run_dir(run_id) / "planner_usage.json"  # saved by the removed one-time planner (KAN-568)
     if planner_file.exists():
         usage_files.append(planner_file)
     for path in usage_files:

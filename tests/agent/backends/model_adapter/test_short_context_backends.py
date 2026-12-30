@@ -247,7 +247,7 @@ class _Urls:
 
 def _queue_first_notes(backend) -> None:
     backend.add_advisory_hints([PLAN], source="planner", run_id="run-1")
-    backend.add_advisory_hints(["STALE-RUNNING-NOTE"], source="task_note", run_id="run-1")
+    backend.add_advisory_hints(["STALE-RUNNING-NOTE"], source="subtask", run_id="run-1")
 
 
 @pytest.mark.parametrize("parser", PARSERS)

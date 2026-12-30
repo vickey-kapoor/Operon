@@ -56,13 +56,16 @@ Approve), `~/.operon` and a local `.env`.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
 
 ### Approvals
-- Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Story
+- Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Her
+  yes on an epic or its spec covers its stories ("An epic yes covers all its stories", under "Planning and scope"), so never
+  ask her to approve one of those one by one. Story
   approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
   per story); Claude adds `tech-debt`
   only to work that fixes or hardens what exists (a bug, a review finding, a missing test, a docs fix), is small or
   medium and free, has no `decision` or `paid-run` label, and that she has neither commented on with anything but
-  "Approved" nor removed the label from. It adds `spec-approved` only after her approval of the spec, or of an epic that has none.
+  "Approved" nor removed the label from. It adds `spec-approved` only after her approval of the spec or of the epic, and then to every story the epic covers,
+  stories added later too, without asking her.
   When it adds either label it comments where her yes is (the spec page, the epic, or this `tech-debt` rule), and a story with a
   label but no such comment is not started. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
@@ -121,7 +124,15 @@ Approve), `~/.operon` and a local `.env`.
 - **Every epic links one spec, and her approval of the spec flows down (Vickey, 2026-12-27: "that approval should flow
   into epic and eventually into stories").** She approves the spec in Confluence; that covers its epic and the stories in
   it, with no second approval in Jira. An epic with no spec (none exists or it cannot have one) she approves by writing
-  her approval on the epic itself, which covers its stories the same way; she never has to approve story by story. A story added after her approval needs a new yes. Small bugs have no spec: they
+  her approval on the epic itself, which covers its stories the same way.
+- **An epic yes covers all its stories (Vickey, 2026-12-30: "Yes, epic covers all").** Her yes on an epic, or her
+  approval date on its spec, covers every story in it, including stories, bugs and follow-ups added later. They are built
+  without asking her: Claude adds `spec-approved` and the comment saying where her yes is, and the 6 PM digest lists the
+  stories added. She is still asked about a new epic or spec, anything paid, anything that weakens the paid-run safeguards
+  or raises a cost cap, deleting data, and a brand-new feature the spec does not mention; a story of one of those kinds
+  gets no label until her yes. Her comment on a story other than "Approved", or her removing its label, still stops it.
+  KAN-585 and KAN-380 are catch-all epics, not covered by this rule.
+- Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
   a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). When nothing else can start,
   the project chat may go past 5, keeping up to two small fixes running (Vickey, 2026-12-28). Other work with no spec stays under

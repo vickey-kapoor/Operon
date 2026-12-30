@@ -39,9 +39,11 @@ from typing import Any
 from evals import mind2web as m
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
+    ENDED_BY_ITSELF,
     GEMINI_MODELS,
     MODEL_LABELS,
     _amount,
+    add_task_cap_flag,
     capped_cost,
     charge_cut_off,
     check_model_flags,
@@ -64,8 +66,11 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    task_cap,
+    task_runner,
     task_timing,
     total_cost_text,
+    usd,
     utc_text,
     write_atomically,
     write_task_log,
@@ -482,9 +487,10 @@ def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, checker_python: str,
             python: str | None = None, model: str = "", gemini_model: str = "", gemini_base_url: str = "",
-            site: Site | None = None, run: Runner = subprocess.run) -> dict[str, Any]:
+            site: Site | None = None, run: Runner = subprocess.run, cap_usd: float = 0.0) -> dict[str, Any]:
     """One task on a fresh site in a fresh headless Chromium; returns its result. An exception
-    of the task is recorded in its result; Ctrl+C still propagates. The site and the private folder are removed."""
+    of the task is recorded in its result; Ctrl+C still propagates. The site and the private folder are removed.
+    ``operon run`` is stopped once it has spent ``cap_usd`` (0: no cap); what it left is still graded."""
     site = site or Site()
     task_id = str(task["task_id"])
     started, began = time.monotonic(), time.time()
@@ -503,8 +509,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         har_dir.mkdir(mode=0o700)  # the browser records nothing in a folder others can open
         run_id, error, timed_out, out_text, err_text = None, None, False, "", ""
         exit_code: int | None = None
+        hit: list[bool] = []
         try:
-            done = run(operon_command(task, max_steps, python),
+            done = task_runner(run, runs_root, cap_usd, hit)(operon_command(task, max_steps, python),
                        env=task_env(runs_root, har_dir, model, gemini_model, gemini_base_url),
                        capture_output=True, text=True, timeout=timeout_s, check=False)
             out_text, err_text = done.stdout or "", done.stderr or ""
@@ -524,7 +531,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
         state_cause = unusable_reply_cause(state_cause, state_detail)
-        why = broke_off(exit_code, timed_out, run_status)
+        why = broke_off(None if hit else exit_code, timed_out, run_status)
+        capped = bool(hit) and run_status not in ENDED_BY_ITSELF
         if why and not error:
             error = f"{why}: {scrub(m.stderr_tail(err_text or out_text))}" if exit_code else why
         run_dir = Path(runs_root) / run_id if run_id else None
@@ -534,6 +542,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         timed_out = timed_out and run_status not in ("succeeded", "failed")
         ours = not_the_models_cause(run_cause(run_status, stop_reason, state_cause), state_detail)
         missing = "the task timed out" if timed_out else "the model gave no final answer" if answer is None else None
+        if capped and (answer is None or har is None):  # stopped by us: no answer, or no network log was written
+            missing = "the task was stopped at its cost cap"
         if error or ours:
             detail = " ".join(scrub(state_detail or "").split())[:200]
             why = error or f"the run ended with {ours}" + (f": {detail}" if detail else "")
@@ -561,13 +571,15 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         cause = (ours or "bench_error" if passed is None else
                  bench_cause(passed=passed, bench_error=False, run_status=run_status, stop_reason=stop_reason,
                              state_cause=state_cause, timed_out=timed_out))
+        if capped and not passed and not error and not ours:
+            cause = "cost_limit"
         return {**_result_base(task), "run_id": run_id,
                 "status": "error" if error else "timed_out" if timed_out else "ran", "stop_reason": stop_reason,
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
                 **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
-                **run_lost(runs_root, run_id),
+                **run_lost(runs_root, run_id), **({"cost_capped": True} if capped else {}),
                 "timing": task_timing(runs_root, [run_id], started=began, setup_s=setup_s, operon_s=ended - wall,
                                       grade_s=grade_s, error_at=error_at)}
     finally:
@@ -663,7 +675,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                 result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  checker_python=args.checker_python, python=args.operon_python,
                                  model=args.model, gemini_model=args.gemini_model,
-                                 gemini_base_url=args.gemini_base_url, site=site, run=run)
+                                 gemini_base_url=args.gemini_base_url, site=site, run=run,
+                                 cap_usd=task_cap(args.max_task_cost_usd, cap, spent))
             charge_cut_off(result)
             spent += capped_cost(result)
             state["graded"] = state["graded"] or result["passed"] is not None
@@ -711,7 +724,8 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=m.checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Never read from the shell; plain http only for loopback")
-    runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
+    runp.add_argument("--max-cost-usd", type=usd, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
+    add_task_cap_flag(runp)
     runp.add_argument("--operon-python", default=sys.executable)
     runp.add_argument("--checker-python", default="", help="Python of the venv that holds the official checker")
     runp.add_argument("--out-dir", default=".var/bench")

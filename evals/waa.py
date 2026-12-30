@@ -80,13 +80,13 @@ def waa_env(url: str, runs_root: str | None = None, model: str = "", done_check:
 def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, url: str, max_steps: int, timeout_s: float,
             python: str | None = None, runs_root: str | None = None, settle_s: float = EVALUATE_SETTLE_S,
             logs_dir: str | None = None, model: str = "", done_check: bool = False, gemini_model: str = "",
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0) -> dict[str, Any]:
     """One task (``bench_runner.run_one``)."""
     return bench_runner.run_one(
         SPEC, env, task, config, url=lambda: url,
         task_env=lambda address: waa_env(address, runs_root, model, done_check, gemini_model),
         max_steps=max_steps, timeout_s=timeout_s, python=python, runs_root=runs_root, settle_s=settle_s,
-        logs_dir=logs_dir, run=run)
+        logs_dir=logs_dir, run=run, cap_usd=cap_usd)
 
 
 def make_env(repo: Path, emulator_ip: str = DEFAULT_EMULATOR_IP):  # pragma: no cover - needs WAA and a VM
@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path, str], An
         return run_one(env, task, task_config(repo, task), url=url, max_steps=args.max_steps,
                        timeout_s=args.task_timeout, python=args.operon_python, runs_root=runs_root,
                        logs_dir=logs_dir, model=args.model, done_check=done_check, gemini_model=args.gemini_model,
-                       run=run)
+                       run=run, cap_usd=args.task_cap_usd)
 
     return run_suite(SPEC, args, tasks, suite_size=len(subset), model_id=model_id,
                      env_factory=lambda: env_factory(repo, args.emulator_ip), run_task=run_task,

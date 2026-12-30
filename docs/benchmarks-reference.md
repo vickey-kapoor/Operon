@@ -33,8 +33,12 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 
 ```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
-# Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap). The cap is checked between
-# tasks, so a run can overshoot it by one task's spend (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks on the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured).
+# Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap; nan, inf and negatives are
+# refused). OSWorld, OSWorld full, WAA, Mind2Web, WebArena and WebGames also read a task's spend every 5 s while it runs
+# (KAN-507): they stop its operon when it reaches what is left of the run's cap, or --max-task-cost-usd if that is smaller
+# (default 0 = no separate task cap). The stopped task is still scored; its row has cost_capped, failure_cause cost_limit
+# (unless it passed) and one lost call for the call in flight. A run can still pass the cap by the calls made between two
+# readings. The live benchmark and grounding check only between tasks. (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks on the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured).
 # OSWorld-Verified subset (25 fixed tasks, scored by OSWorld; needs the Linux VM, docs/osworld-runner.md):
 .venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|claude-haiku-5-5|gpt-6-luna | --gemini-model gemini-3.5-flash-lite|gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon] [--list]
 # A task that errors is recorded (status/stop_reason/error per result) and the run goes on; --job-minutes prints the CI job timeout for the chosen tasks (30 + 35 min a task).
@@ -246,7 +250,7 @@ site, or for a reason that is not the model's (API, machine, crash; `evals/failu
 reply, a wrong result or a give-up is a real result, and so is a time limit reached after the run began. In OSWorld,
 OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena and WebGames, an `operon run` that exits non-zero before its saved state shows an end (no
 state, `pending` or `running`), or reaches its time limit before its first step (no state or `pending`), is an error.
-A task stopped at its cost cap is not. A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
+A task stopped at its cost cap is not (nor is one the runner stopped, KAN-507). A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
 is `needs_user`, a real result, and so is a score above 0 unless the task's status is an error. OSWorld 2.0's public rows
 drop the failure detail, so their `failure_cause` is settled before it is dropped.
 

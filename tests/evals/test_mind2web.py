@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
+from evals import bench_runner
 from evals import mind2web as m
+from tests.evals.fake_operon_process import fake_operon_python, gone
 from tests.fixtures import openai_rules
 
 
@@ -1776,3 +1778,14 @@ def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(tmp_path: Path) -> Non
     [row] = report["results"]
     assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (pytest.approx(0.1), 1, 0.25)
     assert report["budget_stop"] is True and report["summary"]["lost_calls"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="process groups, /proc and a script as the Python")
+def test_kan_507_a_task_is_stopped_at_its_cost_cap(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(bench_runner, "COST_POLL_S", 0.05)
+    out = tmp_path / "out"
+    assert m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out), "--task-timeout", "8",
+                   "--operon-python", fake_operon_python(tmp_path, 1.0), "--max-task-cost-usd", "0.5"]) == 0
+    row = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))["results"][0]
+    assert (row["cost_capped"], row["failure_cause"], row["status"], row["error"]) == (True, "cost_limit", "ran", None)
+    assert row["lost_calls"] == 1 and gone(int((tmp_path / "child.pid").read_text()))

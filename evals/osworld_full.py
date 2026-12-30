@@ -142,7 +142,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
             python: str | None = None, runs_root: str | None = None,
             settle_s: float = osworld.EVALUATE_SETTLE_S, logs_dir: str | None = None, model: str = "",
             done_check: bool = False, gemini_model: str = "",
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0) -> dict[str, Any]:
     """One task, telling OSWorld's evaluator "FAIL" when the model gave up (its reset clears the history)."""
     gave_up = False
 
@@ -156,7 +156,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
         SPEC, env, task, config, url=lambda: f"http://{env.vm_ip}:{env.server_port}",
         task_env=lambda url: operon_env(url, runs_root, model, done_check, gemini_model),
         max_steps=max_steps, timeout_s=timeout_s, python=python, runs_root=runs_root, settle_s=settle_s,
-        logs_dir=logs_dir, run=run, before_evaluate=tell_osworld)
+        logs_dir=logs_dir, run=run, cap_usd=cap_usd, before_evaluate=tell_osworld)
     result["gave_up"] = gave_up
     if not result["run_id"] and result["status"] in ("passed", "failed"):
         # Operon never started a run, so nothing was paid for and the evaluator judged an untouched VM.
@@ -316,7 +316,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
         return run_one(env, task, osworld.task_config(repo, task), max_steps=args.max_steps,
                        timeout_s=args.task_timeout, python=args.operon_python, runs_root=runs_root,
                        logs_dir=logs_dir, model=args.model, done_check=done_check,
-                       gemini_model=args.gemini_model, run=run)
+                       gemini_model=args.gemini_model, run=run, cap_usd=args.task_cap_usd)
 
     def after_run(results: list[dict[str, Any]], out: Path, _git_sha: str | None) -> None:
         print("by group:", json.dumps(by_group(results)))

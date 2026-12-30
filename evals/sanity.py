@@ -1033,7 +1033,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     runp = sub.add_parser("run", help="run one model on the fifteen tasks (paid)")
     add_list_flag(runp)
-    add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
+    add_run_flags(runp, SPEC, task_cap_flag=False, limit_help="run only the first N tasks",
                   job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     runp.set_defaults(max_steps=None, task_timeout=None)  # None: each task's own (its level's)
     runp.add_argument("--total-cost-usd", type=float, help="the cap shared by every model's run into --out")

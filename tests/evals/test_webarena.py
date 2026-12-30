@@ -6,14 +6,16 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from evals import dashboard
+from evals import bench_runner, dashboard
 from evals import webarena as w
 from operon.models.common import MAX_INTENT_CHARS
+from tests.evals.fake_operon_process import fake_operon_python, gone
 
 RUN_ID = "0123456789abcdef"
 NETWORK_LOG = "the network log of this run"  # what the fake run records; it must never leave the private folder
@@ -676,3 +678,14 @@ def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(tmp_path: Path, privat
     [row] = report["results"]
     assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (0.1, 1, 0.25)
     assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == pytest.approx(0.1)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="process groups, /proc and a script as the Python")
+def test_kan_507_a_task_is_stopped_at_its_cost_cap(tmp_path: Path, private_tmp: Path, monkeypatch) -> None:
+    monkeypatch.setattr(bench_runner, "COST_POLL_S", 0.05)
+    task = json.loads(w.TASKS_FILE.read_text(encoding="utf-8"))["tasks"][0]
+    row = w.run_one(task, max_steps=2, timeout_s=8, out=tmp_path / "out", checker_python="unused",
+                    python=fake_operon_python(tmp_path, 1.0), site=FakeSite(), run=subprocess.run, cap_usd=0.5)
+    assert (row["cost_capped"], row["failure_cause"], row["status"], row["error"]) == (True, "cost_limit", "ran", None)
+    assert row["passed"] is False and row["score"] == 0.0 and "cost cap" in row["grade_note"]
+    assert gone(int((tmp_path / "child.pid").read_text()))

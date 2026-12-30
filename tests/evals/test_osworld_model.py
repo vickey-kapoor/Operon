@@ -785,3 +785,10 @@ def test_planner_spend_stops_the_next_task_at_the_cost_cap(tmp_path, monkeypatch
                          "claude-opus-5-5", "--max-cost-usd", "1"], env_factory=lambda repo: _FakeEnv(), run=fake_run) == 0
     report = _read_report(tmp_path)
     assert len(ran) == 1 and report["budget_stop"]["spent_usd"] == 2.0
+
+
+def test_kan_507_each_task_is_given_its_cost_cap(tmp_path, monkeypatch) -> None:
+    caps: list[float] = []
+    monkeypatch.setattr(bench_runner, "task_runner", lambda run, root, cap, hit: caps.append(cap) or run)
+    _run_with_option(tmp_path, monkeypatch, "--max-task-cost-usd", "0.5")
+    assert caps == [0.5]

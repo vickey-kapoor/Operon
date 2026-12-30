@@ -63,6 +63,12 @@ it has none), plus `run_id`, `cost_usd`, `usage` (calls, tokens and USD, by mode
 The report also has `prices` (the list prices of the models called). An error after Operon ran keeps its cost and
 run id, so it still counts toward the cost cap. The summary adds `errors` and `timed_out` counts.
 
+Cost cap (KAN-507): the runner reads a task's spend every 5 s while `operon run` works, and stops it when the spend
+reaches what is left of `--max-cost-usd`, or `--max-task-cost-usd` if that is smaller (default 0 = no separate task
+cap). The end state is still scored. The row has `cost_capped: true`, `failure_cause: "cost_limit"` (unless it passed)
+and counts one lost call for the call in flight. It is not an error. Each task's `operon run` has its own process group,
+which is killed whole when the task ends, times out, is capped or the runner is interrupted or signalled.
+
 Timeout: the `bench` job's `timeout-minutes` is sized to the tasks chosen, `30 + 35 * tasks` (30 min for
 `setup.sh`; 25 min task timeout plus 10 min for VM reset and boot, desktop wait, settle, evaluate and video
 render per task): 905 for 25 tasks, 205 for 5, 65 for 1. The `check` job computes it with
@@ -97,7 +103,7 @@ and with hybrid and the done check.
 The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
 `ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic
 credits on top of the screen model, so it needs Vickey's OK for that cost. No cost has been measured. Its calls count
-toward the cost cap, which is checked between tasks. A run with either switch saves no replay recordings. A planner call
+toward the cost cap, also while the task runs. A run with either switch saves no replay recordings. A planner call
 can take up to 90 s and counts in the task's 25 minute limit, so compare `timed_out` per arm.
 
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so

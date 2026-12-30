@@ -136,6 +136,15 @@ class StopReason(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+class ModelErrorKind(StrEnum):
+    """KAN-635: what an ``api_error`` was, from what the provider's reply said (never its words)."""
+
+    KEY_REFUSED = "key_refused"
+    LIMIT_REACHED = "limit_reached"  # too many requests, or a limit used up
+    SERVICE_PROBLEM = "service_problem"
+    NOT_REACHED = "not_reached"  # no connection, or no answer in time
+
+
 class RunFailureCause(StrEnum):
     """KAN-175: the one cause a failed run ended with, from a fixed list a bench can group by.
 

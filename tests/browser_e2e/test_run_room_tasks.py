@@ -566,10 +566,11 @@ def test_hard_3_one_shop_is_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         room.start("hard-3")
         room.attend()
         expect(page.locator("#status-pill")).to_have_text("Couldn't finish")
-        expect(page.locator("#ended-why")).to_have_text("Operon gave up on this task")
+        expect(page.locator("#ended-why")).to_have_text("Operon gave up")
         expect(page.locator("#steps .step-row.bad .step-mark").first).to_have_text("\u2717")
         expect(page.locator("#ended-line")).to_have_count(1)
-        expect(page.locator("#ended-line")).to_have_text(re.compile("^Try again with more detail"))
+        expect(page.locator("#ended-line")).to_have_text(f"It said: “{why}” Try again with more detail, or name another site.")
+        expect(page.locator("#steps .step-row.gave-up .step-answer")).to_have_css("display", "none")  # said once
         room.recorder.picture(page, "middle")
         assert room.app.orders == 0
 

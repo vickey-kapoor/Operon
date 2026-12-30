@@ -257,7 +257,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .step-answer { margin: 0; font-size: 14px; white-space: pre-wrap; }
 .thought-text { margin: 6px 0 0; font-size: 13px; color: #5D5D5D; white-space: pre-wrap; }
 .tool-card { padding: 8px 10px; border: 1px solid #E3E6EB; border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 4px; }
-.tool-ran { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+.tool-ran { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-result { font-size: 13px; color: #5D5D5D; white-space: pre-wrap; }
 .show-more { align-self: flex-start; padding: 0; background: none; border: 0; color: #2A66E0; cursor: pointer; font-size: 12px; }
 .approval-badge { align-self: flex-start; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }

@@ -68,6 +68,8 @@ class RunContext:
     give_up_timer: asyncio.Task | None = None
     # This process started the run, so resume skips the environment check (KAN-194).
     created_here: bool = False
+    # A saved desktop run that was brought back here (takeover, step, resume) has the desktop (KAN-645).
+    holds_desktop: bool = False
     # A person approved the trust gate for the action about to run.
     trust_approved: bool = False
     # The last step reused perception, so the next one must look again.

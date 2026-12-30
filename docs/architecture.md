@@ -195,7 +195,8 @@ older routes `POST /run-task` and `POST /desktop/run-task`, which are thin wrapp
 the live benchmark call them. The older routes keep their old run-end behaviour: apps a desktop run opened stay open until `/desktop/cleanup`. So the parallel-slot limit, failed-start handling and start announcements apply
 to all of them. `tests/test_invariants.py::test_no_code_starts_an_agent_run_around_the_front_door` fails when
 code outside a short allowlist (the front door, the loop builders, and the offline eval harness and replay)
-calls `start_run` or builds an `AgentLoop`. Dashboards only read results.
+calls `start_run` or builds an `AgentLoop`. Dashboards only read results. A second desktop task is refused while
+another has not ended (KAN-645); `/desktop/run-task` alone still starts beside a waiting run, and their steps take turns.
 
 ## API Routes
 

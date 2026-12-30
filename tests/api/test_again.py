@@ -199,7 +199,8 @@ async def test_another_task_running_is_refused(runs, monkeypatch, environment: s
     else:
         monkeypatch.setattr(current_runtime(), "desktop_starts", 1)
 
-    await _refused(runs, first, again.BUSY)
+    # KAN-645: a desktop task says what any desktop start says.
+    await _refused(runs, first, frontdoor.DESKTOP_BUSY if environment == "desktop" else again.BUSY)
     assert scheduler._busy(environment) is True
 
 

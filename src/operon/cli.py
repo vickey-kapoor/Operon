@@ -132,11 +132,12 @@ def start_request_timeout_s(server_budget_s: float | None = None) -> float:
 
 
 class ApiRefused(RuntimeError):
-    """The API answered with an error status."""
+    """The API answered with an error status. ``run_id`` is the other run a refusal names (KAN-645)."""
 
-    def __init__(self, message: str, status: int) -> None:
+    def __init__(self, message: str, status: int, run_id: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.run_id = run_id
 
 
 class NoGoodAnswer(RuntimeError):
@@ -154,6 +155,23 @@ def _refusal(response: Any) -> tuple[Any, bool]:
         return response.text, False
     detail = reply.get("detail")
     return detail, isinstance(detail, str) and bool(detail)
+
+
+def _named_run(response: Any) -> str | None:
+    """The ``run_id`` beside an error's words; None when there is none."""
+    try:
+        run_id = response.json().get("run_id")
+    except (ValueError, AttributeError):
+        return None
+    return run_id if isinstance(run_id, str) else None
+
+
+def _words(exc: Exception) -> str:
+    """An error's words, followed by the run a refusal names: the one that has the desktop (KAN-645)."""
+    from operon.api.frontdoor import DesktopBusy
+
+    run_id = exc.run_id if isinstance(exc, (ApiRefused, DesktopBusy)) else None
+    return f"{exc} Run {run_id} has it." if run_id else str(exc)
 
 
 def _run_id(path: str) -> str:
@@ -195,7 +213,8 @@ class RemoteClient:
             detail, said = _refusal(response)
             if (changes or watches) and response.status_code >= 500 and not said:
                 raise NoGoodAnswer(self._no_good_answer(method, path))
-            raise ApiRefused(f"{method} {path} -> {response.status_code}: {detail}", response.status_code)
+            raise ApiRefused(
+                f"{method} {path} -> {response.status_code}: {detail}", response.status_code, _named_run(response))
         try:
             reply = response.json()
         except ValueError as exc:
@@ -557,7 +576,7 @@ async def _answered(client, run_id: str, waiting: dict[str, Any], send, out) -> 
         now = status.get("waiting")
         if now is not None and now.get("question") == waiting.get("question"):
             raise
-        out(str(exc))
+        out(_words(exc))
         return status
 
 
@@ -591,7 +610,7 @@ async def _edit_plan(
     except (FrontDoorError, ApiRefused) as exc:
         if exc.status not in {409, 422}:
             raise
-        out(f"That plan was not accepted: {exc}")
+        out(f"That plan was not accepted: {_words(exc)}")
         return await client.status(run_id)  # still waiting: the plan is asked about again
 
 
@@ -721,7 +740,7 @@ def _print_error(command: str, exc: Exception) -> None:
     """An API's or a provider's error text, with nothing hidden in it (KAN-635)."""
     from operon.agent.pause_words import shown_lines
 
-    print(shown_lines(f"{command}: {exc}"), file=sys.stderr)
+    print(shown_lines(f"{command}: {_words(exc)}"), file=sys.stderr)
 
 
 def _load_env() -> None:

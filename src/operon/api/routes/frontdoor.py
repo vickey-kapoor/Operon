@@ -201,6 +201,12 @@ async def get_report(run_id: str) -> dict[str, Any]:
         raise _http(exc) from exc
 
 
+@router.get("/runs/{run_id}/compare")
+async def get_one_column(run_id: str) -> dict[str, Any]:
+    """KAN-640: one ended run as a column of the comparison, while no second run is picked."""
+    return await _call(compare.build_single, run_id)
+
+
 @router.get("/runs/{run_id}/compare/{other_id}")
 async def get_comparison(run_id: str, other_id: str) -> dict[str, Any]:
     """KAN-640: two ended runs side by side. Calls no model."""

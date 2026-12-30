@@ -172,7 +172,7 @@ async def test_drag_failure_mid_gesture_is_reported(tmp_path: Path) -> None:
     result = await executor.execute(AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=3, y_end=4))
 
     assert result.success is False
-    assert result.detail == "drag failed: mouse up failed"
+    assert result.detail == f"drag failed: {_MAY_HAVE_DRAGGED}: mouse up failed"
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
 
 
@@ -185,7 +185,23 @@ async def test_drag_releases_the_mouse_button_when_the_move_fails(tmp_path: Path
     result = await executor.execute(AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=3, y_end=4))
 
     assert result.success is False
+    assert result.detail == f"drag failed: {_MAY_HAVE_DRAGGED}: boom"
     page.mouse.up.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_kan_469_a_drag_that_never_pressed_the_button_keeps_the_plain_words(tmp_path: Path) -> None:
+    page = _page()
+    page.mouse.move = AsyncMock(side_effect=RuntimeError("boom"))
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=3, y_end=4))
+
+    assert result.detail == "drag failed: boom"
+    page.mouse.down.assert_not_awaited()
+
+
+_MAY_HAVE_DRAGGED = "the mouse button went down, so something may have been dragged or dropped"
 
 
 # --- READ_TEXT --------------------------------------------------------------

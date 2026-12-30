@@ -181,6 +181,34 @@ def test_blank_target_is_still_refused_by_the_servo(structure_on, tmp_path):
     assert vm.commands == []
 
 
+def test_kan_469_a_refused_click_on_a_control_is_reported_uncertain(structure_on, tmp_path):
+    from operon.agent.structure.backend import UNCERTAIN_ACT_NOTE
+
+    shot = io.BytesIO()
+    Image.effect_noise((800, 600), 80).convert("RGB").save(shot, "PNG")
+    vm = FakeVM(SAMPLE, shot=shot.getvalue())
+
+    async def handler(request):
+        if request.url.path != "/execute":
+            return await vm.handler(request)
+        return httpx.Response(200, json={"status": "error", "returncode": 1})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    tools = ToolExecutor(executor, (), structure_tools=True)
+
+    async def allow(_action):
+        return None
+
+    tools.batch_child_check = allow
+    call(tools, "read_controls", {})
+    result = call(tools, "act_on_controls", {"actions": [{"id": "a1", "op": "click"}]})
+
+    assert not result.success
+    out = result.tool_outputs[0].output
+    assert f"a1 click: FAILED - {UNCERTAIN_ACT_NOTE}" in out
+
+
 @pytest.mark.parametrize("status", [404, 501])
 def test_missing_endpoint_is_a_clean_failed_tool_output(structure_on, tmp_path, status):
     _, wrapped = make(tmp_path, FakeVM(status=status))

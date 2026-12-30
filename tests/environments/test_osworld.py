@@ -1204,14 +1204,14 @@ def test_no_post_action_wait_after_stop_or_wait(tmp_path, sleeps):
     assert sleeps == [0.25]
 
 
-def test_no_post_action_wait_after_a_vm_error(tmp_path, sleeps):
+def test_post_action_wait_after_a_vm_error_that_may_have_acted(tmp_path, sleeps):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             return httpx.Response(200, content=_png(noisy=True))
         return httpx.Response(200, json={"status": "error", "returncode": 1})
 
     result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_INPUT_ACTIONS[0]))
-    assert not result.success and sleeps == []
+    assert not result.success and sleeps == [1.5]
 
 
 def test_no_post_action_wait_after_a_servo_refusal(tmp_path, sleeps):
@@ -1516,10 +1516,10 @@ def test_batch_waits_once_when_a_later_child_is_blocked(tmp_path, sleeps):
     assert not result.success and result.batch_failed_index == 1 and sleeps == [1.5]
 
 
-def test_no_post_action_wait_when_a_batch_fails_on_its_first_child(tmp_path, sleeps):
+def test_post_action_wait_when_a_batch_fails_on_its_first_child(tmp_path, sleeps):
     batch = AgentAction(action_type=ActionType.BATCH, actions=[_INPUT_ACTIONS[0], _INPUT_ACTIONS[2]])
     result = asyncio.run(_wait_executor(_vm_error_after_first, tmp_path, 1.5).execute(batch))
-    assert not result.success and sleeps == []
+    assert not result.success and sleeps == [1.5]
 
 
 def test_run_usage_gaps_counts_missing_and_unreadable_usage(tmp_path):
@@ -1790,11 +1790,16 @@ def test_kan_432_no_good_answer_to_the_first_of_many_commands_confirms_no_text(t
     assert not result.success and "gave no good answer" in result.detail and result.typed_prefix_chars == count
 
 
-def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):
-    executor = _vm_refusal_executor(tmp_path)
-    result, did_input = asyncio.run(executor._execute_one(
-        AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
-    assert not result.success and did_input is False
+@pytest.mark.parametrize(("action", "said"), [
+    (AgentAction(action_type=ActionType.PRESS_KEY, key="enter"),
+     "VM refused press_key: the press key may have partly run: "),
+    (AgentAction(action_type=ActionType.CLICK, x=3, y=4), "VM refused click: the click may have partly run: "),
+    (AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=3, y_end=4),
+     "VM refused drag: the drag may have partly run, so something may have been dragged or dropped: "),
+], ids=["press_key", "click", "drag"])
+def test_kan_469_a_refused_command_counts_as_input_and_says_it_may_have_run(tmp_path, action, said):
+    result, did_input = asyncio.run(_vm_refusal_executor(tmp_path)._execute_one(action))
+    assert not result.success and said in result.detail and did_input is True
 
 
 @pytest.mark.parametrize("error", [httpx.ConnectTimeout("no connect"), httpx.PoolTimeout("no connection free")])
@@ -2182,6 +2187,7 @@ async def test_kan_324_vm_key_list_refuses_before_press_and_reports_error(tmp_pa
     assert not result.success and not did_input and calls == []
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
     assert unknown_key_message(["f24"], key) in result.detail
+    assert "may have partly run" not in result.detail  # KAN-469: the guard stopped it before any key
 
 
 @pytest.mark.parametrize(("kind", "key"), [

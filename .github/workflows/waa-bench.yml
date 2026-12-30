@@ -8,9 +8,9 @@
 #
 # Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then the image or task job,
 # then stop-vm. start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
-# Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
-# on), the second for the run's model calls (for build-image, only more VM time): press it right away, or Reject to
-# stop the VM.
+# One Approve click in the `paid-runs` environment (KAN-282, KAN-471): start-vm and the job on the VM wait for it at the
+# same time. The VM (about $0.20 an hour) bills from the click, and the job starts as soon as start-vm's runner is
+# online. If the start fails, the VM is stopped and the run cancels itself.
 #
 # Cost: a build is VM time only, about $0.10 for a 30-minute build and at most about $0.70 at its 200-minute limit. A
 # 25-task run on Gemini was planned at $3 to $5 at the old 3.5 Flash price (not measured, not re-estimated for the current default) plus the VM; its 150 GB disk is about $15 a month.
@@ -90,6 +90,7 @@ jobs:
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
     outputs:
+      runner_label: ${{ steps.label.outputs.label }}
       minutes: ${{ steps.minutes.outputs.minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,8 +141,14 @@ jobs:
           minutes="$(( base + 30 ))"
           echo "bench job timeout: $minutes minutes"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      # A label only this run's one-job runner has (KAN-471: picked here, so the job on the VM can wait for it while
+      # start-vm still runs). run_id and run_attempt belong to the caller when this is a batch cell, so several cells
+      # share them and the id is public: the random part keeps cells apart and unguessable.
+      - name: Pick this run's runner label
+        id: label
+        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
 
-  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  # Shared (osworld-vm-start.yml): waits for Vickey's Approve, then starts the VM, which bills from then on.
   start-vm:
     name: Start the Google Cloud VM
     needs: check
@@ -153,6 +160,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/osworld-vm-start.yml
     with:
+      runner_label: ${{ needs.check.outputs.runner_label }}
       model: ${{ inputs.task == 'run' && inputs.model != 'gemini' && inputs.model || '' }}
       dry_run: ${{ inputs.dry_run }}
     secrets:
@@ -164,9 +172,9 @@ jobs:
   # Windows Agent Arena (KAN-184): the one-time golden image. Machine time only: no model key reaches this job.
   waa_image:
     name: Build the Windows Agent Arena image
-    needs: [check, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.task == 'build-image' && github.run_attempt == 1 }}
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    needs: check
+    if: ${{ inputs.dry_run != 'true' && inputs.task == 'build-image' && github.run_attempt == 1 }}
+    runs-on: ${{ needs.check.outputs.runner_label }}
     timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '200') }}
     permissions:
       contents: read
@@ -199,9 +207,9 @@ jobs:
   # Windows Agent Arena (KAN-184): Operon on the 25 fixed WAA tasks, scored by WAA's own evaluator.
   waa:
     name: Run the Windows Agent Arena tasks
-    needs: [check, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.task == 'run' && github.run_attempt == 1 }}
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    needs: check
+    if: ${{ inputs.dry_run != 'true' && inputs.task == 'run' && github.run_attempt == 1 }}
+    runs-on: ${{ needs.check.outputs.runner_label }}
     # evals.waa's 30 min + 35 min a task, plus 30 (check sizes it); the fallback is the 25-task worst case.
     timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '935') }}
     permissions:
@@ -280,6 +288,27 @@ jobs:
             .var/bench/waa-logs/
           if-no-files-found: ignore
           retention-days: 14
+
+  # KAN-471: the job on the VM is approved by the same click as start-vm and queues for start-vm's runner. When the
+  # start fails, no runner comes, so the run cancels itself. Only when this file was started directly: a
+  # benchmark.yml batch has other paid cells running, which a cancel would end too.
+  cancel-if-start-failed:
+    name: Cancel the run when the VM did not start
+    needs: [check, start-vm]
+    if: >-
+      ${{ !cancelled() && needs.start-vm.result != 'success' && needs.start-vm.result != 'skipped' &&
+      inputs.dry_run != 'true' && contains(github.workflow_ref, '/waa-bench.yml@') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "The VM start did not finish, so this run is cancelled: the waiting job may never get a runner." >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
   # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that

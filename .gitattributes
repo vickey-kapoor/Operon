@@ -3,3 +3,5 @@ infra/**/*.sh text eol=lf
 evals/osworld_models.json text eol=lf
 evals/model_prices.json text eol=lf
 dashboard/models.js text eol=lf
+# A Windows checkout would add one byte a line and push a CLAUDE.md over its size limit (#795).
+CLAUDE.md text eol=lf

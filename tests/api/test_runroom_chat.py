@@ -823,7 +823,7 @@ def test_the_keyboard_is_never_left_behind_a_dialog_or_nowhere(tmp_path: Path) -
   await s.poll(run({ in_takeover: true }));
   out.taken_elsewhere = s.focused();
 """)
-    assert out["ended"] == [True, "large-close"]
+    assert out["ended"] == [True, "large-state"]
     assert out["back"] == [True, "large-close"]
     assert out["taken_elsewhere"] == "message-input"
 
@@ -840,21 +840,22 @@ def test_a_message_sent_before_the_first_answer_is_not_reported_as_failed(tmp_pa
     assert out["sent"] == [[["r1/message", {"note": "hello"}]], "Sent. Operon will read it on its next step.", ""]
 
 
-def test_control_handed_back_elsewhere_passes_the_keyboard_on_from_the_live_view(tmp_path: Path) -> None:
+def test_a_live_view_that_loses_the_keyboard_leaves_it_where_no_key_does_anything(tmp_path: Path) -> None:
     out = _play(tmp_path, r"""
   const driving = run({ in_takeover: true, live_view: true });
-  const p = await open(driving, { socket: true });
-  p.$("live-keys").focus();
-  await p.poll(run({ live_view: true }));
-  out.card = p.focused();
-  const q = await open(driving, { socket: true });
-  await q.click("expand");
-  q.$("live-keys").focus();
-  await q.poll(run({ live_view: true }));
-  out.larger = [q.$("large").open, q.focused()];
+  const lost = async (next, large) => {
+    const p = await open(driving, { socket: true });
+    if (large) await p.click("expand");
+    p.$("live-keys").focus();
+    await p.poll(next);
+    return [p.focused(), p.doc.activeElement.tabIndex];
+  };
+  out.handed = [await lost(run({ live_view: true })), await lost(run({ live_view: true }), true)];
+  out.blind = [await lost(run({ in_takeover: true })), await lost(run({ in_takeover: true }), true)];
+  out.ended = [await lost(over()), await lost(over(), true)];
 """)
-    assert out["card"] == "control-btn"
-    assert out["larger"] == [True, "large-close"]
+    for how in ("handed", "blind", "ended"):
+        assert out[how] == [["screen-title", -1], ["large-state", -1]], how
 
 
 def test_only_the_backdrop_or_close_closes_the_larger_picture(tmp_path: Path) -> None:

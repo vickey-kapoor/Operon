@@ -268,7 +268,7 @@ const render = (r) => ctx.renderRun(r);
   out.focus = [focus((h) => { h.hidden = true; }), focus((h) => { h.disabled = true; }),
     focus((h) => { h.isConnected = false; }), focus(() => {})];
   open(); $("run").children = [$("live-keys")]; render(run("working")); doc.activeElement = $("live-keys"); render(run("finished"));
-  out.typing_focus = doc.activeElement === $("message-input");
+  out.typing_focus = doc.activeElement === $("screen-title");
   // With no box to go to (cut off before an end), the keyboard goes to the next try.
   open(); const gone = el("button"); $("run").children = [gone]; render(run("working")); doc.activeElement = gone;
   gone.hidden = true; render(run("never_started", { done: false, over: true }));

@@ -1538,8 +1538,11 @@
     showPicture(); // before updateControl: the live box has to be on screen to take the keyboard
     updateControl(run);
     lockSteering();
+    // The live view loses the keyboard under someone who may still be typing (a password, say): it goes to words that
+    // no key presses or types into, never to a button or the message box.
+    if (held === $("live-keys") && (!run.in_takeover || !run.live_view || run.done || run.over)) $($("large").open ? "large-state" : "screen-title").focus({ preventScroll: true });
     // A task that ends, or a plan check that takes "Take over" away, passes the keyboard on.
-    if (endsNow || (held === $("control-btn") && held.hidden) || (asked && nowhere(held))) keepFocus(held);
+    else if (endsNow || (held === $("control-btn") && held.hidden) || (asked && nowhere(held))) keepFocus(held);
     // A new line never pulls anyone away from a picked step or from what they scrolled up to read.
     if (!view.picked) {
       if (down && !settled) talkToEnd();
@@ -3198,7 +3201,7 @@
   // The button that had the keyboard is gone or turned off: it goes to the message box, or to "Run again"
   // when there is no box.
   function keepFocus(held) {
-    if (held !== $("live-keys") && !nowhere(held)) return;
+    if (!nowhere(held)) return;
     // Behind the larger picture nothing can take the keyboard.
     var to = $("large").open ? "large-close" : $("message-input").disabled ? "again-btn" : "message-input";
     lateFocus(null, $(to));
@@ -3652,15 +3655,7 @@
     // The live view takes the keyboard when control arrives, if nobody is using it; a click on the picture does too.
     if (on && !control.was && drive && !img.hidden) lateFocus(control.mark, keys);
     if (on) control.mark = null;
-    if (!drive) {
-      // Control goes elsewhere while the person is in the live view: the keyboard goes on. (A task that ends is
-      // renderRun's to pass on.)
-      var driving = document.activeElement === keys && !run.done && !run.over;
-      var mark = markKeyboard();
-      keys.blur();
-      keys.value = "";
-      if (driving) lateFocus(mark, $("large").open ? $("large-close") : on || btn.hidden || btn.disabled ? $("message-input") : btn);
-    }
+    if (!drive) { keys.blur(); keys.value = ""; }
     if (!on) controlError("");
     control.was = on;
     renderLargeHow();

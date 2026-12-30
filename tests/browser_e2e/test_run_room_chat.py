@@ -201,6 +201,10 @@ def test_a_refused_answer_does_not_take_the_keyboard_from_the_message_box(
             box = page.locator("#message-input")
             expect(box).to_be_focused()
             box.press_sequentially("wait")
+            deadline = time.monotonic() + 20
+            while not sent and time.monotonic() < deadline:
+                page.wait_for_timeout(50)
+            assert sent, "Approve never reached the server"
             sent[0].fulfill(status=409, json={"detail": "The run moved on."})
             expect(page.locator("#run-ask .btn-approve")).to_be_enabled()
             expect(box).to_be_focused()

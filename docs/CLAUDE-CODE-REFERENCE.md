@@ -132,6 +132,12 @@ Approve), `~/.operon` and a local `.env`.
   or raises a cost cap, deleting data, and a brand-new feature the spec does not mention; a story of one of those kinds
   gets no label until her yes. Her comment on a story other than "Approved", or her removing its label, still stops it.
   KAN-585 and KAN-380 are catch-all epics, not covered by this rule.
+- **A code audit comes before any ask for epic or spec approval (Vickey, 2026-12-30: "like any principal engineer would do
+  rather than going head on with development").** Claude checks the whole codebase for what the new work would fix, what it
+  could break and what else must change with it: search everywhere, not only the obvious files, and confirm each finding in
+  the code (`file:line`). The spec (or the epic, when there is no spec) gets an "Impact on the code" section, and its entry
+  in the 6 PM review says in one line what it fixes and what it could break. Without the audit it is not listed. The audit
+  costs $0: no paid run.
 - **She approves a new epic or spec in the 6 PM review (Vickey, 2026-12-30: "I would rather have it in my 6pm review"
   than floating cards).** No card is posted for it. The review numbers each waiting one, with what it builds in three
   lines, what it costs and a link. Her reply, such as "yes 1, no 2" or "change 2: ...", is her approval. Claude records it

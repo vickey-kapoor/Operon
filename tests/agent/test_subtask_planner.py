@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from operon.agent import control
@@ -23,13 +24,14 @@ from operon.agent.subtask_planner import (
     subtask_note,
 )
 from operon.api.run_usage import summarize_run_usage
+from operon.clients.anthropic import AnthropicHttpClient
 from operon.core import secret_text, vault
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import Settings
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
-from operon.models.usage import ModelUsage
+from operon.models.usage import ModelUsage, run_spend_usd
 from operon.models.verification import VerificationStatus
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
@@ -540,6 +542,27 @@ async def test_a_cancelled_call_is_a_gap_in_the_cost(monkeypatch, tmp_path: Path
     raw = (tmp_path / run_id / "step_1" / "subtask_planner_1_raw.txt").read_text(encoding="utf-8")
     assert raw == "(no answer: the run was stopped during the call)" and executor.executed == []
     assert summarize_run_usage(run_id).steps_without_usage == 1
+
+
+async def test_a_stopped_claude_call_keeps_what_it_may_have_cost(monkeypatch, tmp_path: Path) -> None:
+    sent = asyncio.Event()
+
+    async def hang(request: httpx.Request) -> httpx.Response:
+        sent.set()
+        await asyncio.sleep(60)
+
+    client = AnthropicHttpClient(api_key="fake", model="claude-opus-5-5", transport=httpx.MockTransport(hang))
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], client)
+    run_id = await start(loop)
+    task = asyncio.create_task(step(loop, run_id))
+    await sent.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    saved = (tmp_path / run_id / "step_1" / "subtask_planner_1_usage.json").read_text(encoding="utf-8")
+    assert ModelUsage.model_validate_json(saved).lost_calls == 1
+    usage = summarize_run_usage(run_id)
+    assert usage.lost_calls == 1 and run_spend_usd(tmp_path / run_id) > 0
 
 
 async def test_a_stop_while_the_planner_reviews_a_done_starts_no_done_check(monkeypatch, tmp_path: Path) -> None:

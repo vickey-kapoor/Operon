@@ -118,6 +118,8 @@ class ModelProfile(_Strict):
     label: str | None = Field(default=None, min_length=1)
     dashboard_label: str | None = Field(default=None, min_length=1)
     osworld: bool = False
+    # Claude: the models Anthropic's server-side pass-on may hand a declined request to (KAN-626; None: not listed).
+    permitted_fallbacks: tuple[str, ...] | None = None
 
     @model_validator(mode="after")
     def _check_pairing(self) -> "ModelProfile":
@@ -188,6 +190,7 @@ class CatalogEntry(_Strict):
     osworld: bool = False
     osworld_default: bool = False
     run_room: bool = False
+    permitted_fallbacks: tuple[str, ...] | None = None  # as on ModelProfile
 
     @model_validator(mode="after")
     def _check_osworld(self) -> "CatalogEntry":

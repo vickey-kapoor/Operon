@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 from PIL import Image
 
-from operon.clients.errors import ModelClientError, google_error_code
+from operon.clients.errors import ModelClientError, google_error_code, shown_text
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.model_calls import ModelCallAttempt, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
@@ -215,7 +215,7 @@ class GeminiHttpClient(GeminiClient):
                     detail = response.text
                     retryable = self._is_retryable_http_error(response.status_code)
                     last_error = GeminiClientError(
-                        f"Gemini HTTP error {response.status_code}: {detail}",
+                        f"Gemini HTTP error {response.status_code}: {shown_text(detail)}",
                         status=response.status_code,
                         error_code=google_error_code(detail),
                     )
@@ -245,7 +245,7 @@ class GeminiHttpClient(GeminiClient):
             except httpx.TransportError as exc:
                 # Connect failures and dropped keep-alive connections (an HTTP/2
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
-                last_error = GeminiClientError(f"Gemini connection failed: {exc!r}", not_connected=True)
+                last_error = GeminiClientError(f"Gemini connection failed: {shown_text(repr(exc))}", not_connected=True)
                 delay = schedule.next_delay()
                 call.record("connection", wait_s=delay)
                 if delay is None:

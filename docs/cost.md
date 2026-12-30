@@ -15,9 +15,10 @@ tokens at the cached rate, stored (cache-written) tokens at 1.25x the input rate
 thinking tokens (which Gemini bills as output). A step's zoom turns and retries share one file, which
 holds their `request_count`.
 
-GPT computer use also records `lost_calls`: calls that may have been billed and returned no usage (a timeout, a
-broken connection). Their cost is not in any total these files give (the dashboard can add it from the provider's usage report, [dashboard/README.md](../dashboard/README.md#lost-model-calls)); spending caps count the most it can have been, and a cap's stop
-says so beside the known spend. Every attempt that gave no answer is in the step's `model_retries.json`.
+Claude and GPT computer use also record `lost_calls`: calls that may have been billed and returned no usage (a
+timeout, a broken connection; for Claude also a cancel or a reply that cannot be read). Their cost is not in any total these files give (for a GPT run the dashboard can add it from the provider's usage report, [dashboard/README.md](../dashboard/README.md#lost-model-calls); for a Claude run it shows "cost not logged"); spending caps count the most it can have been (for Claude computer use, which lets Anthropic pass a declined request on to a second model, that is a try of the model asked plus one of the dearest model it may pass to), and a cap's stop
+says so beside the known spend. Every attempt that gave no answer is in the step's `model_retries.json`
+(`computer_use_retries.json` for Claude).
 
 What a benchmark saves from these files (each task's `usage`, the report's `prices`) and what a whole
 workflow run cost (`run_costs`) is in "Cost records" in [docs/benchmarks-reference.md](benchmarks-reference.md). Those
@@ -38,7 +39,7 @@ running calls the person approved; its prompt file starts with "No model call") 
 file and is not counted.
 
 Limit: a step that calls the same backend twice (a mid-step re-look) overwrites its
-usage file, so a run's total can be slightly low.
+usage file, so a run's total can be slightly low. Claude and GPT computer use add to the file instead.
 
 ## Where the money goes
 

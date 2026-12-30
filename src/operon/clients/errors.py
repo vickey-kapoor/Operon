@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from operon.core.secret_text import loop_text, mask_then_cut
+
 
 class ModelClientError(RuntimeError):
     """Base of the model clients' errors."""
@@ -27,6 +29,12 @@ class ModelClientError(RuntimeError):
         self.timed_out = timed_out  # no answer in time: the request may still be billed
         self.not_connected = not_connected  # the connection failed or was dropped
         self.error_code = error_code  # the provider's own code from the error body
+
+
+def shown_text(text: str) -> str:
+    """A reply body or a connection's words as an error may carry them: secrets masked, then cut. Read an error
+    code from the raw body before this."""
+    return mask_then_cut(loop_text(text), 300)
 
 
 def _error_object(body: str) -> dict[str, Any]:

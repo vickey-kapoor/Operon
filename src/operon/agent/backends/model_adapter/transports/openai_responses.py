@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -14,10 +13,15 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports.openai_compat import (
     ModelTransportError,
 )
-from operon.clients.errors import openai_error_code
+from operon.clients.errors import openai_error_code, shown_text
+from operon.clients.lost_calls import (
+    TIMEOUT_STATUSES,
+    estimated_input,
+    never_sent,
+    worst_case_usd,
+)
 from operon.clients.retry import RetrySchedule, pause
 from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
-from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.usage import ModelUsage, merge_usage
 
@@ -26,14 +30,7 @@ _DEFAULT_URL = "https://api.openai.com/v1/responses"
 # KAN-543: the most one answer may use, reasoning and visible text together. The longest of 3,498 saved answers was
 # 13,746 tokens. Without it a runaway answer outlasted the timeout, was asked again and was billed with no record.
 MAX_OUTPUT_TOKENS = 25_000
-# A timeout answered by a status: the request may have been served and billed. Other error statuses were refused.
-_TIMEOUT_STATUSES = frozenset({408, 504})
-# For a lost call with no input count known: characters a token, and tokens allowed for each screenshot (well over
-# what one costs). The request's text and screenshots only: history the server holds is not in it.
-_CHARS_PER_TOKEN, _TOKENS_PER_IMAGE = 4, 5_000
 _MAX_CHAIN_IDS = 256  # answers kept for the next turn's estimate; abandoned chains must not pile up
-# A failure that shows the request never reached OpenAI. Any other may have been served and billed.
-_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol)
 
 logger = logging.getLogger(__name__)
 
@@ -41,21 +38,6 @@ logger = logging.getLogger(__name__)
 def _complete(usage: ModelUsage | None) -> bool:
     """Whether a reply's usage holds both counts; without them what it cost is unknown (the call counts as lost)."""
     return usage is not None and usage.input_tokens is not None and usage.output_tokens is not None
-
-
-def _estimated_input(payload: dict[str, Any]) -> int:
-    """A safe guess of a request's input tokens, from its own text and screenshots."""
-    images = 0
-
-    def text_only(value: Any) -> Any:
-        nonlocal images
-        if isinstance(value, dict):
-            images += "image_url" in value
-            return {k: text_only(v) for k, v in value.items() if k != "image_url"}
-        return [text_only(v) for v in value] if isinstance(value, list) else value
-
-    text = json.dumps(text_only(payload), default=str)
-    return len(text) // _CHARS_PER_TOKEN + images * _TOKENS_PER_IMAGE
 
 
 class OpenAIResponsesClient:
@@ -124,7 +106,7 @@ class OpenAIResponsesClient:
         if previous_response_id:
             held, answered = self._chain.get(previous_response_id, (0, None))
             history = held + (MAX_OUTPUT_TOKENS if answered is None else answered)
-        self._sent_input_estimate = history + _estimated_input(payload)
+        self._sent_input_estimate = history + estimated_input(payload)
         billed: list[ModelUsage] = []  # the usage of every reply that reported one
 
         async def save() -> None:
@@ -167,7 +149,7 @@ class OpenAIResponsesClient:
             except httpx.HTTPError as exc:
                 delay = schedule.next_delay()
                 kind: Outcome = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
-                note(type(exc).__name__, "refused" if isinstance(exc, _NEVER_SENT) else "lost", kind, None, delay)
+                note(type(exc).__name__, "refused" if never_sent(exc) else "lost", kind, None, delay)
                 if delay is not None:
                     words = "timeout" if kind == "timeout" else "connection error"
                     logger.warning("Retrying OpenAI request after %s in %.1fs.", words, delay)
@@ -175,12 +157,12 @@ class OpenAIResponsesClient:
                     await pause(delay)
                     continue
                 raise ModelTransportError(
-                    f"OpenAI request failed: {exc}",
+                    f"OpenAI request failed: {shown_text(str(exc))}",
                     timed_out=kind == "timeout",
                     not_connected=kind == "connection" and isinstance(exc, httpx.TransportError),
                 ) from exc
-            except Exception as exc:
-                call.failed(exc)
+            except Exception as exc:  # nothing above names it: the request may have been sent
+                note(type(exc).__name__, "lost", "connection", None)
                 raise
             if response.status_code >= 400:
                 delay = None
@@ -189,7 +171,7 @@ class OpenAIResponsesClient:
                         status=response.status_code, retry_after=response.headers.get("retry-after")
                     )
                 note(f"HTTP {response.status_code}",
-                     "lost" if response.status_code in _TIMEOUT_STATUSES else "refused",
+                     "lost" if response.status_code in TIMEOUT_STATUSES else "refused",
                      status_outcome(response.status_code), response.status_code, delay)
                 if delay is not None:
                     logger.warning("Retrying OpenAI request after http %s in %.1fs.", response.status_code, delay)
@@ -197,7 +179,7 @@ class OpenAIResponsesClient:
                     await pause(delay)
                     continue
                 raise ModelTransportError(
-                    f"OpenAI HTTP {response.status_code}: {mask_then_cut(response.text, 300)}",
+                    f"OpenAI HTTP {response.status_code}: {shown_text(response.text)}",
                     status=response.status_code,
                     error_code=openai_error_code(response.text),
                 )
@@ -206,7 +188,7 @@ class OpenAIResponsesClient:
             except ValueError as exc:
                 note("unreadable reply", "lost", "unusable", response.status_code)
                 raise ModelTransportError(
-                    f"OpenAI reply is not JSON: {mask_then_cut(response.text, 300)}", status=response.status_code
+                    f"OpenAI reply is not JSON: {shown_text(response.text)}", status=response.status_code
                 ) from exc
             reported = body.get("usage") if isinstance(body, dict) else None
             usage = self._usage(reported) if isinstance(reported, dict) and reported else None
@@ -235,7 +217,7 @@ class OpenAIResponsesClient:
                 note("no output", "unusable" if _complete(usage) else "lost" if usage is None else "no usage",
                      "unusable", response.status_code)
                 raise ModelTransportError(
-                    f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}", status=response.status_code
+                    f"OpenAI reply has no output: {shown_text(str(body))}", status=response.status_code
                 )
             if not _complete(usage):
                 # The answer is used; what it cost is unknown, so it counts as lost.
@@ -270,14 +252,14 @@ class OpenAIResponsesClient:
             total = total.model_copy(update={"request_count": total.request_count + unrecorded})
         pricing, most = self.profile.pricing, None
         if lost and pricing.input_per_mtok is not None and pricing.output_per_mtok is not None:
-            # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate. A reply
-            # to this same request says its input exactly; without one it is the estimate of what the request sends.
+            # A reply to this same request says its input exactly; without one it is the estimate of what it sends.
             input_tokens = own if own is not None else self._sent_input_estimate
             rates = pricing.for_request(input_tokens)
             assert rates.input_per_mtok is not None and rates.output_per_mtok is not None
-            rate = max(rates.input_per_mtok, rates.cache_write_per_mtok or 0.0)
-            each = MAX_OUTPUT_TOKENS * rates.output_per_mtok + input_tokens * rate
-            most = round(lost * each / 1_000_000, 8)
+            most = worst_case_usd(lost, input_tokens=input_tokens, max_output_tokens=MAX_OUTPUT_TOKENS,
+                                  input_per_mtok=rates.input_per_mtok,
+                                  cache_write_per_mtok=rates.cache_write_per_mtok,
+                                  output_per_mtok=rates.output_per_mtok)
         return total.model_copy(update={"lost_calls": lost, "lost_call_max_usd": most})
 
     def _usage(self, usage: dict[str, Any]) -> ModelUsage:

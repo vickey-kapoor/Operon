@@ -381,7 +381,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
         "RUNNER_ADMIN_TOKEN",
     }
     bench = wf["jobs"]["bench"]
-    env = bench["env"]
+    env = {**bench["env"], **next(s for s in bench["steps"] if s.get("name") == "Run the tasks")["env"]}
     assert env["ANTHROPIC_API_KEY"] == (  # KAN-516: or a planner model
         "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}")
     # KAN-361: the new OpenAI profiles start with gpt-, and still get the key; no other model does.
@@ -727,7 +727,8 @@ def test_the_osworld_workflow_passes_the_running_plan_and_planner_through() -> N
         assert jobs[job]["env"]["PLANNER"] == "${{ inputs.planner }}"
     run = next(s["run"] for s in jobs["bench"]["steps"] if s.get("name") == "Run the tasks")
     assert '--running-plan "$RUNNING_PLAN"' in run and 'if [ -n "$PLANNER" ]; then args+=(--planner "$PLANNER"); fi' in run
-    assert jobs["bench"]["env"]["ANTHROPIC_API_KEY"] == (
+    keys = next(s for s in jobs["bench"]["steps"] if s.get("name") == "Run the tasks")["env"]
+    assert keys["ANTHROPIC_API_KEY"] == (
         "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}")
     assert jobs["start-vm"]["with"]["planner"] == "${{ inputs.planner }}"
     passed = _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]

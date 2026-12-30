@@ -242,7 +242,7 @@ jobs:
 
       - name: Close any task machine left running
         if: always()
-        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
+        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f -v
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up, and the VM must
   # not keep billing. In a dry run it only signs in and reads the VM's status.

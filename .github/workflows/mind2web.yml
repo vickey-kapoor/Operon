@@ -35,8 +35,11 @@ on:
         description: "Gemini model, used only when model is empty: gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
         default: "gemini-3.5-flash-lite"
       max_cost_usd:
-        description: "Stop starting tasks once the agent has spent this many USD (0: no cap)"
+        description: "Stop starting tasks once the agent has spent this many USD (above 0)"
         default: "4"
+      max_task_cost_usd:
+        description: "Stop one task at this spend in USD (empty: no separate task cap). A task never takes the run past max_cost_usd"
+        default: ""
       dry_run:
         description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
         type: choice
@@ -80,6 +83,7 @@ jobs:
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
       STEPS: ${{ inputs.steps }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
     steps:
       - name: Check the run settings
         run: |
@@ -89,7 +93,14 @@ jobs:
           if [ -n "$LIMIT" ] && ! printf '%s' "$LIMIT" | grep -Eq '^[0-9]{1,2}$'; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
           if [ -n "$ONLY" ] && ! printf '%s' "$ONLY" | grep -Eq '^[0-9a-f]{1,32}$'; then echo "::error::only must be a hex task id prefix"; exit 1; fi
           if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
-          if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
+          # The whole value, not one line of it; the runner reads 0 as "no cap".
+          case "$MAX_RUN_COST_USD" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          if ! awk -v cost="$MAX_RUN_COST_USD" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+          # Empty: no separate task cap.
+          if [ -n "$MAX_TASK_COST" ]; then
+            case "$MAX_TASK_COST" in (*[!0-9.]* | . | *.*.*) echo "::error::max_task_cost_usd must be empty or a number"; exit 1;; esac
+            if ! awk -v cost="$MAX_TASK_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_task_cost_usd must be above 0"; exit 1; fi
+          fi
 
       # For "Re-run all jobs". Re-running single jobs does not run this job again, so check-grader, run and grade
       # refuse it in their `if`.
@@ -153,13 +164,15 @@ jobs:
       MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
       MODEL: ${{ inputs.model }}
       GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
-      # Only the key this run's model needs reaches the job (the same gating as osworld-bench.yml); never the grader's.
-      GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
-      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
     steps:
       # The run settings were checked by check-inputs; this checks only the key.
       - name: Check the key before anything is installed
+        # Only the key this run's model needs, and only in the two steps that use it: never while something is installed
+        # (the same gating as osworld-bench.yml).
+        env:
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
           if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
@@ -185,11 +198,16 @@ jobs:
           LIMIT: ${{ inputs.limit }}
           ONLY: ${{ inputs.only }}
           STEPS: ${{ inputs.steps }}
+          MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           set -o pipefail
           args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir mind2web-out --videos)
           if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$MAX_TASK_COST" ]; then args+=(--max-task-cost-usd "$MAX_TASK_COST"); fi
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
           uv run python -m evals.mind2web run "${args[@]}" | tee mind2web.txt
 

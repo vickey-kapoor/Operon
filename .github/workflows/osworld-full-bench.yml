@@ -368,7 +368,7 @@ jobs:
           retention-days: 90
       - name: Close any task machine left running
         if: always()
-        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
+        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f -v
 
   # KAN-579: one part of a split run per free hosted runner. The same steps as `bench`, with the runner set up first and
   # the part, its task count and its share of the cap from the plan. A hosted job ends after 360 minutes, so no task

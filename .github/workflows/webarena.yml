@@ -32,8 +32,11 @@ on:
         description: "Gemini model, used only when model is empty: gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
         default: "gemini-3.5-flash-lite"
       max_cost_usd:
-        description: "Stop starting tasks once the agent has spent this many USD (0: no cap)"
+        description: "Stop starting tasks once the agent has spent this many USD (above 0)"
         default: "3"
+      max_task_cost_usd:
+        description: "Stop one task at this spend in USD (empty: no separate task cap). A task never takes the run past max_cost_usd"
+        default: ""
       dry_run:
         description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
         type: choice
@@ -77,6 +80,7 @@ jobs:
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
       STEPS: ${{ inputs.steps }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
     steps:
       - name: Check the run settings
         run: |
@@ -88,7 +92,14 @@ jobs:
           # The 25 frozen task numbers of evals/webarena_tasks.json (a test keeps them equal).
           case "$ONLY" in ("" | 245 | 374 | 344 | 500 | 471 | 549 | 463 | 774 | 211 | 290 | 780 | 216 | 771 | 109 | 65 | 501 | 695 | 708 | 543 | 122 | 195 | 491 | 128 | 200 | 186) ;; (*) echo "::error::only must be one of the 25 task numbers in evals/webarena_tasks.json"; exit 1;; esac
           if ! [[ "$STEPS" =~ ^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then echo "::error::steps must be a number from 1 to 200"; exit 1; fi
-          if ! [[ "$MAX_RUN_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then echo "::error::max_cost_usd must be a number"; exit 1; fi
+          # The whole value, not one line of it; the runner reads 0 as "no cap".
+          case "$MAX_RUN_COST_USD" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          if ! awk -v cost="$MAX_RUN_COST_USD" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+          # Empty: no separate task cap.
+          if [ -n "$MAX_TASK_COST" ]; then
+            case "$MAX_TASK_COST" in (*[!0-9.]* | . | *.*.*) echo "::error::max_task_cost_usd must be empty or a number"; exit 1;; esac
+            if ! awk -v cost="$MAX_TASK_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_task_cost_usd must be above 0"; exit 1; fi
+          fi
 
       # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
       - name: Refuse to run again
@@ -160,6 +171,7 @@ jobs:
           LIMIT: ${{ inputs.limit }}
           ONLY: ${{ inputs.only }}
           STEPS: ${{ inputs.steps }}
+          MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
           GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
           ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
@@ -168,6 +180,7 @@ jobs:
           args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir webarena-out --videos --checker-python .checker-venv/bin/python)
           if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$MAX_TASK_COST" ]; then args+=(--max-task-cost-usd "$MAX_TASK_COST"); fi
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
           uv run python -m evals.webarena run "${args[@]}" | tee webarena.txt
 

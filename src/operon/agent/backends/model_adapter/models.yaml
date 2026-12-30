@@ -213,6 +213,9 @@ catalog:
     provider: anthropic
     pricing: {input_per_mtok: 5.0, output_per_mtok: 25.0, cached_input_per_mtok: 0.50}
     permitted_fallbacks: [claude-opus-4-8]
+  claude-opus-4-8:  # platform.claude.com/docs/en/about-claude/pricing, read 2026-12-30
+    provider: anthropic
+    pricing: {input_per_mtok: 5.0, output_per_mtok: 25.0, cached_input_per_mtok: 0.50}
   claude-sonnet-5:
     provider: anthropic
     pricing: {input_per_mtok: 2.0, output_per_mtok: 10.0, cached_input_per_mtok: 0.20}

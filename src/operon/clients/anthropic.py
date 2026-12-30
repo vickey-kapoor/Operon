@@ -366,8 +366,9 @@ def _fallback_models(model: str) -> tuple[str, ...]:
     permitted = catalog().anthropic_fallbacks.get(name)
     if permitted is not None and not permitted:
         return ()
-    priced = [m for m in permitted or () if m in catalog().anthropic_prices]
-    return (_dearest(priced or catalog().anthropic_prices),)
+    if permitted is None:
+        return (_dearest(catalog().anthropic_prices),)
+    return (_dearest([_priced_model(m) for m in permitted]),)  # priced as its answer would be
 
 
 def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) -> ModelUsage | None:

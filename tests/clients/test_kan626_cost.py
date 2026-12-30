@@ -4,6 +4,7 @@ asked without a fallback. Everything runs on scripted replies (httpx.MockTranspo
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 from pathlib import Path
@@ -27,15 +28,19 @@ from operon.agent.backends.model_adapter.transports.openai_responses import (
     OpenAIResponsesClient,
 )
 from operon.agent.done_check import check_done
+from operon.clients import anthropic as anthropic_module
 from operon.clients.anthropic import (
     AnthropicClientError,
     AnthropicHttpClient,
+    _extract_usage,
+    _fallback_models,
     _priced_model,
 )
 from operon.clients.anthropic_computer_use import AnthropicComputerUseHttpClient
 from operon.clients.gemini import GeminiHttpClient
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.clients.lost_calls import estimated_input, never_sent
+from operon.core import secret_text
 from operon.core.paths import prompts_dir
 from operon.core.run_logging import mask_console_handlers, trace_logger
 from operon.models.capture import CaptureFrame
@@ -468,8 +473,8 @@ async def test_a_stored_key_stays_out_of_the_loops_trace(tmp_path: Path, monkeyp
     ("model", "asked", "second"),
     [
         ("claude-fable-5-2", (8.0, 40.0), (10.0, 50.0)),  # Fable 5.1
-        ("claude-opus-5-5", (4.0, 20.0), (5.0, 25.0)),  # Opus 5; Opus 4.8 has no price here
-        ("claude-opus-5", (5.0, 25.0), (10.0, 50.0)),  # permits only the unpriced one: the dearest
+        ("claude-opus-5-5", (4.0, 20.0), (5.0, 25.0)),  # Opus 5 or Opus 4.8
+        ("claude-opus-5", (5.0, 25.0), (5.0, 25.0)),  # Opus 4.8
         ("claude-haiku-5-5", None, (0.0, 0.0)),  # no fallback model
     ],
 )
@@ -570,3 +575,58 @@ def test_the_console_trace_line_is_masked(monkeypatch: pytest.MonkeyPatch, capsy
 
     shown = capsys.readouterr().out
     assert "saw " in shown and PLAIN_KEY[:12] not in shown
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5"])
+async def test_the_reserve_covers_the_price_of_any_permitted_models_answer(model) -> None:
+    script = Script(httpx.ReadTimeout("slow"))
+    client = AnthropicComputerUseHttpClient(api_key="fake", model=model, transport=script.transport, max_retries=0)
+    with pytest.raises(AnthropicClientError):
+        await client.generate_turn(system="s", messages=[])
+
+    tokens = estimated_input(json.loads(script.requests[0].content))
+    permitted = catalog().anthropic_fallbacks.get(model) or ("claude-sonnet-5", "claude-sonnet-5-5")
+    for answered in permitted:
+        answer = _extract_usage(
+            payload={"model": answered, "usage": {"input_tokens": tokens, "output_tokens": MAX_TOKENS}},
+            model=model, request_kind="computer_use",
+        )
+        assert client.latest_usage().lost_call_max_usd >= answer.estimated_cost_usd
+
+
+def test_a_permitted_model_without_a_price_is_reserved_as_its_answer_would_be_priced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = {"claude-opus-5-5": ("claude-opus-5", "claude-unpriced-9")}
+    changed = dataclasses.replace(catalog(), anthropic_fallbacks=listed)
+    monkeypatch.setattr(anthropic_module, "catalog", lambda: changed)
+
+    assert _fallback_models("claude-opus-5-5") == (_priced_model("claude-unpriced-9"),)
+
+
+def test_a_console_handler_with_a_formatter_of_its_own_kind_is_still_masked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Bare:
+        def format(self, record: logging.LogRecord) -> str:
+            return record.getMessage()
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLAIN_KEY)
+    logger = logging.getLogger("operon.kan626.bare")
+    handler = logging.StreamHandler()
+    handler.formatter = Bare()
+    logger.addHandler(handler)
+    try:
+        mask_console_handlers()
+        logger.error("saw %s", PLAIN_KEY)
+    finally:
+        logger.removeHandler(handler)
+
+    shown = capsys.readouterr().err
+    assert "saw " in shown and PLAIN_KEY[:12] not in shown
+
+
+def test_a_header_value_of_mostly_spaces_does_not_mask_its_one_letter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_BROWSER_EXTRA_HEADERS", json.dumps({"x-team": "  a   "}))
+
+    assert secret_text.default_masker().mask("a banana") == "a banana"

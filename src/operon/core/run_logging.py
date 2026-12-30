@@ -163,7 +163,7 @@ class _MaskedFormatter(logging.Formatter):
 
     def __init__(self, inner: logging.Formatter | None) -> None:
         self._inner = inner or logging.Formatter()
-        super().__init__(fmt=self._inner._fmt, validate=False)  # so the handler still says which format it has
+        super().__init__(fmt=getattr(self._inner, "_fmt", None), validate=False)  # so the handler still says which format it has
 
     def format(self, record: logging.LogRecord) -> str:
         return _redact_secrets(self._inner.format(record))

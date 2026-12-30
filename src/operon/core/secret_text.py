@@ -438,8 +438,11 @@ def _env_secret_values() -> list[str]:
         for item in items:
             if item:
                 text = str(item)
-                # A key saved with a trailing newline is also printed without it (KAN-626).
-                values.extend((text, text.strip()) if text.strip() not in ("", text) else (text,))
+                values.append(text)
+                # A key saved with a trailing newline is also printed without it (KAN-626). A short copy would
+                # mask ordinary text, so it needs the 6 characters a header value does.
+                if (bare := text.strip()) != text and len(bare) >= 6:
+                    values.append(bare)
     return values
 
 

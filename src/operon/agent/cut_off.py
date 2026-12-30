@@ -17,6 +17,11 @@ CUT_OFF_NOTE = (
 )
 
 
+def gemini_cut_off(response: dict[str, Any]) -> bool:
+    """Whether a parsed Gemini reply stopped at its length limit."""
+    return str((response.get("raw_candidate") or {}).get("finish_reason")).upper() == "MAX_TOKENS"
+
+
 def cut_off_pause(words: str) -> dict[str, Any]:
     """The pause for the person after ``CUT_OFF_LIMIT`` cut-off replies in a row."""
     return {

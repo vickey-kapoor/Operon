@@ -37,7 +37,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload
+from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload, gemini_cut_off
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
@@ -428,7 +428,7 @@ class BrowserComputerUseBackend(AgentBackend):
                 if usage is not None:
                     bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
                 raise
-            cut_off = self._is_cut_off(response_payload)
+            cut_off = gemini_cut_off(response_payload)
             asked = None if cut_off else _ask_call(response_payload.get("function_calls") or [])
             if (
                 self.zoom.enabled
@@ -465,7 +465,7 @@ class BrowserComputerUseBackend(AgentBackend):
             payload=perception_payload,
             screenshot_path=screenshot.artifact_path,
         )
-        cut_off = model_turn and self._is_cut_off(response_payload)
+        cut_off = model_turn and gemini_cut_off(response_payload)
         give_up = (
             _give_up_call(response_payload.get("function_calls") or [response_payload["function_call"]])
             if "function_call" in response_payload and not cut_off
@@ -1075,11 +1075,6 @@ class BrowserComputerUseBackend(AgentBackend):
             details = " ".join(f"{key}={args[key]}" for key in sorted(args) if key not in {"safety_decision", "intent"})
             described.append(f"{call.get('name', 'browser step')} {details}".strip())
         return "; ".join(described)
-
-    @staticmethod
-    def _is_cut_off(response_payload: dict) -> bool:
-        """Whether the reply stopped at its length limit (KAN-509)."""
-        return str((response_payload.get("raw_candidate") or {}).get("finish_reason")).upper() == "MAX_TOKENS"
 
     @staticmethod
     def _is_clean_text_only(response_payload: dict) -> bool:

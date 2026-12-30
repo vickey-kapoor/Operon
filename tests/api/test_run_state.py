@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import time
 from pathlib import Path
@@ -181,6 +182,16 @@ def test_the_finished_note_says_who_checked(done_checked, shot, text) -> None:
     got = run_state.state_fields(_record(RunStatus.SUCCEEDED), run_state.Evidence(), done_checked=done_checked,
                                  last_step={"screenshot_url": "/s" if shot else None})
     assert got["state_note"] == {"title": "Finished", "text": text}
+
+
+def test_the_page_words_every_sentence_about_the_check() -> None:
+    """The Run room's ``CHECK_WORDS`` repeats these sentences; a changed one would be shown unworded."""
+    script = (Path(run_state.__file__).with_name("runroom") / "runroom.js").read_text(encoding="utf-8")
+    table = script[script.index("var CHECK_WORDS = {"):]
+    worded = re.findall(r'^\s*"([^"]+)":', table[:table.index("};")], re.MULTILINE)
+    said = {run_state._note(run_state.RunState.FINISHED, None, None, checked, shot)["text"]
+            for checked, shot in ((True, True), (False, True), (False, False))}
+    assert set(worded) == said
 
 
 def test_every_failure_cause_has_a_note_that_never_quotes_the_error() -> None:

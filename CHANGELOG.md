@@ -22,6 +22,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   (the limit is always 8).
 
 ### Changed
+- Home in the Run room looks like a chat: one task box with "+" for files or a folder, Options and the model, three
+  suggestions under it, and your tasks listed by day (KAN-628).
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the
   other choices under Options and the server's real "Ask me" setting (KAN-581).
 - You stay signed in to websites between tasks: browser runs, the chat page and app window included, now use
@@ -42,7 +44,7 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 - CI runs the offline tests on macOS on every pull request, and the merge gate requires them.
 - A macOS test job that GitHub dropped because no Mac was free is re-run automatically, up to 3 times.
 - Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Add files" and "Use a
-  folder" under Options, the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
+  folder" under the "+" in the task box, the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
   files are left out of the cleaned run download. Off by default (KAN-397).
 - See and edit the model's plan before a run starts: the "Show me the plan first" box in the Run room,
   `operon run --review-plan`, or `review_plan` in the API. OKing a plan approves no action (KAN-393).

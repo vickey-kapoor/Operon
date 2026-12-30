@@ -6,10 +6,11 @@
 
   var KEY_NAME = "operon.apiKey";
   var SETTINGS_NAME = "operon.settings";
+  // A suggestion's name and the words it puts in the task box.
   var SAMPLES = [
-    "Search Wikipedia for the Eiffel Tower and tell me its height",
-    "Find the latest Python release on python.org",
-    "Open example.com and read me the page title"
+    ["Research", "Compare three quiet keyboards under $100 and tell me which to buy"],
+    ["Fill form", "Fill in the contact form on example.com with my details"],
+    ["Files", "Read the price list I attach and tell me the dearest item"]
   ];
   var WIDE = "(min-width: 761px)";
 
@@ -297,7 +298,7 @@
   }
 
   function statusLine(run) {
-    var classes = { working: "work-now", finished: "ok", couldnt_finish: "bad", needs_you: "wait" };
+    var classes = { working: "work-now", needs_you: "wait" };
     return { text: stateText(run), cls: classes[run.state] || "" };
   }
 
@@ -317,28 +318,51 @@
     return recentRuns.filter(function (r) { return r.state === "needs_you"; });
   }
 
-  // Said on Home, and on the "Tasks" button that stands for the list on a narrow screen.
+  // Said on the "Tasks" button that stands for the list on a narrow screen, and on the history button.
   function renderWaiting() {
     var waiting = waitingRuns();
     var n = waiting.length;
-    $("waiting").hidden = !n;
-    $("home").classList.toggle("has-waiting", !!n);
-    setText($("waiting-text"), !n ? "" : n === 1 ? "1 task needs you: " + waiting[0].intent : n + " tasks need you");
     $("waiting-count").hidden = !n;
     setText($("waiting-count"), !n ? "" : n + (n === 1 ? " needs you" : " need you"));
     // On a task page the list is closed: its button says when another task waits.
     var others = waiting.filter(function (r) { return r.run_id !== currentRunId; }).length;
     $("history-dot").hidden = !others;
-    $("history-btn").setAttribute("aria-label", "Task history"
-      + (!others ? "" : others === 1 ? ", 1 task needs you" : ", " + others + " tasks need you"));
+    var name = "Task history"
+      + (!others ? "" : others === 1 ? ", 1 task needs you" : ", " + others + " tasks need you");
+    $("history-btn").setAttribute("aria-label", name);
+    $("history-btn").setAttribute("title", name);
+  }
+
+  // ---- the day a task was last touched, in this computer's own time zone (KAN-628) ----
+  var WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December"];
+
+  // ``seconds`` is the server's updated_at. A row without one gets no heading.
+  function dayLabel(seconds, now) {
+    if (typeof seconds !== "number") return "";
+    var when = new Date(seconds * 1000);
+    // Whole calendar days, not 24 hour spans: rounding takes up the hour a clock change adds or removes.
+    var ago = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      - new Date(when.getFullYear(), when.getMonth(), when.getDate())) / 86400000);
+    if (ago <= 0) return "Today";
+    if (ago === 1) return "Yesterday";
+    if (ago < 7) return WEEKDAYS[when.getDay()];
+    return when.getDate() + " " + MONTHS[when.getMonth()]
+      + (when.getFullYear() === now.getFullYear() ? "" : " " + when.getFullYear());
   }
 
   // Redrawn only when something changed; keyboard focus stays on the same task.
   function renderSidebar() {
     renderWaiting();
+    var now = new Date();
     var rows = recentRuns.slice(0, 20).map(function (run) {
       var line = statusLine(run);
-      return { id: run.run_id, intent: run.intent, text: line.text, cls: line.cls };
+      // A row shows one word at most; its whole state line is in its title and its name.
+      var word = run.state === "needs_you" ? "Needs you" : run.state === "working" ? "Working" : "";
+      // The day is part of the signature, so the groups turn over at midnight with no new run.
+      return { id: run.run_id, intent: run.intent, text: line.text, cls: line.cls, word: word,
+        day: dayLabel(run.updated_at, now) };
     });
     var sig = JSON.stringify([listRead, rows]);
     if (sig !== listShown) {
@@ -353,12 +377,21 @@
     var top = box.scrollTop;
     redrawList(box, function (control) {
       if (!rows.length && listRead) box.appendChild(el("p", "empty", "Your tasks will show up here."));
+      var day = "";
       rows.forEach(function (row) {
+        if (row.day && row.day !== day) box.appendChild(el("h2", "r-day", row.day));
+        day = row.day;
         var a = el("a");
         a.href = "/app/runs/" + encodeURIComponent(row.id);
         a.dataset.runId = row.id;
+        a.title = row.text;
         a.appendChild(el("span", "r-intent", row.intent));
-        a.appendChild(el("span", "r-status " + row.cls, row.text));
+        a.appendChild(el("span", "r-status sr-only", row.text));
+        if (row.word) {
+          var word = el("span", "r-word " + row.cls, row.word);
+          word.setAttribute("aria-hidden", "true"); // the line before it already says so
+          a.appendChild(word);
+        }
         a.addEventListener("click", function (ev) {
           if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
           ev.preventDefault();
@@ -672,7 +705,7 @@
     }
     var send = $("send");
     send.disabled = true;
-    send.textContent = "Scheduling";
+    send.textContent = send.title = "Scheduling";
     var body = {
       intent: intent, environment: document.querySelector('input[name="env"]:checked').value,
       max_steps: settings.maxSteps, at: $("schedule-at").value,
@@ -687,6 +720,7 @@
       if (pickedModel === picked) pickedModel = "";
       renderOptions();
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
+      renderOptions();
       clearAgain();
       $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
       $("schedule-note").hidden = false;
@@ -732,26 +766,38 @@
 
   function renderGiven() {
     $("task-files").hidden = !given.on;
+    if (!given.on) setAddMenu(false);
     var list = $("file-chips");
     list.textContent = "";
     given.files.forEach(function (item) {
       list.appendChild(fileChip(item.file.name, function () {
         given.files = given.files.filter(function (other) { return other !== item; });
         renderGiven();
-        $("upload-btn").focus();
+        $("add-btn").focus();
       }));
     });
     if (given.folder) {
       list.appendChild(fileChip(given.folder.path, function () {
         given.folder = null;
         renderGiven();
-        $("folder-btn").focus();
+        $("add-btn").focus();
       }));
     }
     list.hidden = !list.firstChild;
     $("upload-btn").disabled = !!given.folder;
     $("folder-btn").disabled = given.files.length > 0;
     renderOptions();
+  }
+
+  // The "+" menu. A refresh leaves it as it is: only the person, a new page or files being off close it.
+  function setAddMenu(open) {
+    $("add-menu").hidden = !open;
+    $("add-btn").setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function closeAddMenu() {
+    setAddMenu(false);
+    $("add-btn").focus();
   }
 
   function addFiles() {
@@ -847,7 +893,7 @@
     if (!$("folder-panel").open) return;
     picker.token += 1;
     $("folder-panel").close();
-    $("folder-btn").focus();
+    $("add-btn").focus();
   }
 
   // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
@@ -863,9 +909,23 @@
   }
 
   function initTaskFiles() {
-    $("upload-btn").addEventListener("click", function () { $("file-input").click(); });
+    $("add-btn").addEventListener("click", function () {
+      var open = $("add-menu").hidden;
+      setAddMenu(open);
+      if (open) $($("upload-btn").disabled ? "folder-btn" : "upload-btn").focus();
+    });
+    $("upload-btn").addEventListener("click", function () { closeAddMenu(); $("file-input").click(); });
     $("file-input").addEventListener("change", addFiles);
-    $("folder-btn").addEventListener("click", openPicker);
+    $("folder-btn").addEventListener("click", function () { closeAddMenu(); openPicker(); });
+    // Tabbing out of the menu closes it, and so does a click elsewhere, which keeps what it gave the keyboard to.
+    $("task-files").addEventListener("focusout", function (ev) {
+      if (ev.relatedTarget && !$("task-files").contains(ev.relatedTarget)) setAddMenu(false);
+    });
+    document.addEventListener("click", function (ev) {
+      if ($("add-menu").hidden || $("task-files").contains(ev.target)) return;
+      setAddMenu(false);
+      if (nowhere(document.activeElement)) $("add-btn").focus();
+    });
     $("folder-cancel").addEventListener("click", closePicker);
     $("folder-panel").addEventListener("cancel", function (ev) { ev.preventDefault(); closePicker(); }); // Escape
     $("folder-panel").addEventListener("keydown", wrapTab);
@@ -1039,6 +1099,13 @@
       if (o.id === choice.default) item.text += ", default";
       return item;
     }), taskModel(env));
+    // Closed, the control shows the name only; the price and "default" are in its list and its description,
+    // without the name, which a screen reader has already read as the picked value.
+    var picked = choice.options.filter(function (o) { return o.id === taskModel(env); })[0];
+    if (!picked) return;
+    setText($("model-name"), String(picked.name));
+    $("model-select").title = modelText(Object.assign({}, picked, { name: "" })).replace(/^, /, "")
+      + (picked.id === choice.default ? ", default" : "");
   }
 
   function renderModelSettings() {
@@ -1089,6 +1156,7 @@
   }
 
   // What is not on its usual setting, so a closed Options button hides nothing. "Never" is always said.
+  // The model and what is attached are in sight in the task box, so the button does not repeat them.
   function changedOptions() {
     var parts = [];
     function add(text, cls) { parts.push({ text: text, cls: cls || "" }); }
@@ -1097,12 +1165,7 @@
     if (!shown) add("Ask me: not known yet");
     else if (shown === "auto") add("Ask me: never", "warn");
     else if (shown !== server.mode) add("Ask me: " + MODE_WORDS[shown]);
-    var env = document.querySelector('input[name="env"]:checked').value;
-    var model = taskModel(env);
-    if (model && model !== usualModel(choiceFor(env))) add("Model: " + modelName(model));
     if ($("review-plan").checked) add("Plan first");
-    if (given.folder) add("Folder: " + given.folder.path);
-    else if (given.files.length) add(given.files.length === 1 ? "1 file" : given.files.length + " files");
     if ($("schedule-on").checked) {
       var at = $("schedule-at").value;
       add(at ? "Runs " + whenText(at) + ($("schedule-weekly").checked ? ", every week" : "") : "Runs later, no time picked");
@@ -1110,11 +1173,27 @@
     return parts;
   }
 
+  // The task box is as tall as its words, up to its CSS max-height, after which it scrolls. Measured again
+  // only when the words or the width change, so a refresh moves nothing.
+  function growTask() {
+    var box = $("task-input");
+    var sig = box.value + "|" + box.clientWidth;
+    if (!box.style || box.grownFor === sig || !box.scrollHeight) return; // no layout: the page is not shown
+    var main = $("main");
+    var scrolled = [main.scrollTop, box.scrollTop];
+    box.style.height = "auto";
+    box.style.height = box.scrollHeight + "px";
+    main.scrollTop = scrolled[0];
+    box.scrollTop = scrolled[1];
+    box.grownFor = sig;
+  }
+
   function renderOptions() {
+    growTask(); // Run again, a sent task and a new page all come through here
     var later = $("schedule-on").checked;
     var at = $("schedule-at").value;
     $("schedule-fields").hidden = !later;
-    if (!$("send").disabled) $("send").textContent = sendLabel();
+    if (!$("send").disabled) $("send").textContent = $("send").title = sendLabel();
     $("schedule-line").hidden = !later;
     setText($("schedule-line"), !later ? "" : !at ? "Pick a date and time in Options."
       : "This task will run on " + whenText(at) + ($("schedule-weekly").checked ? " and every week after that" : "")
@@ -1139,7 +1218,6 @@
   function setOptions(open) {
     $("options").hidden = !open;
     $("options-btn").setAttribute("aria-expanded", open ? "true" : "false");
-    $("home").classList.toggle("options-open", open);
     renderOptions();
   }
 
@@ -1161,6 +1239,8 @@
     document.title = "Operon Run room";
     $("home").hidden = false;
     $("run").hidden = true;
+    $("add-menu").hidden = true;
+    $("add-btn").setAttribute("aria-expanded", "false");
     pickedModel = "";
     renderOptions();
     $("task-input").focus();
@@ -1189,7 +1269,7 @@
     }
     var send = $("send");
     send.disabled = true;
-    send.textContent = "Starting";
+    send.textContent = send.title = "Starting";
     var env = document.querySelector('input[name="env"]:checked').value;
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     if (settings.mode) body.permission_mode = settings.mode;
@@ -1779,6 +1859,16 @@
       })
       .catch(function () {
         if (row.token !== token) return;
+        // Tried again by itself: an ended task has no poll to ask again. The picture stays "on its way"
+        // meanwhile, so nothing says it failed and Play waits until the tries are used up.
+        if (row.tries < 3) {
+          setTimeout(function () {
+            if (row.token !== token || stepLog !== log) return;
+            row.inflight = false;
+            loadThumb(row, row.data && row.data.screenshot_url);
+          }, 400);
+          return;
+        }
         row.inflight = false;
         showPicture();
         replayWait();
@@ -2037,7 +2127,7 @@
     }
     img.hidden = !src;
     var note = !row || src ? "" : !live.on ? "The picture is hidden." : !url ? NO_STEP_PICTURE
-      : row.tries >= 1 && !row.inflight ? "The picture could not be loaded." : "Loading the picture...";
+      : row.tries >= 3 && !row.inflight ? "The picture could not be loaded." : "Loading the picture...";
     setText($("step-note"), note);
     $("step-note").hidden = !note;
     setText($("step-caption"), row && url && live.on
@@ -3888,12 +3978,18 @@
     readFragmentKey();
     setSidebar(false);
 
-    SAMPLES.forEach(function (text) {
-      var b = el("button", "sample", text);
+    SAMPLES.forEach(function (sample, i) {
+      var text = sample[1];
+      var b = el("button", "sample");
+      var icon = $("sample-icon-" + i).content;
+      if (icon) b.appendChild(icon.cloneNode(true));
+      b.appendChild(el("span", "", sample[0]));
+      b.title = text;
       b.type = "button";
       b.addEventListener("click", function () {
         $("task-input").value = text;
         dropAgain();
+        renderOptions();
         $("task-input").focus();
       });
       $("samples").appendChild(b);
@@ -3903,6 +3999,12 @@
     renderMode();
 
     $("task-form").addEventListener("submit", submitTask);
+    $("task-input").addEventListener("input", growTask);
+    // Shown again, or another width: the same words take another height. A frame later, so that setting the
+    // height is not answered inside the observer's own call.
+    if (window.ResizeObserver) {
+      new window.ResizeObserver(function () { window.requestAnimationFrame(growTask); }).observe($("task-input"));
+    }
     initTaskFiles();
     initSchedule();
     initReplay();
@@ -3934,11 +4036,6 @@
       if (open) $("new-run").focus();
     });
     window.matchMedia(WIDE).addEventListener("change", function () { setSidebar(false); });
-    $("waiting-open").addEventListener("click", function () {
-      var first = waitingRuns()[0];
-      if (first) navigate("/app/runs/" + encodeURIComponent(first.run_id));
-    });
-
     $("options-btn").addEventListener("click", function () { setOptions($("options").hidden); });
     $("review-plan").addEventListener("change", renderOptions);
     Array.prototype.forEach.call(document.querySelectorAll('input[name="env"]'), function (radio) {
@@ -4029,6 +4126,7 @@
       if (ev.defaultPrevented || $("large").open) return;
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key !== "Escape" || !$("connect").hidden) return;
+      if (!$("home").hidden && !$("add-menu").hidden) { closeAddMenu(); return; }
       // The topmost thing goes first: the list over the page, Settings, and only then what is on the task.
       if ($("app").classList.contains("history")) { closeHistory(); return; }
       if (!isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); return; }

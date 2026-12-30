@@ -132,6 +132,12 @@ const row = (key, step, url, extra) => ({ key, data: Object.assign({ step, label
   ctx.dropThumb(rows["1"]);
   press("replay-btn");
   await answer(fetches.length - 1, 404);
+  out.trying = [seen().note];
+  timers[timers.length - 1].fn();            // the second try
+  await answer(fetches.length - 1, 404);
+  out.trying.push(seen().note);
+  timers[timers.length - 1].fn();            // the third and last
+  await answer(fetches.length - 1, 404);
   out.failed = seen().note;
   // The run works again: the replay ends by itself and the keyboard leaves its hidden bar.
   press("replay-btn");
@@ -187,6 +193,7 @@ def test_the_player_shows_only_the_picture_of_its_step(tmp_path: Path) -> None:
     assert out["playedEnd"] == [True, None, True, False]
     assert out["withheld"] == [True, {"picture": "", "note": note, "count": "Step 3 of 3", "label": "move 3"}, True]
     assert out["closed"] == [True, True, None, True]
+    assert out["trying"] == ["Loading the picture..."] * 2  # not said to have failed while it is still tried
     assert out["failed"] == "The picture could not be loaded."
     assert out["stillOver"] is False
     assert out["resumed"] == [True, True, None, True]

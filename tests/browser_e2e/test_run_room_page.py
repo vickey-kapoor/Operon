@@ -77,13 +77,13 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             seen_status: list[int] = []
 
             page.goto(f"{server}/app#key={_KEY}")
-            expect(page.get_by_role("heading", name="What should Operon do?")).to_be_visible()
+            expect(page.get_by_role("heading", name="What should I do?")).to_be_visible()
             assert page.evaluate("window.location.hash") == ""  # the key left the address
             assert _KEY not in page.url
-            expect(page.get_by_placeholder("For example: find the opening hours of the Field Museum")).to_be_visible()
+            expect(page.get_by_placeholder("Describe a task")).to_be_visible()
 
-            page.get_by_role("button", name="Open example.com and read me the page title").click()
-            assert page.input_value("#task-input") == "Open example.com and read me the page title"
+            page.get_by_role("button", name="Research", exact=True).click()
+            assert page.input_value("#task-input") == "Compare three quiet keyboards under $100 and tell me which to buy"
             page.fill("#task-input", INTENT)
             open_options(page)
             page.select_option("#mode-select", "auto")

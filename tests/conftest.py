@@ -19,6 +19,10 @@ os.environ["OPERON_INTENT_CHECK"] = "off"
 os.environ["OPERON_LESSONS"] = "off"
 # KAN-634: nor make a give-up in a test wait 15 minutes for a person.
 os.environ["OPERON_WAIT_BEFORE_GIVING_UP"] = "off"
+# KAN-644: no .env (the checkout's, a parent folder's, the per-user file) reaches a test or a process it
+# starts: create_app() loads .env over the environment, which undid every setting here, the fake key included.
+# A test of the loading itself asks for the load_env_files fixture.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")
@@ -77,8 +81,14 @@ def _no_phone_notices(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_machine_cost_cap(monkeypatch):
-    """KAN-533: importing the API server loads the machine's .env. A test that wants a run cost cap sets its own."""
+    """KAN-533: a shell's run cost cap must not reach a test. A test that wants one sets its own."""
     monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+
+
+@pytest.fixture
+def load_env_files(monkeypatch):
+    """KAN-644: for a test of .env loading itself, run it from a folder it made."""
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
 
 
 @pytest.fixture(autouse=True)

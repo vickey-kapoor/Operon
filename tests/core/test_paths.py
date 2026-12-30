@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 from operon.core import paths
 from tests.fixtures.links import link_dir_or_skip
 
@@ -111,6 +113,7 @@ def _no_key(monkeypatch, tmp_path: Path) -> Path:
     return home
 
 
+@pytest.mark.usefixtures("load_env_files")
 def test_user_env_file_is_loaded_without_overriding(monkeypatch, tmp_path: Path) -> None:
     import os
 

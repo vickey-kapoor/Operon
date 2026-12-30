@@ -338,6 +338,7 @@ async def test_a_finished_run_marks_its_report_complete(tmp_path, monkeypatch) -
         return _costly(task.name, 0.1)
 
     monkeypatch.setenv("OPERON_TRUST_GATE", "off")  # as the benchmarks run
+    monkeypatch.chdir(tmp_path)  # KAN-644: the label reads .env with dotenv_values, which conftest cannot turn off
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient

@@ -76,6 +76,12 @@ def _no_phone_notices(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_machine_cost_cap(monkeypatch):
+    """KAN-533: importing the API server loads the machine's .env. A test that wants a run cost cap sets its own."""
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _own_schedules(monkeypatch, tmp_path_factory):
     """KAN-556: no test reads, or starts a task from, the checkout's own .var/schedules.json."""
     if importlib.util.find_spec("operon.store.schedules") is None:

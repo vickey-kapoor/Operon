@@ -12,6 +12,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ### Fixed
 - A stored secret that the model wrote with markdown marks inside it is now masked where the marks are taken off (KAN-634).
+- The dollar limit counts Claude calls that timed out, dropped, were declined, cancelled or unreadable, or reported no
+  usage, and the higher rate of the Sol and Astra GPT models over 272K input tokens. A Claude reply is priced by the
+  model that answered, and a model service's error text no longer carries an API key (KAN-626).
 
 ### Removed
 - Five features that were off by default and unused (KAN-568): the one-time plan (`OPERON_PLANNER`), the task

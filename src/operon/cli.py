@@ -1156,10 +1156,11 @@ def _console_logging(command: str) -> None:
     import logging
 
     if command != "serve" and not logging.getLogger().handlers:
-        from operon.core.run_logging import ensure_installed
+        from operon.core.run_logging import ensure_installed, mask_console_handlers
 
         ensure_installed()  # KAN-257: every record gets run_tag, as for `operon serve`
         logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(run_tag)s%(message)s")
+        mask_console_handlers()
         if command in ("run", "resume"):
             _keep_run_log_warnings()
 

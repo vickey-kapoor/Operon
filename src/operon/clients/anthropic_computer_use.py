@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from operon.agent.app_catalog import (
@@ -112,6 +113,7 @@ class AnthropicComputerUseHttpClient(AnthropicHttpClient):
         max_tokens: int = 16000,
         custom_tools: tuple[dict[str, Any], ...] = (NAVIGATE_TOOL,),
         zoom: bool | None = None,
+        fallbacks: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(model=model, timeout_seconds=timeout_seconds, **kwargs)
@@ -119,6 +121,8 @@ class AnthropicComputerUseHttpClient(AnthropicHttpClient):
         self.max_tokens = max_tokens
         self.custom_tools = custom_tools
         self.zoom = zoom_enabled() if zoom is None else zoom
+        # False: a declined turn is never re-run on another model (KAN-626, a model a person chose).
+        self.fallbacks = fallbacks
 
     def build_payload(self, *, system: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -131,18 +135,26 @@ class AnthropicComputerUseHttpClient(AnthropicHttpClient):
             "messages": messages,
             # Each turn resends the whole conversation; cache everything up to the newest turn.
             "cache_control": {"type": "ephemeral"},
-            "fallbacks": "default",
         }
+        if self.fallbacks:
+            payload["fallbacks"] = "default"
         if self.effort:
             payload["output_config"] = {"effort": self.effort}
         return payload
 
-    async def generate_turn(self, *, system: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    async def generate_turn(
+        self,
+        *,
+        system: str,
+        messages: list[dict[str, Any]],
+        before_retry: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         """Send the conversation and return the raw response (``content``, ``stop_reason``, ...)."""
         response = await self._post_json(
             self.build_payload(system=system, messages=messages),
             request_kind="computer_use",
-            extra_headers={"anthropic-beta": _FALLBACK_BETA},
+            extra_headers={"anthropic-beta": _FALLBACK_BETA} if self.fallbacks else None,
+            before_retry=before_retry,
         )
         if not isinstance(response.get("content"), list):
             raise AnthropicClientError("Anthropic response missing content list.", status=200)

@@ -16,7 +16,6 @@ Experimental: used only through a registry profile with ``adapter: openai_native
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import math
@@ -24,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from operon.agent._agent_utils import saved_call
 from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.app_catalog import (
     launch_targets,
@@ -153,17 +153,6 @@ def _environment_tools(environment: str) -> list[dict[str, Any]]:
             "additionalProperties": False,
         },
     }]
-
-
-def _saved_call(usage_path: Path, retries_path: Path) -> tuple[ModelUsage | None, list[dict[str, Any]]]:
-    """The usage and attempts an earlier call saved in this step's folder; nothing for a file that is not there
-    or cannot be read."""
-    usage, retries = None, []
-    with contextlib.suppress(OSError, ValueError):
-        usage = ModelUsage.model_validate_json(usage_path.read_text(encoding="utf-8"))
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        retries = list(json.loads(retries_path.read_text(encoding="utf-8"))["retries"])
-    return usage, retries
 
 
 def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
@@ -419,7 +408,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         # A step cancelled while perceiving did not count, so the next one uses this folder again: keep what that
         # call spent and add to it (KAN-543).
         await bg_writer.flush()
-        earlier_usage, earlier_retries = _saved_call(usage_path, retries_path)
+        earlier_usage, earlier_retries = saved_call(usage_path, retries_path)
 
         def record_call() -> ModelDebugArtifacts:
             """Save what the call spent and every attempt that gave no answer, also when it failed (KAN-543)."""
@@ -468,7 +457,12 @@ class OpenAIComputerUseBackend(AgentBackend):
                 self._last_debug = failed
             raise BackendCompatibilityError(str(exc)) from exc
         except asyncio.CancelledError:
+            restore_hints(self._hints, saved_hints)
             record_call()
+            raise
+        except Exception:  # an error nothing above names: the call may have been billed all the same
+            restore_hints(self._hints, saved_hints)
+            self._last_debug = record_call()
             raise
         called = record_call()
         conv.held_checks, conv.not_executed_reason = [], None

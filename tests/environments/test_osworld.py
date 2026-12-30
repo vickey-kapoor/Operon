@@ -2448,3 +2448,16 @@ async def test_live_frame_is_only_for_the_run_on_the_vm(tmp_path):
     assert await executor.live_frame_png("run-1") == b"vm screen"
     assert paths == ["/screenshot"]
     await executor.aclose()
+
+
+def test_kan_626_a_stored_secret_in_a_short_refusal_is_masked(tmp_path, monkeypatch):
+    secret = "Zq9" + "w" * 20  # the whole reply is under the cut
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": secret})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=1, y=1)))
+    assert not result.success and "VM refused" in result.detail and "Zq9w" not in result.detail

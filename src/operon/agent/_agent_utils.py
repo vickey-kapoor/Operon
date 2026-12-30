@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,3 +20,14 @@ def collect_latest_usage(client: Any, usage_artifact_path: Path):
         return None
     bg_writer.enqueue(usage_artifact_path, usage.model_dump_json(indent=2))
     return usage
+
+
+def saved_call(usage_path: Path, retries_path: Path) -> tuple[ModelUsage | None, list[dict[str, Any]]]:
+    """The usage and attempts an earlier call saved in this step's folder; nothing for a file that is not there
+    or cannot be read."""
+    usage, retries = None, []
+    with contextlib.suppress(OSError, ValueError):
+        usage = ModelUsage.model_validate_json(usage_path.read_text(encoding="utf-8"))
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        retries = list(json.loads(retries_path.read_text(encoding="utf-8"))["retries"])
+    return usage, retries

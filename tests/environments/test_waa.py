@@ -340,3 +340,12 @@ def test_the_windows_guest_servo_refuses_a_region_that_went_blank_since_the_mode
     shown["noisy"] = False  # then it went blank
     result = _run(executor, AgentAction(action_type=ActionType.CLICK, x=200, y=150))
     assert not result.success and "visual servo" in result.detail and posts == []
+
+
+def test_a_stored_key_in_a_short_launch_refusal_is_masked(monkeypatch, tmp_path):
+    value = "Zq9" + "w" * 20  # the whole reply is under the cut
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "waa")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", value)
+    executor, _posts = _reply_executor(tmp_path, {"status": "error", "returncode": 1, "error": value}, WINDOWS_GUEST)
+    result, _ = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad")))
+    assert result.detail.startswith("VM refused launch_app: ") and "Zq9w" not in result.detail

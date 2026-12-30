@@ -42,6 +42,11 @@ const ctx = {
 vm.createContext(ctx);
 vm.runInContext(between("  var CATEGORY_WORDS", "  function refreshNow()")
   + between("  // ---- the message box", "  // The open run may not be the one followed"), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const run = { run_id: "r", status: "waiting_for_user", step_count: 1,
   waiting: { kind: "question", reason: "<b>Which?</b>", question: "q1" } };
 const nodes = () => all(ctx.stepLog.tail);
@@ -66,6 +71,10 @@ send();
 if (sent.length) throw new Error("sent a blank answer");
 box.value = " work ";
 send();
+setTimeout(() => { // the server has to take the first answer before a second one is let through
+ctx.stepLog.approvalSig = "";
+vm.runInContext("answered = null", ctx);
+show(run);
 find((n) => n.textContent === "Skip").on.click();
 ctx.stepLog.approvalSig = "";
 vm.runInContext("answered = null", ctx);
@@ -74,6 +83,7 @@ show(long);
 if (!find((n) => n.textContent === "<b>Which?</b>\nTell me.")) throw new Error("question not shown as text");
 const want = JSON.stringify([["answer", { text: "work", question: "q1" }], ["approve", { question: "q1" }]]);
 if (JSON.stringify(sent) !== want) throw new Error(JSON.stringify(sent));
+}, 0);
 """
 
 

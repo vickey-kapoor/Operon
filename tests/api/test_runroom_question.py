@@ -53,6 +53,11 @@ const ctx = {
 vm.createContext(ctx);
 const c = src.indexOf("  // ---- the message box"), d = src.indexOf("  // The open run may not be the one followed", c);
 vm.runInContext(src.slice(a, b) + src.slice(c, d), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 
 const tail = () => ctx.stepLog.tail;
 const button = (label) => all(tail()).find((n) => n.tag === "button" && n.textContent === label);

@@ -35,7 +35,8 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
   + between("  // ---- finished run", "  function loadReportOnce(")
   + between("  // ---- live view ----", "  // ---- take control and hand back")
-  + between("  function imageRatio(", "  function keyBody(");
+  + between("  function imageRatio(", "  function keyBody(")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 
 let writes = 0;
 function node() {
@@ -66,10 +67,15 @@ const ctx = {
     shownFrame: false, stepNo: 0, stepAt: 0 },
   control: { picture: null },
   inControl: () => !!(ctx.lastRun && ctx.lastRun.in_takeover), drivesLive: () => ctx.inControl(),
-  loadThumb() {}, wantShot() {}, document: { activeElement: null }, renderLargeHow() {},
+  loadThumb() {}, wantShot() {}, document: { activeElement: null }, renderLargeHow() {}, isWide: () => true,
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const run = (extra) => Object.assign({ run_id: "r1", intent: "Find the tower", state: "working", state_label: "Working",
   step_count: 1, environment: "browser", live_view: true, recent_steps: [] }, extra);
@@ -366,6 +372,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(src.slice(a, b), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const ask = (question) => ctx.renderTail({ run_id: "r", status: "waiting_for_user", step_count: 1,
   waiting: { kind: "question", reason: "Which?", question } }, []);
 const out = [];
@@ -408,6 +419,11 @@ const a = src.indexOf("  function pillFor("), b = src.indexOf("  // ---- step lo
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(src.slice(a, b), ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 console.log(JSON.stringify(JSON.parse(process.argv[3]).map(
   (label) => ctx.headlineFor({ state: "working" }, [{ label }]))));
 """

@@ -153,7 +153,7 @@ function page(room, options) {
     return ev;
   }
 
-  const server = { run: null, posts: [], fetched: [], others: [], fail: null };
+  const server = { run: null, posts: [], fetched: [], others: [], fail: null, alerts: [] };
   const timers = [];
   const held = [];
   let made = 0;
@@ -163,10 +163,12 @@ function page(room, options) {
       return server.fail || [200, {}];
     }
     if (path === "/app/api/runs/r1") return [200, server.run];
+    if (path === "/app/api/runs/r2" && server.second) return [200, server.second];
     if (path === "/app/api/runs/gone") return [404, { detail: "no such task" }];
     if (path === "/app/api/runs/r1/report") return [200, { run_id: "r1", state: server.run.state, cost_usd: 0.04,
       summary_card: { done: [], values: [], checked: [], could_not: [], final_answer: "" } }];
     if (path.startsWith("/app/api/runs?")) return [200, { runs: server.others }];
+    if (path === "/app/api/interrupted") return [200, { runs: server.interrupted || [] }];
     if (path === "/app/api/defaults") return [200, { permission_mode: "risky", max_steps: 25, models: {} }];
     return [200, { runs: [], schedules: [] }];
   }
@@ -185,7 +187,7 @@ function page(room, options) {
 
   const window = {
     matchMedia: (q) => ({ matches: q.includes("min-width") ? !opts.narrow : false, addEventListener() {} }),
-    addEventListener() {}, alert() {}, confirm: () => false,
+    addEventListener() {}, alert: (words) => server.alerts.push(words), confirm: () => false,
     location: { pathname: "/app/runs/r1", search: "", hash: "" },
   };
   if (opts.observer) {

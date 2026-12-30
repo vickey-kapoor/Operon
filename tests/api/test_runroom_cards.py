@@ -52,7 +52,7 @@ const sent = [];
 const said = [];
 const ctx = {
   $, el, JSON, Object, String, encodeURIComponent, window: { alert() {} }, settings: { mode: "" }, getKey: () => "k",
-  stepLog: { tail: el("div"), approvalSig: "" }, control: { busy: false, was: false }, boxSending: false,
+  stepLog: { tail: el("div"), approvalSig: "" }, control: { was: false },
   renderAgain() {}, renderFollowHint() {}, renderLargeHow() {}, lastRun: null,
   controlError() {}, plainLabel: (s) => s, say(id, text) { said.push(text); }, showStop() {}, currentRunId: "r1",
   document: { get activeElement() { return focused; } },
@@ -61,6 +61,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((done) => setTimeout(done, 0));
 const tail = () => ctx.stepLog.tail;
 const nodes = () => all(tail());

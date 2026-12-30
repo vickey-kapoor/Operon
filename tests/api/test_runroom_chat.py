@@ -624,3 +624,133 @@ def test_the_larger_picture_says_what_the_person_driving_it_must_know(tmp_path: 
     assert out["handed"] == ["", "", ""] and out["switched"] == ["", "", ""]
     assert out["blind"].startswith("You're in control. Input cannot be sent from here:")
     assert out["roles"] == ["status", None]
+
+
+def test_one_answer_at_a_time_from_the_card_the_box_and_take_over(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const approval = asks(), question = asks({ kind: "question", reason: "Which?" });
+  const plan = asks({ kind: "plan" }, { plan: { steps: [{ text: "Look" }] } });
+  const box = async (p) => { await p.type("words"); await p.send(); };
+  const pressed = (words) => async (p) => { await p.click(p.button(words)); };
+  const steering = (p) => [...p.all(p.$("run-ask")).filter((n) => n.tag === "button"), p.$("message-send"), p.$("control-btn")];
+  // Every way to answer, tried behind the backs of the disabled buttons.
+  const others = async (p) => {
+    for (const node of steering(p)) p.fire(node, "click");
+    p.fire(p.$("composer"), "submit");
+    await p.settle();
+  };
+  for (const [name, card, first] of [["box_yes", approval, box], ["box_start", plan, box], ["box_skip", question, box],
+    ["yes_send", approval, pressed("Yes")], ["no_send", approval, pressed("No")],
+    ["control_yes", approval, async (p) => { await p.click("control-btn"); }]]) {
+    const p = await open(card);
+    await p.type("kept");
+    p.server.hold = true;
+    await first(p);
+    const sent = p.server.posts.length;
+    await p.poll(card);
+    await p.poll(Object.assign({}, card, { step_count: 3 }));        // the card is built anew
+    const off = steering(p).map((n) => n.disabled);
+    const stop = p.$("stop-run").disabled;
+    await others(p);
+    const after = p.server.posts.length - sent;
+    p.server.hold = false;
+    p.server.fail = [500, { detail: "No." }];
+    await p.release();
+    await p.poll(card);
+    out[name] = [sent, off.length > 1 && off.every(Boolean), stop, after, steering(p).some((n) => n.disabled)];
+  }
+""")
+    for how in ("box_yes", "box_start", "box_skip", "yes_send", "no_send", "control_yes"):
+        assert out[how] == [1, True, False, 0, False], how
+
+
+def test_a_late_reply_says_which_task_and_leaves_the_open_one_alone(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  for (const [name, first] of [["yes", async (p) => { await p.click(p.button("Yes")); }],
+    ["message", async (p) => { await p.type("words"); await p.send(); }]]) {
+    for (const fail of [null, [409, { detail: "The run moved on." }]]) {
+      const p = page(ROOM);
+      p.server.others = [{ run_id: "r2", intent: "Other", state: "needs_you", state_label: "Needs you", over: false }];
+      await p.open(name === "yes" ? asks() : run());
+      p.server.hold = true;
+      p.server.fail = fail;
+      await first(p);
+      p.server.second = asks({ question: "q9" }, { run_id: "r2" });
+      await p.click("history-btn");
+      await p.click(p.all(p.$("recent")).find((n) => n.tag === "a" && n.href === "/app/runs/r2"));
+      const free = [p.button("Yes").disabled, p.$("message-send").disabled];
+      await p.click(p.button("Yes"));                                 // the second task's own answer, held too
+      await p.release();                                              // both replies arrive
+      out[name + (fail ? "_refused" : "")] = [free, p.server.alerts, p.shown("message-note"),
+        p.all(p.$("steps")).filter((n) => n.className === "said").length];
+    }
+  }
+""")
+    for how in ("yes", "message"):
+        assert out[how] == [[False, False], [], "", 0], how
+        free, alerts, note, said = out[how + "_refused"]
+        typed = " You had typed: words" if how == "message" else ""
+        assert free == [False, False] and alerts[0] == "About the task you left: The run moved on." + typed, how
+        assert note == "" and said == 0, how
+
+
+def test_resume_is_an_answer_too(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(asks({ kind: "interrupted" }));
+  p.server.hold = true;
+  await p.click(p.button("Resume"));
+  await p.type("words");
+  await p.send();
+  out.during = [p.server.posts.length, p.$("message-send").disabled, p.$("control-btn").disabled, p.focused()];
+  p.server.hold = false;
+  await p.release();
+  out.after = [p.$("message-send").disabled, p.$("control-btn").disabled];
+  // The Resume on Home claims the same run: its card, opened meanwhile, cannot send a second one.
+  const home = page(ROOM);
+  home.server.interrupted = [{ run_id: "r1", intent: "Cut off", step_count: 1, environment: "browser" }];
+  home.server.others = [{ run_id: "r1", intent: "Cut off", state: "needs_you", state_label: "Needs you", over: false }];
+  await home.open(asks({ kind: "interrupted" }));
+  await home.click("rail-new");
+  home.server.hold = true;
+  await home.click(home.all(home.$("interrupted-list")).find((n) => n.textContent === "Resume"));
+  await home.click("history-btn");
+  await home.click(home.all(home.$("recent")).find((n) => n.tag === "a" && n.href === "/app/runs/r1"));
+  out.card = [home.button("Resume").disabled, home.server.posts.length];
+""")
+    assert out["during"] == [1, True, True, "message-input"] and out["after"] == [False, False]
+    assert out["card"] == [True, 1]
+
+
+def test_on_a_narrow_screen_the_page_is_what_scrolls(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run(), { narrow: true });
+  // A page 800 tall: the conversation ends at ``end`` and the picture comes under it.
+  const main = p.$("main");
+  let end = 1000;
+  main.clientHeight = 800;
+  main.rect = { top: 0 };
+  Object.defineProperty(p.$("chat"), "rect", { get: () => ({ top: -main.scrollTop, height: end }) });
+  const follow = async (at, n) => {
+    main.scrollTop = at;
+    end += 100;
+    const was = end - 100;
+    end = was;
+    await p.poll(run({ step_count: n, recent_steps: steps(n) }));
+    return main.scrollTop;
+  };
+  out.at_end = await follow(200, 3);
+  out.looking_at_picture = await follow(500, 4);
+  out.reading_above = await follow(50, 5);
+  out.talk = p.$("talk").scrollTop;
+  const ended = over({ done: false });
+  await p.poll(ended);
+  main.scrollTop = 0;
+  p.$("report").rect = { top: 640 };
+  await p.click("report-btn");
+  out.report = main.scrollTop;
+  main.scrollTop = 30;
+  await p.poll(ended);
+  out.polled = main.scrollTop;
+""")
+    assert out["at_end"] == 200 and out["looking_at_picture"] == 500 and out["reading_above"] == 50
+    assert out["talk"] == 0 and out["report"] == 640 and out["polled"] == 30

@@ -38,6 +38,12 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
+if (!ctx.window) ctx.window = { alert() {} };
 (async () => {
   vm.runInContext("setComposer", ctx)({ done: true });
   const shown = { hint: els["message-input"].placeholder,
@@ -75,9 +81,13 @@ vm.runInContext(code, ctx);
     ctx.currentRunId = "r9";
     vm.runInContext("setComposer", ctx)(ctx.lastRun);
     const during = els["message-send"].disabled;
+    ctx.currentRunId = "r1";                                  // back: its own answer is still on its way
+    vm.runInContext("setComposer", ctx)(ctx.lastRun);
+    const back = els["message-send"].disabled;
+    ctx.currentRunId = "r9";
     settle(outcome === "resolve" ? { run_id: "r2" } : new Error("no"));
     await new Promise((r) => setImmediate(r));
-    other.push([during, els["message-send"].disabled]);
+    other.push([during, back, els["message-send"].disabled]);
   }
   console.log(JSON.stringify({ shown, calls, went: went.slice(0, 1), held, other }));
 })();
@@ -101,4 +111,4 @@ def test_an_ended_run_takes_a_follow_up_task(tmp_path: Path) -> None:
     assert out["held"]["calls"] == 0 and out["held"]["shown"]
     assert out["held"]["note"] == "This changed while you were typing. Press Send again to start a new task with it."
     assert out["held"]["draft"] == "click the other button" and out["held"]["callsAfterSecond"] == 1
-    assert out["other"] == [[True, False], [True, False]]  # the other run's box works once the request ends
+    assert out["other"] == [[False, True, False], [False, True, False]]  # only the run that is waiting is off

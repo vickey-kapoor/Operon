@@ -43,6 +43,11 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setImmediate(r));
 const ev = { preventDefault() {} };
 (async () => {
@@ -100,7 +105,8 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  function toggleControl(noteText)", "  function sendInput(body)");
+const code = between("  function toggleControl(noteText)", "  function sendInput(body)")
+  + between("  // ONE ANSWER AT A TIME", "  function boxPurpose");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
 ["message-input", "message-send", "control-btn", "control-error"].forEach((id) => { els[id] = mk({}); });
@@ -115,12 +121,17 @@ const ctx = {
   controlError() {},
   flushPointer() {},
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
-  refreshNow() {}, boxDone() {},
+  refreshNow() {},
   window: { alert() {} },
   encodeURIComponent,
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 const tick = () => new Promise((r) => setImmediate(r));
 (async () => {
   const out = {};

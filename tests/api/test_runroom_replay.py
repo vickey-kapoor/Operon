@@ -58,6 +58,8 @@ const ctx = {
   clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
 };
 vm.createContext(ctx);
+ctx.isWide = () => true;
+ctx.scroller = () => ctx.$("talk");
 vm.runInContext(code + "; initReplay();", ctx);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const answer = async (n, status) => {

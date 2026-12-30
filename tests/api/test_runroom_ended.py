@@ -84,7 +84,7 @@ const ctx = {
   currentRunId: "r1", lastRun: null, stepLog: null, view: { picked: null, you: null }, recentRuns: [],
   navigate: (to) => went.push(to), showPicture() {}, syncRow: () => false, renderSidebar() {}, renderRunFiles() {},
   renderPlan() {}, renderTail() {}, updateLiveView() {}, updateControl() {}, showHeldNote() {},
-  inControl: () => false, boxSending: false, control: { was: false },
+  inControl: () => false, control: { was: false },
 };
 ctx.newStepLog = () => { ctx.stepLog = { rows: {}, order: [], asked: {} }; };
 ctx.mergeSteps = (steps) => steps.forEach((s) => {
@@ -95,6 +95,11 @@ ctx.mergeSteps = (steps) => steps.forEach((s) => {
 });
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
+// The one-answer guard reaches for the card's buttons: an element a stand-in page lacks holds none.
+{ const real = ctx.$; ctx.$ = (id) => { const n = real(id) || {}; if (!n.querySelectorAll) n.querySelectorAll = () => []; return n; }; }
+if (!ctx.isWide) ctx.isWide = () => true;
+if (!ctx.scroller) ctx.scroller = () => ctx.$("talk");
+for (const [name, stand_in] of Object.entries({ setComposer() {}, document: {}, lastRun: null })) if (!(name in ctx)) ctx[name] = stand_in;
 ctx.showPicture = () => {}; // the picture section declares its own
 const tick = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
 const STATES = { working: "Working", finished: "Finished", couldnt_finish: "Couldn't finish", stopped: "Stopped",

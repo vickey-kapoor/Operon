@@ -532,13 +532,14 @@
   }
 
   function resumeFromList(runId, button) {
-    if (cutOff.resuming[runId]) return;
+    if (cutOff.resuming[runId] || !claim(runId)) return;
     cutOff.resuming[runId] = true;
     rememberPress($("interrupted-list"), button);
     button.disabled = true;
     cutOff.error = "";
     renderInterrupted();
     postResume(runId).then(function () {
+      release(runId);
       delete cutOff.resuming[runId];
       cutOff.token += 1; // a list read before the resume would bring the run back
       cutOff.runs = cutOff.runs.filter(function (r) { return r.run_id !== runId; });
@@ -546,8 +547,12 @@
       refreshRuns();
       if (currentRunId === null) navigate("/app/runs/" + encodeURIComponent(runId));
     }).catch(function (e) {
+      release(runId);
       delete cutOff.resuming[runId];
-      if (!(e && e.status === 401)) cutOff.error = resumeProblem(e);
+      if (!(e && e.status === 401)) {
+        cutOff.error = resumeProblem(e);
+        if (currentRunId !== null) tell(runId, cutOff.error); // Home, which holds that line, is not on screen
+      }
       renderInterrupted();
       refreshInterrupted();
     });
@@ -1269,6 +1274,7 @@
     $("control-btn").hidden = true;
     $("control-banner").hidden = true;
     control.was = false;
+    $("message-send").disabled = busy(); // what another task is waiting for does not hold this one
     controlError("");
     setText($("large-how"), "");
     $("home").hidden = true;
@@ -1450,33 +1456,51 @@
   }
 
   // ---- scrolling ----
-  // Only the conversation and the strip are ever scrolled, never the page, and only for someone at their end.
+  // A new line follows only someone at the end. On a wide screen the conversation scrolls by itself; on a
+  // narrow one the whole page does, with the picture under the conversation.
   function atEnd(box, down) {
     return (down ? box.scrollHeight - box.scrollTop - box.clientHeight : box.scrollWidth - box.scrollLeft - box.clientWidth) <= 8;
   }
 
-  // Where ``node`` starts in the conversation's own scrolled content.
+  function scroller() { return isWide() ? $("talk") : $("main"); }
+
+  // Where ``node`` starts in ``box``'s scrolled content.
   function topIn(box, node) {
     return node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
   }
 
-  function talkToEnd() {
-    var talk = $("talk");
-    var end = talk.scrollHeight - talk.clientHeight;
-    // An answer taller than the column is read from its start.
-    var card = $("ended");
-    if (!card.hidden && card.getBoundingClientRect) end = Math.min(end, topIn(talk, card));
-    talk.scrollTop = end;
+  // Where the conversation ends in that box: on a narrow screen the picture comes after it.
+  function talkEnd(box) {
+    if (box === $("talk")) return box.scrollHeight;
+    return topIn(box, $("chat")) + $("chat").getBoundingClientRect().height;
   }
 
+  // Someone on a narrow screen who went on down to the picture is past the end, and is left there.
+  function talkAtEnd() {
+    var box = scroller();
+    var past = box.scrollTop + box.clientHeight - talkEnd(box);
+    return past >= -8 && (box === $("talk") || past <= 8 || box.scrollTop <= 8);
+  }
+
+  function talkToEnd() {
+    var box = scroller();
+    var end = talkEnd(box) - box.clientHeight;
+    // An answer taller than the column is read from its start.
+    var card = $("ended");
+    if (!card.hidden && card.getBoundingClientRect) end = Math.min(end, topIn(box, card));
+    box.scrollTop = end;
+  }
+
+  // For presses at the picture: on a narrow screen the page is not moved from under it.
   function toNewest() {
-    talkToEnd();
+    if (isWide()) talkToEnd();
     $("shots").scrollLeft = $("shots").scrollWidth;
   }
 
-  // The picked step is brought into sight, in the list and in the strip.
+  // The picked step is brought into sight, in the list and in the strip. Not in the list on a narrow screen,
+  // where that would move the page off the picture that was just picked.
   function reveal(row) {
-    [[$("talk"), row.node, "scrollTop", "top", "bottom"], [$("shots"), row.thumb, "scrollLeft", "left", "right"]]
+    [[$("talk"), isWide() && row.node, "scrollTop", "top", "bottom"], [$("shots"), row.thumb, "scrollLeft", "left", "right"]]
       .forEach(function (part) {
         var box = part[0], node = part[1];
         if (!node || !node.getBoundingClientRect || !box.getBoundingClientRect) return;
@@ -1491,7 +1515,8 @@
     var held = document.activeElement; // before anything is drawn
     var endsNow = !!(lastRun && !lastRun.done && !lastRun.over && (run.done || run.over))
       && !!($("run").contains && $("run").contains(held));
-    var down = atEnd($("talk"), true), across = atEnd($("shots"), false);
+    var asked = !!($("run-ask").contains && $("run-ask").contains(held));
+    var down = talkAtEnd(), across = atEnd($("shots"), false);
     // A task that was already over when it was last drawn, or when opened, is read from where it is.
     var settled = over(run) && over(lastRun || run);
     lastRun = run;
@@ -1509,8 +1534,9 @@
     if (run.in_takeover && !run.done && !run.over && !control.was) { quitReplay(false); view.picked = null; }
     showPicture(); // before updateControl: the live box has to be on screen to take the keyboard
     updateControl(run);
+    lockSteering();
     // A task that ends, or a plan check that takes "Take over" away, passes the keyboard on.
-    if (endsNow || (held === $("control-btn") && held.hidden)) keepFocus(held);
+    if (endsNow || (held === $("control-btn") && held.hidden) || (asked && held.isConnected === false)) keepFocus(held);
     // A new line never pulls anyone away from a picked step or from what they scrolled up to read.
     if (!view.picked) {
       if (down && !settled) talkToEnd();
@@ -1544,7 +1570,7 @@
     $("replay-btn").hidden = true;
     $("run-ask").textContent = "";
     $("run-ask").hidden = false;
-    $("talk").scrollTop = 0;
+    scroller().scrollTop = 0;
     $("stage").classList.remove("blank");
     $("frame").classList.remove("needs-you");
     $("frame").classList.remove("in-control");
@@ -1852,7 +1878,8 @@
     node.appendChild(el("span", "said-text", text));
     stepLog.said.push({ node: node, after: stepLog.order.length ? stepLog.order[stepLog.order.length - 1] : "" });
     layoutSteps();
-    toNewest();
+    talkToEnd(); // their own words, on any screen
+    $("shots").scrollLeft = $("shots").scrollWidth;
   }
 
   // The person picked a step, in the list or in the strip.
@@ -2309,31 +2336,33 @@
   function answer(run, path, body, text, btns, accepted) {
     var pressed = document.activeElement;
     var had = btns.indexOf(pressed) >= 0;
-    btns.forEach(function (b) { b.disabled = true; });
-    boxSending = $("message-send").disabled = true;
+    var typed = body && (body.text || body.note); // words from the box, if this answer carries any
+    if (!claim(run.run_id)) return;
     api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/" + path, { method: "POST", body: body }).then(function () {
-      answered = { runId: run.run_id, text: text, step: run.step_count, question: run.waiting && run.waiting.question };
-      if (stepLog) {
-        stepLog.approvalSig = "";
-        stepLog.tail.textContent = "";
-        stepLog.tail.appendChild(el("p", "answered-line", text));
+      var here = run.run_id === currentRunId;
+      if (here) {
+        answered = { runId: run.run_id, text: text, step: run.step_count, question: run.waiting && run.waiting.question };
+        if (stepLog) {
+          stepLog.approvalSig = "";
+          stepLog.tail.textContent = "";
+          stepLog.tail.appendChild(el("p", "answered-line", text));
+        }
       }
       if (accepted) accepted();
-      boxDone();
-      if (had) $("message-input").focus();
+      release(run.run_id);
+      if (here && had) $("message-input").focus();
       refreshNow();
     }).catch(function (e) {
-      btns.forEach(function (b) { b.disabled = false; });
-      boxDone();
-      if (had) pressed.focus();
+      release(run.run_id);
+      if (had && run.run_id === currentRunId) pressed.focus();
       if (e && e.status === 401) return;
       if (noGoodAnswer(e)) {
         refreshNow();
-        window.alert("Operon gave no good answer; your answer may have arrived. Check the run before you answer again.");
+        tell(run.run_id, "Operon gave no good answer; your answer may have arrived. Check the run before you answer again.", typed);
         return;
       }
       if (e && e.status === 409) refreshNow(); // KAN-473: show what the run asks now
-      window.alert(e.detail || "Could not send your answer.");
+      tell(run.run_id, e.detail || "Could not send your answer.", typed);
     });
   }
 
@@ -2407,6 +2436,7 @@
     if (list) {
       var change = askButton("btn-decline", "Change");
       change.addEventListener("click", function () {
+        if (busy()) return;
         list.hidden = change.hidden = true;
         label.hidden = box.hidden = false;
         // As tall as its lines; the card shrinks it when there is not the room, and it scrolls inside.
@@ -2456,16 +2486,21 @@
     button.type = "button";
     button.addEventListener("click", function () {
       var had = document.activeElement === button;
-      button.disabled = true;
+      if (!claim(run.run_id)) return;
       postResume(run.run_id).then(function () {
-        if (stepLog) stepLog.approvalSig = "";
-        if (had) $("message-input").focus();
+        // The card goes with the press: the next poll draws whatever the run asks then.
+        if (stepLog && run.run_id === currentRunId) {
+          stepLog.approvalSig = "";
+          stepLog.tail.textContent = "";
+        }
+        release(run.run_id);
+        if (had && run.run_id === currentRunId) $("message-input").focus();
         refreshNow();
       }).catch(function (e) {
-        button.disabled = false;
+        release(run.run_id);
         if (e && e.status === 401) return;
         refreshNow();
-        window.alert(resumeProblem(e));
+        tell(run.run_id, resumeProblem(e));
       });
     });
     actions.appendChild(button);
@@ -2565,13 +2600,47 @@
   var boxFor = null;   // the purpose the box last showed
   var draftFor = null; // the purpose the words now in it were typed for
   var heldShown = false;
-  // Something from the box, or an answer to the card above it, is on its way: Send stays off, whatever a poll draws.
-  var boxSending = false;
+  // ONE ANSWER AT A TIME. Whatever answers or steers a run (a card's buttons, Send and Enter, Take over and
+  // Hand back, Resume) claims the run first and releases it on the server's reply. Until then the others are
+  // off and refuse, so /approve and /decline cannot both go for one question. It is kept by run id: a late reply
+  // for one task never frees or locks another. Stop claims nothing and is never turned off: it is the safe way
+  // out, above all when a request hangs.
+  var sending = {};
 
-  // An ended run is not polled again, and the open run may have changed meanwhile: set its box here.
-  function boxDone() {
-    boxSending = false;
+  function busy() { return !!sending[currentRunId]; }
+
+  function claim(runId) {
+    if (sending[runId]) return false;
+    sending[runId] = true;
+    lockSteering();
+    return true;
+  }
+
+  function release(runId) {
+    delete sending[runId];
+    // An ended run is not polled again: set its box here.
     if (lastRun) setComposer(lastRun);
+    lockSteering();
+  }
+
+  // Run again after every draw, which may have built the card anew.
+  function lockSteering() {
+    var off = busy();
+    var held = document.activeElement;
+    Array.prototype.forEach.call($("run-ask").querySelectorAll("button"), function (b) { b.disabled = off; });
+    Array.prototype.forEach.call($("run-ask").querySelectorAll("textarea"), function (t) { t.readOnly = off; });
+    $("control-btn").disabled = off;
+    if (!off) return;
+    $("message-send").disabled = true;
+    // A button turned off drops the keyboard: the message box takes it.
+    if (held && held.disabled) $("message-input").focus();
+  }
+
+  // A reply can come after the person moved on: it says which task it is about, and gives back the words
+  // ``typed`` for it, which the box no longer holds.
+  function tell(runId, words, typed) {
+    if (runId !== currentRunId) words = "About the task you left: " + words + (typed ? " You had typed: " + typed : "");
+    window.alert(words);
   }
 
   function boxPurpose(run) {
@@ -2595,7 +2664,7 @@
     // KAN-554: after a run ends, the same box takes a follow-up task.
     $("composer").hidden = dead;
     input.disabled = dead;
-    $("message-send").disabled = dead || boxSending;
+    $("message-send").disabled = dead || busy();
     var purpose = boxPurpose(run);
     var was = boxFor;
     var words = dead ? "This task has ended. Start a new one from the home page." : BOX_WORDS[purpose.split("|")[0]][0];
@@ -2628,16 +2697,18 @@
     };
   }
 
+  // Claims nothing (see ONE ANSWER AT A TIME).
   function stopRun() {
     if (!currentRunId) return;
-    api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST", body: { by_person: true } }).then(refreshNow).catch(function (e) {
+    var runId = currentRunId;
+    api("/app/api/runs/" + encodeURIComponent(runId) + "/stop", { method: "POST", body: { by_person: true } }).then(refreshNow).catch(function (e) {
       if (e && e.status === 401) return;
       if (noGoodAnswer(e)) {
         refreshNow();
-        window.alert("Operon gave no good answer; the run may have been stopped. Check it before you try again.");
+        tell(runId, "Operon gave no good answer; the run may have been stopped. Check it before you try again.");
         return;
       }
-      window.alert(e.detail || "Could not stop the run.");
+      tell(runId, e.detail || "Could not stop the run.");
     });
   }
 
@@ -2658,7 +2729,7 @@
     ev.preventDefault();
     var input = $("message-input");
     var text = input.value.trim();
-    if (!text || !currentRunId || input.disabled || boxSending) return;
+    if (!text || !currentRunId || input.disabled || busy()) return;
     var purpose = boxPurpose(lastRun);
     var kind = purpose.split("|")[0];
     // Enter must not send words typed for something else, or turn a message into a new task by itself.
@@ -2676,44 +2747,48 @@
     }
     var note = $("message-note");
     var runId = currentRunId;
-    boxSending = send.disabled = true;
+    if (!claim(runId)) return;
     api("/app/api/runs/" + encodeURIComponent(runId) + "/message", { method: "POST", body: { note: text } }).then(function () {
+      release(runId);
+      if (runId !== currentRunId) return;
       sentFromBox(runId, text)();
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
     }).catch(function (e) {
+      release(runId);
       if (e && e.status === 401) return;
-      note.textContent = noGoodAnswer(e)
+      var words = noGoodAnswer(e)
         ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
         : e.detail || "Could not send the message.";
+      if (runId !== currentRunId) { tell(runId, words, text); return; }
+      note.textContent = words;
       note.hidden = false;
-    }).then(boxDone);
+    });
   }
 
   // A new run that is told what the ended one did (KAN-554).
   // The open run may not be the one followed by the time the server answers: each branch below checks.
   function startFollowUp(text) {
-    if (boxSending) return;
     var after = currentRunId;
     var note = $("message-note");
     var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
     if (settings.mode) body.permission_mode = settings.mode;
     var choice = followChoice();
     if (choice) body.model = followModelId(choice); // picked by name, also when it is the default
-    boxSending = true;
-    $("message-send").disabled = true;
+    if (!claim(after)) return;
     note.hidden = true;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      boxDone();
+      release(after);
       refreshRuns();
       if (currentRunId === after) navigate("/app/runs/" + encodeURIComponent(run.run_id));
     }).catch(function (e) {
-      boxDone();
-      if (currentRunId !== after) return;
+      release(after);
       if (e && e.status === 401) return;
-      note.textContent = noGoodAnswer(e)
+      var words = noGoodAnswer(e)
         ? "Operon didn't answer, and the task may have started. Look for it in the list before you press Send again."
         : e.detail || "Could not start the follow-up.";
+      if (currentRunId !== after) { tell(after, words, text); return; }
+      note.textContent = words;
       note.hidden = false;
     });
   }
@@ -2900,7 +2975,7 @@
         renderFinish(report);
       }
       // Just asked for: it is brought into sight, once, without moving the page.
-      if (log.wantsSight && box.getBoundingClientRect) $("talk").scrollTop = topIn($("talk"), box);
+      if (log.wantsSight && box.getBoundingClientRect) scroller().scrollTop = topIn(scroller(), box);
       log.wantsSight = false;
     }
   }
@@ -3461,7 +3536,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false, inputErrors: 0 };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, was: false, inputErrors: 0 };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done && !lastRun.over); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -3494,7 +3569,7 @@
     btn.hidden = !!(run.done || run.over) || (!on && !!run.waiting && run.waiting.kind === "plan");
     btn.textContent = on ? "Hand back" : "Take over";
     btn.classList.toggle("black", on);
-    btn.disabled = control.busy;
+    btn.disabled = busy();
     $("control-banner").hidden = !on;
     $("run-ask").hidden = on;
     $("live-box").classList.toggle("in-control", on);
@@ -3521,7 +3596,7 @@
 
   // Hand back may carry a note (the composer's text): the route takes {"note": text}, as the CLI sends it.
   function toggleControl(noteText) {
-    if (!currentRunId || !lastRun || control.busy) return;
+    if (!currentRunId || !lastRun || busy()) return;
     var handing = inControl();
     var runId = currentRunId;
     var path = "/app/api/runs/" + encodeURIComponent(runId) + (handing ? "/handback" : "/takeover");
@@ -3531,9 +3606,7 @@
     var opts = { method: "POST" };
     if (text) opts.body = { note: text };
     var had = document.activeElement === $("control-btn");
-    control.busy = true;
-    $("control-btn").disabled = true;
-    if (handing) boxSending = $("message-send").disabled = true; // the box's words go with it
+    claim(runId);
     controlError("");
     // Hand back only after queued clicks and keys have been sent: /input is refused once the person is no longer in control.
     var ready = Promise.resolve();
@@ -3548,17 +3621,20 @@
       var input = $("message-input");
       if (text && currentRunId === runId && input.value.trim() === text) input.value = "";
       if (text) say(runId, text);
-      if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
+      if (run && run.run_id === currentRunId) {
+        lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
+        // The button says what a press now does, before the next poll draws the rest.
+        $("control-btn").textContent = run.in_takeover ? "Hand back" : "Take over";
+      }
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      window.alert(noGoodAnswer(e)
+      tell(runId, noGoodAnswer(e)
         ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
-        : e.detail || "Could not change who has control.");
+        : e.detail || "Could not change who has control.", text);
     }).then(function () {
-      control.busy = false;
-      if (handing) boxDone();
+      release(runId);
       // A button turned off loses the keyboard: it gets it back.
-      if (had) { $("control-btn").disabled = false; $("control-btn").focus(); }
+      if (had && runId === currentRunId) $("control-btn").focus();
       refreshNow();
     });
   }
@@ -3573,7 +3649,8 @@
       return api("/app/api/runs/" + encodeURIComponent(id) + "/input", { method: "POST", body: body }).then(function () {
         if (control.inputErrors === errorsSeen) controlError("");
       }).catch(function (e) {
-        if (e && e.status === 401) return;
+        // A task the person has left: its input errors are not this task's to show.
+        if ((e && e.status === 401) || currentRunId !== id) return;
         control.inputErrors += 1;
         // No answer at all, or any 5xx without Operon's own words (a call that crashed part-way): the input may
         // have run (KAN-435).

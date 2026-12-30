@@ -153,6 +153,34 @@ def test_a_long_task_on_a_phone_has_no_sideways_scroll_and_finger_sized_buttons(
             browser.close()
 
 
+def test_on_a_phone_the_report_is_brought_into_sight_on_each_press(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    run = _long_run()
+    run.update(status="succeeded", state="finished", state_label="Finished", over=True, done=True,
+               state_note={"title": "Finished", "text": "Nothing double-checked it."})
+    report = {"run_id": "stub-1", "state": "finished", "cost_usd": 0.04,
+              "summary_card": {"done": ["Read the rows"], "values": [], "checked": [], "could_not": [], "final_answer": ""}}
+    with serve_run_room(tmp_path, monkeypatch, []) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 360, "height": 740}).new_page()
+            page.route("**/app/api/runs/stub-1/report", lambda route: route.fulfill(json=report))
+            _open_stub(page, url, run)
+            button = page.locator("#report-btn")
+            for _ in range(2):  # the first time, and again after it was hidden
+                button.click()
+                expect(page.locator("#report")).to_be_in_viewport()
+                assert page.evaluate("document.getElementById('report').getBoundingClientRect().top") >= 0
+                button.click()
+                expect(page.locator("#report")).to_be_hidden()
+                page.evaluate("document.getElementById('main').scrollTop = 0")
+        finally:
+            browser.close()
+
+
 def test_the_history_and_the_larger_picture_work_from_the_keyboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

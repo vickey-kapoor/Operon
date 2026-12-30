@@ -64,7 +64,7 @@ let defaults = () => Promise.resolve({ permission_mode: "risky", desktop: "live"
 doc.querySelector = () => ({ value: envValue });
 doc.querySelectorAll = () => $("recent").children.filter((n) => n.tag === "a");
 const ctx = {
-  $, el, document: doc, settings: { mode: "", maxSteps: 25 }, getKey: () => "k", encodeURIComponent, JSON, Promise, boxSending: false, boxDone() { ctx.boxSending = false; },
+  $, el, document: doc, settings: { mode: "", maxSteps: 25 }, getKey: () => "k", encodeURIComponent, JSON, Promise, claim: () => true, release() {}, tell() {},
   currentRunId: null, lastRun: { done: true, environment: "browser" },
   given: { on: true, files: [], folder: null }, fileChip: (t) => el("li", "file-chip", t),
   navigate: (to) => went.push(to), refreshSchedules() {}, setComposer() {}, window: {},

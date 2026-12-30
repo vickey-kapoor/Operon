@@ -54,7 +54,11 @@ def unpriced_model(environment: str, model: str | None = None) -> str | None:
         elif profile.pricing.input_per_mtok is None or profile.pricing.output_per_mtok is None:
             return profile.model
     else:
-        models.append(("gemini", model or config.primary_model))
+        chosen = model or config.primary_model
+        if task_model.provider_of(environment, chosen) == "gemini":
+            models.append(("gemini", chosen))
+        elif task_model.prices(environment, chosen) is None:  # KAN-626: a Claude or GPT model
+            return chosen
     if settings.subtask_planner:
         models.append(("anthropic", settings.subtask_planner_model))
     if settings.done_check:

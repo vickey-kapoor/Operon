@@ -175,9 +175,13 @@ def _runs(loop) -> list[Path]:
 def test_the_options_are_the_default_then_the_offered_models_at_todays_price() -> None:
     choice = task_model.options("browser")
     assert choice["default"] == DEFAULT
-    assert [row["id"] for row in choice["options"]] == [DEFAULT, "gemini-3.6-flash", FLASH, CARBON]
-    assert [row["default"] for row in choice["options"]] == [True, False, False, False]
-    carbon = choice["options"][-1]
+    assert [row["id"] for row in choice["options"]] == [
+        DEFAULT, "gemini-3.6-flash", FLASH, CARBON,
+        "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
+        "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna",  # KAN-626
+    ]
+    assert [row["default"] for row in choice["options"]] == [True] + [False] * 11
+    carbon = choice["options"][3]
     assert (carbon["name"], carbon["input_usd"], carbon["output_usd"]) == ("Gemini 4 Carbon", 4.0, 20.0)
 
 
@@ -194,7 +198,7 @@ def test_a_default_that_is_not_offered_is_still_listed_first_and_usable(monkeypa
     choice = task_model.options("desktop")
     first = choice["options"][0]
     assert (first["id"], first["name"], first["input_usd"], first["default"]) == (default, default, price, True)
-    assert len(choice["options"]) == 5
+    assert len(choice["options"]) == 13
     assert task_model.usable("desktop", default) and not task_model.usable("browser", default)
 
 

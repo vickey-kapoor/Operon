@@ -697,6 +697,7 @@
     else if (!$("schedule-at").value) problem = "Pick a date and time.";
     else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Run it later.";
     else if ($("review-plan").checked) problem = "A scheduled task cannot show its plan first. Untick one of the two.";
+    else problem = modelProblem(document.querySelector('input[name="env"]:checked').value);
     if (problem) {
       if (intent) setOptions(true); // what is wrong is put right in there
       err.textContent = problem;
@@ -1024,9 +1025,15 @@
     return choice && choice.options && choice.options.length ? choice : null;
   }
 
-  function offers(choice, id) { return choice.options.some(function (o) { return o.id === id; }); }
+  function optionOf(choice, id) { return choice.options.filter(function (o) { return o.id === id; })[0]; }
 
-  // A saved model that is not offered there is left out, never sent.
+  // Offered and usable: a company with no key saved is listed, greyed out, and never picked for the person.
+  function offers(choice, id) {
+    var found = optionOf(choice, id);
+    return !!found && found.available !== false;
+  }
+
+  // A saved model that cannot be used there is left out, never sent.
   function usualModel(choice) {
     return settings.model && offers(choice, settings.model) ? settings.model : choice.default;
   }
@@ -1067,8 +1074,13 @@
 
   function modelText(o) {
     var known = typeof o.input_usd === "number" && typeof o.output_usd === "number";
-    return o.name + ", " + (known
+    var text = o.name + ", " + (known
       ? priceText(o.input_usd) + " in and " + priceText(o.output_usd) + " out per million tokens" : "price not known");
+    if (known && o.long) {
+      text += ", " + priceText(o.long.input_usd) + " and " + priceText(o.long.output_usd)
+        + " above " + o.long.above.toLocaleString("en-US") + " tokens";
+    }
+    return text;
   }
 
   // Rebuilt only when the choices change: a refresh must not close an open list or move the keyboard.
@@ -1077,10 +1089,21 @@
     if (select.itemsShown !== sig) {
       select.itemsShown = sig;
       select.textContent = "";
+      var groups = {};
       items.forEach(function (item) {
         var option = el("option", "", item.text);
         option.value = item.value;
-        select.appendChild(option);
+        option.disabled = !!item.disabled;
+        var parent = select;
+        if (item.group) {
+          parent = groups[item.group];
+          if (!parent) {
+            parent = groups[item.group] = el("optgroup");
+            parent.label = item.group;
+            select.appendChild(parent);
+          }
+        }
+        parent.appendChild(option);
       });
       select.value = value;
     } else if (select.value !== value) {
@@ -1088,11 +1111,66 @@
     }
   }
 
-  function modelItem(o) { return { value: o.id, text: modelText(o) }; }
+  // A company with no key says so in its group's name; how to add one is said under Settings.
+  function modelItem(o) {
+    var off = o.available === false;
+    return { value: o.id, text: modelText(o), group: o.company && o.company + (off ? " (no key saved, see Settings)" : ""),
+      disabled: off };
+  }
+
+  function screenOnlyWords(o) {
+    return o.name + " works from the screen only, so it cannot use attached files or a folder."
+      + " Remove them or pick a Gemini model.";
+  }
+
+  // Why a new task cannot start on the model shown, or "".
+  function modelProblem(env) {
+    var choice = choiceFor(env);
+    var picked = choice && optionOf(choice, taskModel(env));
+    if (!picked) return "";
+    if (picked.available === false) return picked.name + " has no key saved, so this task cannot start.";
+    return picked.screen_only && (given.files.length || given.folder) ? screenOnlyWords(picked) : "";
+  }
+
+  // Why the model saved in Settings is not used, or "". Said under Settings and at the task box's picker, for
+  // the ``choices`` shown there: a saved model that is itself a default has no default to be passed over for.
+  function savedGone(choices) {
+    if (!settings.model) return "";
+    var saved = allModels().filter(function (o) { return o.id === settings.model; })[0];
+    if (saved && saved.available !== false) return "";
+    var isDefault = choices.some(function (c) { return c && c.default === settings.model; });
+    return (saved ? saved.name + " has no key saved" : settings.model + " is no longer offered")
+      + (isDefault ? "." : ", so the default is used.");
+  }
+
+  // The line under the picker: why the saved model is not the one shown, then about the one shown.
+  function modelNote(env, choice, picked) {
+    var picks = pickedModel && offers(choice, pickedModel);
+    // "Run again" of a task on that same model says it in its own note.
+    var said = again && again.run.model && !again.run.model.offered && again.run.model.id === settings.model;
+    // It can also be usable for the other kind of task only: a model set as that one's default.
+    var passed = savedGone([choice]) || (settings.model && !optionOf(choice, settings.model)
+      ? modelName(settings.model) + " is not offered for " + env + " tasks, so the default is used." : "");
+    return [picks || said ? "" : passed, shownNote(picked)].filter(Boolean).join(" ");
+  }
+
+  // About the model shown: how to add its key when it cannot be used, else that it works from the screen only.
+  function shownNote(picked) {
+    if (!picked) return "";
+    if (picked.available === false) return picked.add_key || "";
+    if (!picked.screen_only) return "";
+    return given.files.length || given.folder ? screenOnlyWords(picked) : picked.name + " works from the screen only.";
+  }
+
+  function showNote(id, words) {
+    $(id).hidden = !words;
+    setText($(id), words);
+  }
 
   function renderModelOption(env) {
     var choice = choiceFor(env);
     $("model-opt").hidden = !choice;
+    showNote("model-note", choice ? modelNote(env, choice, optionOf(choice, taskModel(env))) : "");
     if (!choice) return;
     fillSelect($("model-select"), choice.options.map(function (o) {
       var item = modelItem(o);
@@ -1101,7 +1179,7 @@
     }), taskModel(env));
     // Closed, the control shows the name only; the price and "default" are in its list and its description,
     // without the name, which a screen reader has already read as the picked value.
-    var picked = choice.options.filter(function (o) { return o.id === taskModel(env); })[0];
+    var picked = optionOf(choice, taskModel(env));
     if (!picked) return;
     setText($("model-name"), String(picked.name));
     $("model-select").title = modelText(Object.assign({}, picked, { name: "" })).replace(/^, /, "")
@@ -1121,11 +1199,11 @@
       ? "Default (" + modelName(browser.default) + " in a browser, " + modelName(desktop.default) + " on a desktop)"
       : modelText(Object.assign({}, models.filter(function (o) { return o.id === one; })[0],
         { name: "Default (" + modelName(one) + ")" }));
-    var gone = !!settings.model && !models.some(function (o) { return o.id === settings.model; });
+    var gone = savedGone([browser, desktop]);
     fillSelect($("set-model"), [{ value: "", text: usual }].concat(models.map(modelItem)),
       gone ? "" : settings.model);
-    $("set-model-gone").hidden = !gone;
-    setText($("set-model-gone"), gone ? settings.model + " is no longer offered, so the default is used." : "");
+    showNote("set-model-gone", gone);
+    showNote("set-model-add", (browser || desktop).add_key || "");
   }
 
   // Only for an ended task whose own model can no longer be used: else a follow-up keeps that model.
@@ -1142,7 +1220,11 @@
     var choice = shown ? followChoice() : null;
     $("follow-model-row").hidden = !choice;
     if (!choice) return;
-    setText($("follow-model-note"), lastRun.model.name + " is no longer offered. Pick a model for this follow-up.");
+    var picked = optionOf(choice, followModelId(choice));
+    var add = picked && picked.available === false ? " " + picked.add_key : "";
+    setText($("follow-model-note"), lastRun.model.name
+      + (lastRun.model.add_key ? " has no key saved." : " is no longer offered.")
+      + " Pick a model for this follow-up." + add);
     fillSelect($("follow-model"), choice.options.map(modelItem), followModelId(choice));
   }
 
@@ -1267,10 +1349,16 @@
       err.hidden = false;
       return;
     }
+    var env = document.querySelector('input[name="env"]:checked').value;
+    var problem = modelProblem(env);
+    if (problem) {
+      err.textContent = problem;
+      err.hidden = false;
+      return;
+    }
     var send = $("send");
     send.disabled = true;
     send.textContent = send.title = "Starting";
-    var env = document.querySelector('input[name="env"]:checked').value;
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     if (settings.mode) body.permission_mode = settings.mode;
     if ($("review-plan").checked) body.review_plan = true;
@@ -3435,7 +3523,9 @@
     if (run.model) {
       var env = document.querySelector('input[name="env"]:checked').value;
       var model = taskModel(env);
-      if (!run.model.offered) {
+      if (run.model.add_key) {
+        lines.push("This task used " + run.model.name + ", which has no key saved.");
+      } else if (!run.model.offered) {
         // Where the model is set at install, Options has nothing to pick.
         lines.push("This task used " + run.model.name + ", which is no longer offered."
           + (server.modelChoice && !server.modelChoice[env] ? "" : " Pick a model in Options."));

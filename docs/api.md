@@ -59,15 +59,25 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
   environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
   into the box under a finished run.
-- **Model per task (KAN-625).** `POST /app/api/runs` and `POST /app/api/schedules` (and `/run-task`,
-  `/desktop/run-task`) take an optional `model`: a Gemini id from `model_choice` of `GET /app/api/defaults`, which
-  gives per environment the default, the offered models (`run_room: true` in `models.yaml`) and their prices per
-  million tokens today; it is null when that environment uses another model service. A run keeps its model until it
-  ends. Without `model` it is the default, or for a follow-up the earlier run's model. A scheduled task with no model
-  takes the default of the day it runs; a paired phone always uses the default. A model that is not offered is
-  refused (400) before anything starts. The planner, the done and intent checks and `OPERON_STUCK_MODEL` keep their
-  own models. Run status and report carry `model` (`id`, `name`, `offered`), null when not recorded. After a
-  restart, a run whose model is no longer offered cannot be resumed (409); stop it and start a new one.
+- **Model per task (KAN-625, KAN-626).** `POST /app/api/runs` and `POST /app/api/schedules` (and `/run-task`,
+  `/desktop/run-task`) take an optional `model`: a Gemini, Claude or GPT model id from `model_choice` of
+  `GET /app/api/defaults`. A run keeps its model until it ends. Without `model` it is the default (always a Gemini
+  model), or for a follow-up the earlier run's model. A scheduled task with no model takes the default of the day it
+  runs; a paired phone always uses the default.
+  - `model_choice` gives, per environment, `default`, `options` and `add_key`; it is null when that environment uses
+    another model service. Each option has `id`, `name`, `default`, `input_usd` and `output_usd` (per million tokens
+    today), `long` (the higher price of a long request as `above`, `input_usd`, `output_usd`, else null), `company`
+    (Google, Anthropic or OpenAI), `available` (that company's key is saved), `screen_only` (Claude and GPT) and
+    `add_key` (how to add the missing key, else null). The choice's own `add_key` says it for every company that has
+    no key. No key value is ever returned.
+  - Refused with 400 before anything starts: a model that is not offered, a model whose company has no key saved, and
+    uploaded files or a work folder with a Claude or GPT model (they work from the screen only).
+  - `OPERON_WORK_FOLDER` still limits every run, but a Claude or GPT run is not given the folder.
+  - A chosen Claude model is never passed on to another model. The planner, the done and intent checks and
+    `OPERON_STUCK_MODEL` keep their own models; `OPERON_STUCK_MODEL` does nothing for a Claude or GPT run.
+  - Run status and report carry `model` (`id`, `name`, `offered`, and `add_key` when its key is gone), null when not
+    recorded. After a restart, a run whose model is no longer offered, or whose key is gone, cannot be resumed (409);
+    it can still be stopped.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
@@ -128,7 +138,7 @@ operon run --desktop "Open Notepad and type hello"
 operon run --request "Search Wikipedia for Alan Turing"   # send to a running API (OPERON_API_URL)
 operon run --review-plan "Search Wikipedia for Alan Turing"   # check and edit the plan before it starts
 operon run --after <run_id> "Now also open the article on Enigma"   # follow up on a run that has ended
-operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick the Gemini model for this task
+operon run --model gemini-4-carbon "Search Wikipedia for Alan Turing"   # pick this task's model: Gemini, Claude or GPT
 ```
 
 `operon run` prints each step and asks in the terminal when the run waits for you: `y`

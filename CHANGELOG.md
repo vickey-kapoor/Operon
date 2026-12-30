@@ -10,6 +10,11 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Added
+- A task can run on a Claude or GPT model, picked in the Run room, the API, a schedule or `operon run --model`. A company
+  without a saved key is greyed out and the page says how to add it. Claude and GPT work from the screen only, and a
+  chosen Claude model is never swapped for another (KAN-626).
+
 ### Fixed
 - A stored secret that the model wrote with markdown marks inside it is now masked where the marks are taken off (KAN-634).
 - The dollar limit counts Claude calls that timed out, dropped, were declined, cancelled or unreadable, or reported no

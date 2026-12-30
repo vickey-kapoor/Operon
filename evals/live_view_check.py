@@ -63,6 +63,7 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
     from evals.fixture_site import FixtureSite
     from evals.live_bench import (
         require_no_browser_profile,
+        require_no_give_up_wait,
         require_no_lessons,
         require_no_stuck_model,
     )
@@ -73,6 +74,7 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
         await require_no_browser_profile(http)
         await require_no_lessons(http)
         await require_no_stuck_model(http)
+        await require_no_give_up_wait(http)
     out.mkdir(parents=True, exist_ok=True)
     watch = Watch()
     started = time.time()

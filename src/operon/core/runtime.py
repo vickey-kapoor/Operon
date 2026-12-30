@@ -61,6 +61,8 @@ class RunContext:
     person_instructions: list[tuple[str, str]] = field(default_factory=list)
     # The background task stepping the run (``api/runtime/tasks.py``).
     auto_run_task: asyncio.Task | None = None
+    # KAN-634: ends a give-up nobody helped with, after the wait.
+    give_up_timer: asyncio.Task | None = None
     # This process started the run, so resume skips the environment check (KAN-194).
     created_here: bool = False
     # A person approved the trust gate for the action about to run.

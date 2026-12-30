@@ -214,6 +214,17 @@ async def answer(run_id: str, body: AnswerRequest) -> dict[str, Any]:
     return await _call(frontdoor.answer, run_id, body.text, body.question)
 
 
+class EndRequest(StrictModel):
+    # ``waiting.question`` from the status, so a press cannot end another wait.
+    question: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/runs/{run_id}/end")
+async def end_gave_up(run_id: str, body: EndRequest | None = None) -> dict[str, Any]:
+    """KAN-634: end a task that waits after Operon gave up."""
+    return await _call(frontdoor.end_gave_up, run_id, body.question if body else None)
+
+
 @router.get("/interrupted")
 async def interrupted() -> dict[str, Any]:
     """Runs a restart interrupted (OPERON_CHECKPOINTS); resume one with its resume-interrupted route."""

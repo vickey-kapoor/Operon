@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -565,6 +566,16 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
         reason = getattr(record, "pause_reason", None) or "Check the plan."
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
+    if (wait := getattr(record, "give_up_wait", None)) is not None:  # KAN-634: answered with words, or ended
+        gave_up: dict[str, Any] = {
+            "kind": "gave_up", "gate": None,
+            "reason": shown_answer(mask_for_api(record.pause_reason or "")), "question": record.question_id(),
+        }
+        context = current_runtime().peek_run(record.run_id)
+        if context is not None and context.give_up_timer is not None and not context.give_up_timer.done():
+            # When this process will end it. None after a restart, until it is resumed: nothing would.
+            gave_up["until"] = datetime.fromtimestamp(wait.until, UTC).isoformat()
+        return gave_up
     asked = getattr(record, "model_question", None)
     if asked:  # KAN-575: answered with words (``answer``), never approved
         question = {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
@@ -852,7 +863,7 @@ async def decline(
         raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
     bound = question if same_question else None
-    if record.model_question:
+    if record.model_question or record.give_up_wait is not None:
         if note:
             return await answer(run_id, note, question)
         await _resume(loop, record, approve=False, question=bound)
@@ -898,8 +909,8 @@ async def send_message(run_id: str, note: str) -> dict[str, Any]:
 
 
 async def answer(run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
-    """Reply to the question the model asked (KAN-575) and keep the run going. The words reach the model as the
-    person's message; nothing is approved. ``question`` is ``waiting.question`` as the person saw it."""
+    """Reply to the question the model asked (KAN-575), or say what to try after it gave up (KAN-634), and keep
+    the run going. The words reach the model as the person's message; nothing is approved. ``question`` is ``waiting.question`` as the person saw it."""
     said = (text or "").strip()
     if not said:
         raise FrontDoorError("Type an answer first", 422)
@@ -915,7 +926,7 @@ async def answer(run_id: str, text: str, question: str | None = None) -> dict[st
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
-    if not record.model_question:
+    if not record.model_question and record.give_up_wait is None:
         raise FrontDoorError("Run is not waiting on a question")
     try:
         check_question(loop, record, question)
@@ -924,6 +935,29 @@ async def answer(run_id: str, text: str, question: str | None = None) -> dict[st
     # The loop queues the words only once nothing can refuse the resume.
     await _resume(loop, record, approve=False, question=question, answer=said)
     _ws_stream.publish_event({"type": "control_ack", "action": "answer", "run_id": run_id})
+    return await run_status(run_id)
+
+
+async def end_gave_up(run_id: str, question: str | None = None) -> dict[str, Any]:
+    """End a run that waits after giving up (KAN-634); it ends as the give-up would have. ``question`` is
+    ``waiting.question`` as the person saw it."""
+    loop, record = await _require_run(
+        run_id,
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
+        and (question is None or question == r.question_id()),
+    )
+    if record.status is not RunStatus.WAITING_FOR_USER:
+        raise FrontDoorError(f"Run is {record.status.value}; nothing to end")
+    if getattr(record, "in_takeover", False):
+        raise FrontDoorError("You are in control; give control back instead")
+    _refuse_cut_off(record)
+    if record.give_up_wait is None:
+        raise FrontDoorError("Run is not waiting after giving up")
+    try:
+        await loop.end_gave_up(run_id, question)
+    except ValueError as exc:
+        raise FrontDoorError(error_for_api(exc)) from exc
+    _ws_stream.publish_event({"type": "control_ack", "action": "end", "run_id": run_id})
     return await run_status(run_id)
 
 
@@ -1260,6 +1294,11 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if takeovers:
         summary += f", {takeovers} takeover{'s' if takeovers != 1 else ''}"
     summary += "."
+    if waits := getattr(record, "gave_up_waits", 0):  # KAN-634: only what the run's state proves
+        summary += f" Operon gave up and waited for you {waits} time{'s' if waits != 1 else ''}"
+        if takeovers:
+            summary += f"; you took over {takeovers} time{'s' if takeovers != 1 else ''}"
+        summary += "."
     final_message = _final_message(steps, record)
     state = run_state.state_fields(
         record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None)

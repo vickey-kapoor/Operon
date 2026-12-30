@@ -201,6 +201,27 @@ def test_the_phone_page_shows_the_possible_answers_as_text(tmp_path: Path) -> No
     assert done.returncode == 0, done.stderr
 
 
+PHONE_GAVE_UP = PHONE_DRIVER.split("const line")[0] + r"""
+const until = "2026-12-30T22:32:00Z";
+show({ kind: "gave_up", reason: "<b>A robot check</b>", question: "q1", until });
+const at = new Date(until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+if ($("waiting-reason").textContent !== "I can't go on.\n<b>A robot check</b>") throw new Error($("waiting-reason").textContent);
+if ($("ends-at").textContent !== "If nobody helps, this task ends at " + at + ".") throw new Error($("ends-at").textContent);
+if ($("answer-form").hidden || $("end-task").hidden || !$("yes-no").hidden) throw new Error("buttons");
+if (!$("message-form").hidden || !$("pause").hidden) throw new Error("a second box");
+show({ kind: "question", reason: "Which?", question: "q2" });
+if (!$("end-task").hidden || !$("ends-at").hidden || $("message-form").hidden) throw new Error("the give-up stayed");
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+def test_the_phone_page_shows_a_give_up_with_words_and_an_end_button(tmp_path: Path) -> None:
+    driver = tmp_path / "phone.js"
+    driver.write_text(PHONE_GAVE_UP, encoding="utf-8")
+    done = subprocess.run(["node", str(driver), str(PHONE)], capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+
+
 class _Client:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
@@ -258,3 +279,58 @@ async def test_the_terminal_lists_the_possible_answers_and_still_takes_typed_wor
 
     assert printed[1] == "Possible answers: Yes, today / No / Later"
     assert client.calls == [("answer", "2", "q1")]  # a number is just words: nothing is picked by it
+
+
+# KAN-634: the card of a run that gave up and waits.
+GAVE_UP_DRIVER = _PAGE + r"""
+const took = [], said = [];
+ctx.toggleControl = (note) => took.push(note);
+ctx.inControl = () => false;
+ctx.say = (runId, text) => said.push(text);
+const until = "2026-12-30T22:32:00Z";
+const asked = (question) => ({ run_id: "r", status: "waiting_for_user", step_count: 2,
+  waiting: { kind: "gave_up", reason: "<b>A robot check</b>", question: question, until: until } });
+const fresh = () => { ctx.stepLog.approvalSig = ""; vm.runInContext("answered = null", ctx); };
+const settle = () => new Promise((done) => setTimeout(done, 0));
+const button = (label) => find((n) => n.tag === "button" && n.textContent === label);
+(async () => {
+  const run = asked("q1");
+  show(run);
+  const card = ctx.stepLog.tail.firstChild;
+  if (ctx.askWords(run) !== "I can't go on.") throw new Error("title " + ctx.askWords(run));
+  const words = nodes().map((n) => n.textContent).filter(Boolean);
+  const at = new Date(until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  for (const want of ["I can't go on.", "<b>A robot check</b>", "If nobody helps, this task ends at " + at + "."]) {
+    if (words.filter((text) => text === want).length !== 1) throw new Error("not once: " + want + " in " + words);
+  }
+  const labels = JSON.stringify(nodes().filter((n) => n.tag === "button").map((n) => [n.textContent, n.className]));
+  if (labels !== JSON.stringify([["Take over", "btn-approve"], ["End task", "btn-decline btn-quiet"]])) throw new Error(labels);
+  if (box.placeholder !== "Or tell Operon what to try") throw new Error(box.placeholder);
+  show(asked("q1"));
+  if (ctx.stepLog.tail.firstChild !== card) throw new Error("a poll redrew the card");
+  show(asked("q2"));
+  if (ctx.stepLog.tail.firstChild === card) throw new Error("a new give-up kept the old card");
+  button("Take over").on.click();
+  if (JSON.stringify(took) !== '[""]' || sent.length) throw new Error("take over");
+  box.value = " try Bing ";
+  send();
+  await settle();
+  fresh();
+  show(asked("q3"));
+  button("End task").on.click();
+  await settle();
+  const want = JSON.stringify([["answer", { text: "try Bing", question: "q2" }], ["end", { question: "q3" }]]);
+  if (JSON.stringify(sent) !== want) throw new Error(JSON.stringify(sent));
+  if (ctx.stepLog.tail.firstChild.textContent !== "You ended the task.") throw new Error("no line");
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+def test_the_gave_up_card(tmp_path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    driver = tmp_path / "gave_up.js"
+    driver.write_text(GAVE_UP_DRIVER, encoding="utf-8")
+    done = subprocess.run([node, str(driver), str(JS)], capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr

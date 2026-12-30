@@ -46,6 +46,8 @@ BOX: dict[str, tuple[int, int, int, int]] = {
     "confirm_btn": (100, 200, 300, 70),
     "popup_open": (100, 200, 300, 70),
     "popup_after": (100, 320, 300, 70),
+    # pretend robot check (KAN-634)
+    "robot_box": (100, 200, 60, 60),
     # multi-call page: a field, a button that confirms, a second field
     "multi_a": (100, 150, 500, 50),
     "multi_btn": (100, 230, 300, 70),
@@ -203,6 +205,13 @@ class TestSite:
         if path == "/event":
             self.events.append(f"{request.get('kind')}:{request.get('value')}")
             return Reply("ok", content_type="text/plain")
+        if path == "/robot":
+            x, y, w, h = BOX["robot_box"]
+            body = (f'<input id="robot" type="checkbox" style="{_box_style("robot_box")};margin:0">'
+                    f'<label for="robot" style="position:absolute;left:{x + w + 20}px;top:{y + 15}px;font-size:24px">'
+                    "I am not a robot</label>")
+            script = "document.getElementById('robot').onchange=function(){fetch('/t/event?kind=robot&value=ticked')};"
+            return _page("Are you a robot?", body, script=script)
         if path == "/timed":
             return self._timed_page()
         if path == "/delayed":

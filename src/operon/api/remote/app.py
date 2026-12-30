@@ -200,6 +200,8 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     if waiting is not None:
         waiting = {key: waiting.get(key) for key in ("kind", "gate", "reason", "question", "category", "verdict")}
         waiting["pc_only"] = _pc_only(record) is not None
+        if until := status["waiting"].get("until"):  # KAN-634: when a give-up wait ends
+            waiting["until"] = until
         if choices := status["waiting"].get("choices"):  # KAN-633: shown as text, no buttons on the phone
             waiting["choices"] = choices
     keys = (
@@ -383,6 +385,11 @@ def create_remote_app() -> FastAPI:
     async def answer(run_id: str, body: AnswerBody) -> dict[str, Any]:
         await _phone_run(run_id)
         return await _act(frontdoor.answer, run_id, body.text, body.question)
+
+    @app.post(run + "/end", dependencies=paired)
+    async def end(run_id: str, body: QuestionBody) -> dict[str, Any]:
+        await _phone_run(run_id)
+        return await _act(frontdoor.end_gave_up, run_id, body.question)
 
     @app.post(run + "/approve", dependencies=paired)
     async def approve(run_id: str, body: QuestionBody) -> dict[str, Any]:

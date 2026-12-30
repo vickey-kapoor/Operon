@@ -429,7 +429,17 @@ def _new_browser_loop(*, run_store=None, memory_store=None, loop_cls=AgentLoop):
         environment=UnifiedEnvironment.BROWSER,
         **_loop_layers(services=services),
     )
+    loop.on_gave_up_ended = _announce_ending
     return loop, executor
+
+
+def _announce_ending(run_id: str, status: RunStatus) -> None:
+    """Tell the live views a run that waited after giving up has ended (KAN-634)."""
+    from operon.api.runtime.events import (
+        publish_run_completed,  # events imports the loop modules
+    )
+
+    publish_run_completed(run_id, status)
 
 
 def get_agent_loop() -> AgentLoop:
@@ -564,6 +574,7 @@ def get_desktop_agent_loop() -> AgentLoop:
             environment=UnifiedEnvironment.DESKTOP,
             **_loop_layers(services=services),
         )
+        runtime.desktop_loop.on_gave_up_ended = _announce_ending
         # The API streams the desktop when its executor can (the Linux desktop executor).
         _ws_stream.set_desktop_executor(executor)
     return runtime.desktop_loop

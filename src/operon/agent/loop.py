@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -32,6 +33,7 @@ from operon.agent.done_check import (
     rejection_note,
 )
 from operon.agent.done_proof import (
+    GAVE_UP_PREFIX,
     check_proof,
     merge_rows,
     steps_cited,
@@ -43,6 +45,7 @@ from operon.agent.done_proof import load_rows as load_run_rows
 from operon.agent.done_proof import read_rows as read_run_rows
 from operon.agent.efficiency import run_efficiency
 from operon.agent.failure_cause import (
+    DETAIL_LIMIT,
     append_run_end,
     cause_of_error,
     error_text,
@@ -192,7 +195,7 @@ from operon.models.plan import SubtaskPlannerState, SubtaskReport
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
-from operon.models.state import AgentState, PauseAction, PendingApproval
+from operon.models.state import AgentState, GiveUpWait, PauseAction, PendingApproval
 from operon.models.task_model import check_saved_model
 from operon.models.usage import run_spend_usd
 from operon.models.verification import (
@@ -293,6 +296,23 @@ def _writes_question(method: Callable[_PauseP, Awaitable[RunResponse]]) -> Calla
             scratch.writing_question = False
 
     return wrapper
+
+
+# KAN-634: how long a give-up waits for the person before the task ends.
+GIVE_UP_WAIT_S = 900
+# The causes that wait; every other ending is as it was.
+_WAITING_CAUSES = {
+    FailureCategory.MODEL_GAVE_UP: RunFailureCause.MODEL_GAVE_UP,
+    FailureCategory.MODEL_ONLY_TALKED: RunFailureCause.MODEL_ONLY_TALKED,
+}
+
+
+def _wait_clock() -> float:
+    """The clock a give-up wait's end is told in; tests patch it, and ``_wait_sleep``."""
+    return time.time()
+
+
+_wait_sleep = asyncio.sleep
 
 
 def _task_clock() -> float:
@@ -1103,6 +1123,8 @@ class AgentLoop:
         self.subtask_planner_client = subtask_planner_client
         self._own_planner_client: Any = None
         self.environment = environment
+        # KAN-634: told when a waiting give-up ends outside a step; the API sets it to announce the ending.
+        self.on_gave_up_ended: Callable[[str, RunStatus], None] | None = None
         self._artifacts = StepArtifactsManager(run_store)
         self._progress = ProgressTracker()
         # RFC 0001 Move 5: deny/confirm policy gate before execution (OPERON_TRUST_GATE).
@@ -1642,6 +1664,10 @@ class AgentLoop:
         if not getattr(record, "in_takeover", False):
             record.in_takeover = True
             record.takeover_count = getattr(record, "takeover_count", 0) + 1
+            if record.give_up_wait is not None:
+                # KAN-634: the person has the screen, so the wait and its time limit are over.
+                self._drop_give_up_timer(run_id)
+                self._refuse_last_call(run_id, run_control.GAVE_UP_NOT_ENDED)
             # Keeps only the start page. The question goes with the approval (KAN-236).
             record.cancel_ask()
             await self.run_store.save_state(record)
@@ -1713,9 +1739,15 @@ class AgentLoop:
             # An approval is already opening the start page (KAN-197); that resume finishes the job.
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")
         asked = record.model_question  # read before reopen() clears it
+        gave_up = record.give_up_wait
         if answer is not None:
-            if not asked:
+            if not asked and gave_up is None:
                 raise ValueError(f"Run {run_id!r} is not waiting on a question")
+            approve_gated_action = False
+        if gave_up is not None:
+            said = answer or run_control.person_words(run_control.peek_override_hint(run_id) or "")
+            if not (said or run_control.peek_person_note(run_id)):
+                raise ValueError("Operon gave up, so there is nothing to approve: say what to try, take over, or end the task")
             approve_gated_action = False
         if approve_gated_action or answer is not None or question is not None:
             check_question(self, record, question)
@@ -1841,6 +1873,15 @@ class AgentLoop:
             if callable(add_hints):
                 hint_for = answered_hint if answer is not None else unanswered_hint
                 add_hints([hint_for(asked)], source=ASK_USER, run_id=run_id)
+        if gave_up is not None:
+            # KAN-634: the give-up call is answered as not run, and the words go as an answer's do.
+            self._drop_give_up_timer(run_id)
+            self._refuse_last_call(run_id, run_control.GAVE_UP_NOT_ENDED)
+            if answer is not None:
+                run_control.queue_note(run_id, answer)
+            add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+            if callable(add_hints):
+                add_hints([run_control.GAVE_UP_ANSWERED], source="gave_up_wait", run_id=run_id)
         self._peek(run_id).pause_requested = False
         self._forget_failed_checks(run_id)
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
@@ -2102,11 +2143,13 @@ class AgentLoop:
         # resumes into resume_interrupted, which sets its own pause_reason next, and every other
         # origin goes on through resume_run, which cleared them both anyway.
         asked, choices, held = record.model_question, record.model_choices, record.pause_action
+        gave_up = record.give_up_wait
         record.reopen()
         if origin is RunStatus.WAITING_FOR_USER:
             record.pause_action = held  # KAN-584: the same pause still holds the same action
             record.model_question = asked  # KAN-575: still unanswered; the resume that answers it clears it
             record.model_choices = choices
+            record.give_up_wait = gave_up  # KAN-634
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
                 self.executor.set_current_run_id(run_id)
@@ -2148,7 +2191,11 @@ class AgentLoop:
             )
             if record.plan_review == "waiting":
                 record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
+            if (wait := record.give_up_wait) is not None:  # KAN-634: a fresh wait, with the model's words only
+                record.give_up_wait = wait.model_copy(update={"until": _wait_clock() + GIVE_UP_WAIT_S})
+                record.pause_reason = record.hitl_message = wait.said
             await self.run_store.save_state(record)
+            self._start_give_up_timer(record)
             return RunResponse(
                 run_id=run_id, status=record.status, intent=intent_for_api(record.intent), step_count=record.step_count
             )
@@ -2401,15 +2448,18 @@ class AgentLoop:
         self._record_step_stage(ctx)
         response = await self._finish_step_stage(ctx)
         response = await self._pause_for_cancelled_dialog(ctx, response)
-        if response.status is RunStatus.RUNNING:
-            took = _task_clock() - ctx.active_started
-            hit = await self._limit_hit(ctx.record, used_seconds=ctx.record.active_seconds + took)
-            step_limit = ctx.record.max_step_seconds
-            if hit is None and step_limit is not None and took >= step_limit:
-                hit = _step_time_hit(ctx.step_index, step_limit)
-            if hit is not None:
-                return await self._end_for_limit(ctx.record, hit)
+        if response.status is RunStatus.RUNNING and (hit := await self._limit_after_step(ctx)) is not None:
+            return await self._end_for_limit(ctx.record, hit)
         return response
+
+    async def _limit_after_step(self, ctx: StepContext) -> _LimitHit | None:
+        """The dollar or time limit the run has reached by the end of this step, if any."""
+        took = _task_clock() - ctx.active_started
+        hit = await self._limit_hit(ctx.record, used_seconds=ctx.record.active_seconds + took)
+        step_limit = ctx.record.max_step_seconds
+        if hit is None and step_limit is not None and took >= step_limit:
+            hit = _step_time_hit(ctx.step_index, step_limit)
+        return hit
 
     async def _begin_step(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
@@ -3983,6 +4033,18 @@ class AgentLoop:
         # Benchmark Integrity Check: reject recovery decisions that bypass verification
         # or claim success without visual confirmation.
         recovery = validate_benchmark_integrity(recovery, verification)
+        if (wait := await self._give_up_wait(ctx, recovery)) is not None:
+            # KAN-634: the model's decision stands; only the ending waits, so the row claims none.
+            ctx.give_up_wait = wait
+            recovery = RecoveryDecision(
+                strategy=RecoveryStrategy.STOP,
+                message=recovery.message,
+                failure_category=FailureCategory.HUMAN_INTERVENTION_REQUIRED,
+                terminal=False,
+                recoverable=True,
+                stop_reason=StopReason.WAITING_FOR_USER,
+            )
+            verification = ctx.verification = verification.model_copy(update={"stop_condition_met": False})
         _trace("  7 RECOVER OK", f"{ctx.record_stage('recover', _t0):.2f}s  strategy={recovery.strategy.value!r}  stop_reason={recovery.stop_reason!r}")
         progress_trace = self._update_progress_state(
             state=ctx.state,
@@ -4115,6 +4177,9 @@ class AgentLoop:
         ):
             final_status = RunStatus.SUCCEEDED
             state.stop_reason = verification.stop_reason
+        elif ctx.give_up_wait is not None:
+            final_status = RunStatus.WAITING_FOR_USER
+            state.stop_reason = recovery.stop_reason
         elif recovery.strategy is RecoveryStrategy.STOP:
             final_status = RunStatus.FAILED
             state.stop_reason = recovery.stop_reason
@@ -4144,18 +4209,25 @@ class AgentLoop:
         if final_status is RunStatus.RUNNING:
             await self._apply_recovery_actions(state, recovery, ctx.step_index)
         ctx.final_status = final_status
+        wait = ctx.give_up_wait if final_status is RunStatus.WAITING_FOR_USER else None
+        if wait is not None:
+            state.give_up_wait = wait
+            state.gave_up_waits += 1
+            state.pause_reason = state.hitl_message = wait.said
 
         _trace("  8 LOG", f"StepLog -> run.jsonl  final_status={final_status.value!r}")
         with ending_in_step():  # the step row is written; this ending must not clear its done
-            updated = await self.run_store.set_status(run_id, final_status)
-        if final_status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
-            lesson_site = await self._lesson_site(state) if get_settings().lessons else None
-            try:
-                await self._cleanup_completed_run(run_id)
-            except Exception as exc:
-                self._recovered(run_id, f"cleanup_after_{final_status.value}", exc)
-            # After the cleanup, so the browser is not held open by the call; before the run is scored.
-            await self._learn_from_run(run_id, lesson_site)
+            updated = await self._set_status_and_close(state, final_status)
+        if wait is not None and updated.status is RunStatus.WAITING_FOR_USER:
+            self._start_give_up_timer(updated)
+            perception = ctx.perception
+            self._notify_person(
+                run_id,
+                intent=state.intent,
+                page_hint=perception.page_hint.value,
+                message=wait.said or "Operon can't go on.",
+                url=state.start_url,
+            )
 
         # Persist per-stage durations for tail-latency analysis. Best-effort —
         # the step has already completed by this point.
@@ -4164,6 +4236,120 @@ class AgentLoop:
             await self._save_efficiency(state)
 
         _trace("STEP DONE", f"step={ctx.step_index}  status={final_status.value!r}")
+        return RunResponse(
+            run_id=updated.run_id,
+            status=updated.status,
+            intent=intent_for_api(updated.intent),
+            step_count=updated.step_count,
+        )
+
+    async def _set_status_and_close(self, state, status: RunStatus) -> AgentState:
+        """Set the run's status; a run that ended is cleaned up and learned from."""
+        run_id = state.run_id
+        updated = await self.run_store.set_status(run_id, status)
+        if status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+            lesson_site = await self._lesson_site(state) if get_settings().lessons else None
+            try:
+                await self._cleanup_completed_run(run_id)
+            except Exception as exc:
+                self._recovered(run_id, f"cleanup_after_{status.value}", exc)
+            # After the cleanup, so the browser is not held open by the call; before the run is scored.
+            await self._learn_from_run(run_id, lesson_site)
+        return updated
+
+    async def _give_up_wait(self, ctx: StepContext, recovery: RecoveryDecision) -> GiveUpWait | None:
+        """The wait for a give-up that would end the run (KAN-634), or None when the run goes on to end.
+
+        None with the setting off, for any other ending, after a stop, and at a step, time or money limit."""
+        if not get_settings().wait_before_giving_up or recovery.strategy is not RecoveryStrategy.STOP:
+            return None
+        category = recovery.failure_category
+        cause = _WAITING_CAUSES.get(category) if category is not None else None
+        if cause is None or recovery.stop_reason is None:
+            return None
+        if await self._run_cancelled(ctx.run_id):
+            return None
+        if ctx.step_index >= ctx.record.max_steps or await self._limit_after_step(ctx) is not None:
+            return None
+        said = (
+            ctx.decision.words_only or ""
+            if cause is RunFailureCause.MODEL_ONLY_TALKED
+            else (ctx.decision.rationale or "").removeprefix(GAVE_UP_PREFIX)
+        ).strip()
+        if said.rstrip(".").casefold() == "no reason given":
+            said = ""  # Operon's filler, not a reason of the model's
+        return GiveUpWait(
+            reason=mask_then_cut(_masked_or_withheld(recovery.message.strip()), DETAIL_LIMIT),
+            said=show_hidden(mask_then_cut(_masked_or_withheld(said), DETAIL_LIMIT), keep="\n\t"),
+            cause=cause,
+            stop_reason=recovery.stop_reason,
+            until=_wait_clock() + GIVE_UP_WAIT_S,
+        )
+
+    def _start_give_up_timer(self, record: AgentState) -> None:
+        from operon.core.runtime import current_runtime
+
+        wait = record.give_up_wait
+        if wait is None:
+            return
+        self._drop_give_up_timer(record.run_id)
+        # A context of its own: the step's log and file scopes must not follow it.
+        current_runtime().run(record.run_id).give_up_timer = asyncio.create_task(
+            self._end_unhelped(record.run_id, record.question_id(), wait.until), context=contextvars.Context()
+        )
+
+    def _drop_give_up_timer(self, run_id: str) -> None:
+        from operon.core.runtime import current_runtime
+
+        context = current_runtime().peek_run(run_id)
+        if context is None:
+            return
+        timer, context.give_up_timer = context.give_up_timer, None
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+
+    async def _end_unhelped(self, run_id: str, question: str, until: float) -> None:
+        await _wait_sleep(max(0.0, until - _wait_clock()))
+        try:
+            await self.end_gave_up(run_id, question)
+        except ValueError:
+            pass  # answered, taken over, stopped or waiting on something else by now
+        except Exception as exc:
+            self._recovered(run_id, "end_gave_up", exc)
+
+    @_in_run_log_scope
+    async def end_gave_up(self, run_id: str, question: str | None = None) -> RunResponse:
+        """End a run whose give-up is waiting (KAN-634), as the give-up would have ended it.
+
+        Raises ValueError when it no longer waits, the person is in control, or ``question`` is another one."""
+        from operon.core.runtime import current_runtime
+
+        lock = self._run_locks.get(run_id)
+        if lock is None:
+            lock = self._run_locks[run_id] = asyncio.Lock()
+        async with lock:
+            record = await self.run_store.get_run(run_id)
+            wait = record.give_up_wait if record is not None else None
+            if (
+                record is None
+                or wait is None
+                or record.status is not RunStatus.WAITING_FOR_USER
+                or record.in_takeover
+            ):
+                raise ValueError(f"Run {run_id!r} is not waiting after giving up")
+            check_question(self, record, question)
+            record.cancel_ask()
+            record.stop_reason = wait.stop_reason
+            note_failure(record, cause=wait.cause, detail=wait.reason)
+            updated = await self._set_status_and_close(record, RunStatus.FAILED)
+            await self._save_efficiency(record)
+        # As after a step; outside the lock, or the private screens would be kept.
+        await self._delete_private_screens(run_id)
+        await self._flush_recovered_errors(run_id)
+        await self._scrub_typed_secrets(run_id)
+        current_runtime().finish_run(run_id)
+        if self.on_gave_up_ended is not None:
+            self.on_gave_up_ended(run_id, updated.status)
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
@@ -5439,6 +5625,7 @@ class AgentLoop:
         self._created_runs.discard(run_id)
         from operon.core.runtime import current_runtime
 
+        self._drop_give_up_timer(run_id)
         finished = current_runtime().peek_run(run_id)
         if finished is not None:
             finished.perception_skipped = False

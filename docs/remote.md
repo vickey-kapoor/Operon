@@ -35,7 +35,7 @@ The PC must be on and awake.
 ## What the phone can do
 
 Start a browser task (words and a start page), see runs started from a phone, watch steps and screenshots,
-read the report, stop, pause, send a note, answer a question, and say yes or no to a paused step.
+read the report, stop, pause, send a note, answer a question, say what to try after Operon gave up (or end that task), and say yes or no to a paused step.
 
 It cannot see other runs or settings, take over, attach files, or use the file or shell tools (a run started
 from a phone never can, also after you resume it on the PC). **A step that types a saved secret is approved on

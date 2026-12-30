@@ -23,6 +23,7 @@ import math
 import os
 import signal
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -69,6 +70,9 @@ class LocalClient:
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._fd.take_over(run_id)
+
+    async def end(self, run_id: str, question: str | None = None) -> dict[str, Any]:
+        return await self._fd.end_gave_up(run_id, question)
 
     async def hand_back(self, run_id: str, note: str | None) -> dict[str, Any]:
         return await self._fd.hand_back(run_id, note)
@@ -292,6 +296,10 @@ class RemoteClient:
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/takeover")
 
+    async def end(self, run_id: str, question: str | None = None) -> dict[str, Any]:
+        body = {} if question is None else {"question": question}
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/end", body)
+
     async def hand_back(self, run_id: str, note: str | None) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/handback", {"note": note})
 
@@ -384,6 +392,11 @@ async def drive(
         waiting = status.get("waiting")
         if waiting is not None and waiting["kind"] == "asking":
             waiting = None  # KAN-473: the question is still being written, so follow the run until it is there
+        if waiting is not None and waiting["kind"] == "gave_up" and get_settings().auto_confirm:
+            # KAN-634: there is nothing to say yes to, so an unattended run ends.
+            out("Operon gave up and nobody is here to help (OPERON_AUTO_CONFIRM): ending the task.")
+            status = await _end(client, run_id, waiting, out)
+            continue
         if (waiting is not None and waiting["kind"] in {"needs_you", "question"} and auto_confirmed < _MAX_AUTO_CONFIRMS
                 and get_settings().auto_confirm):
             # OPERON_AUTO_CONFIRM (benchmark runs, nobody can click Resume): the model's own
@@ -397,7 +410,9 @@ async def drive(
             if not interactive:
                 if leave_paused:
                     out(f"Waiting for you: {waiting['reason']}")
-                    if waiting["kind"] == "interrupted":  # KAN-558: a yes is refused until it is resumed
+                    if waiting["kind"] == "gave_up":
+                        out("Left paused: help it or end it through the API, or in the Run room.")
+                    elif waiting["kind"] == "interrupted":  # KAN-558: a yes is refused until it is resumed
                         out(f"Left paused: resume it with `operon resume {run_id} --request`, or in the Run room.")
                     else:
                         out("Left paused: approve it through the API, or run again in a terminal.")
@@ -521,6 +536,8 @@ async def _answer(
         return await client.hand_back(run_id, reply or None)
     if kind == "question":
         return await _answer_question(client, run_id, waiting, ask, out)
+    if kind == "gave_up":
+        return await _answer_gave_up(client, run_id, waiting, ask, out)
     if kind == "interrupted":  # KAN-558: only a resume answers it, and only when asked for
         out(waiting["reason"])
         reply = (await asyncio.to_thread(ask, "[r] resume from the current screen / [s] stop: ")).strip().lower()
@@ -563,6 +580,32 @@ async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, ou
     if len(reply) > _MAX_ANSWER:
         out(f"An answer is at most {_MAX_ANSWER} characters.")
         return await client.status(run_id)  # still waiting: it is asked again
+    send = client.answer(run_id, reply, question=waiting.get("question"))
+    return await _answered(client, run_id, waiting, send, out)
+
+
+async def _end(client, run_id: str, waiting: dict[str, Any], out) -> dict[str, Any]:
+    return await _answered(client, run_id, waiting, client.end(run_id, waiting.get("question")), out)
+
+
+async def _answer_gave_up(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
+    """Operon gave up and waits (KAN-634): words to try, a takeover, or the end. Nothing is approved."""
+    out(f"Operon can't go on. {waiting['reason']}".rstrip())
+    if until := waiting.get("until"):
+        ends = datetime.fromisoformat(until).astimezone()
+        out(f"If nobody helps, this task ends at {ends:%H:%M}.")
+    reply = (await asyncio.to_thread(ask, "Type what to try / takeover / end: ")).strip()
+    low = reply.lower()
+    if low in {"takeover", "take over", "/take"}:
+        return await _answered(client, run_id, waiting, client.take_over(run_id), out)
+    if low in {"end", "/end"}:
+        return await _end(client, run_id, waiting, out)
+    if low in {"stop", "/stop"}:
+        return await client.stop(run_id)
+    if len(reply) > _MAX_ANSWER:
+        out(f"An answer is at most {_MAX_ANSWER} characters.")
+    if not reply or len(reply) > _MAX_ANSWER:
+        return await client.status(run_id)  # still waiting, or ended by now: the next look says which
     send = client.answer(run_id, reply, question=waiting.get("question"))
     return await _answered(client, run_id, waiting, send, out)
 

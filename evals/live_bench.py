@@ -499,6 +499,19 @@ async def require_no_lessons(client: httpx.AsyncClient) -> None:
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_LESSONS=off for benchmarks.")
 
 
+async def require_no_give_up_wait(client: httpx.AsyncClient) -> None:
+    """Nobody can help a benchmark's task, and its give-up is its result (``OPERON_WAIT_BEFORE_GIVING_UP``,
+    KAN-634). As for the browser profile, only the running server's own "off" lets a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("wait_before_giving_up") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "waits for a person after giving up" if value == "on" else "did not say whether it waits after giving up"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_WAIT_BEFORE_GIVING_UP=off for benchmarks.")
+
+
 def server_mode(mode: str) -> str:
     """The server settings a mode runs on: a hybrid run is a desktop run (OPERON_DESKTOP_*)."""
     return "desktop" if mode == "hybrid" else mode
@@ -1415,6 +1428,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 await require_no_browser_profile(client)
             await require_no_lessons(client)
             await require_no_stuck_model(client)
+            await require_no_give_up_wait(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":

@@ -32,6 +32,9 @@ HAND_BACK_HINT = (
     "may have changed: look at it again before acting."
 )
 HAND_BACK_SAYS = " The user says: "
+# KAN-634: what the model reads when a give-up that waited for the person goes on.
+GAVE_UP_NOT_ENDED = "giving up did not end the task: a person is helping. Look at the screen and go on."
+GAVE_UP_ANSWERED = "You gave up, and the person answered with their words in this turn's notes. Go on with the task."
 # KAN-393: the answers to a plan pause.
 PLAN_DECLINE_HINT = "The user read your plan and wants a different one. Write a new plan before you act."
 PLAN_EDIT_HINT = "The user edited your plan before the start. Follow this edited plan as your plan."

@@ -169,23 +169,34 @@ def _sample_box(virtual: dict, x: int, y: int, radius: int) -> dict[str, int]:
 _NOTCH_GAP_S = 0.03
 
 
-def _in_screen_corner(x: int, y: int) -> bool:
-    """Whether (x, y) is a spot where pyautogui's emergency stop refuses every call."""
-    return (x, y) in getattr(pyautogui, "FAILSAFE_POINTS", ())
+def _off_corner(x: int, y: int) -> tuple[int, int]:
+    """Where to put the pointer for an input aimed at (x, y): one pixel in from a screen corner, else (x, y) itself.
+    pyautogui refuses every call while the pointer is in a corner (a person's emergency stop) and cannot tell who put
+    it there, so Operon never does (KAN-494). A point past the edge counts where the OS would stop the pointer."""
+    corners = list(getattr(pyautogui, "FAILSAFE_POINTS", ()))
+    if not corners or (0 < x < max(cx for cx, _ in corners) and 0 < y < max(cy for _, cy in corners)):
+        return x, y
+    try:
+        with _mss() as sct:
+            screen = sct.monitors[0]  # every monitor together
+        at_x = min(max(x, screen["left"]), screen["left"] + screen["width"] - 1)
+        at_y = min(max(y, screen["top"]), screen["top"] + screen["height"] - 1)
+    except Exception:  # no screen to ask: a point that is itself a corner is still moved
+        logger.debug("could not read the screen bounds", exc_info=True)
+        at_x, at_y = x, y
+    if (at_x, at_y) not in corners:
+        return x, y
+    return at_x + (1 if at_x == 0 else -1), at_y + (1 if at_y == 0 else -1)
 
 
 def _turn_wheel(turn: Callable[..., None], clicks: int, x: int, y: int) -> None:
-    """Send ``clicks`` wheel clicks at (x, y): on Linux one at a time with ``_NOTCH_GAP_S`` between two, else in one call.
-    pyautogui refuses a call while the pointer is in a screen corner (a person's emergency stop). A scroll aimed at a
-    corner puts the pointer there itself, so only its first click is checked (KAN-475)."""
+    """Send ``clicks`` wheel clicks at (x, y): on Linux one at a time with ``_NOTCH_GAP_S`` between two, else in one call."""
     if not sys.platform.startswith("linux"):
         turn(clicks, x=x, y=y)
         return
     for i in range(abs(clicks)):
         if i:
             time.sleep(_NOTCH_GAP_S)
-            if i == 1 and _in_screen_corner(x, y):
-                turn = _unchecked(turn)
         turn(1 if clicks > 0 else -1, x=x, y=y)
 
 
@@ -209,8 +220,8 @@ def _turn_mac_wheel_sideways(clicks: int) -> None:
 def _hscroll(pixels: int, x: int, y: int) -> None:
     """Scroll sideways at (x, y) by a pixel amount (100 a notch); positive = right.
     pyautogui's hscroll scrolls vertically on Windows and gets the direction and the amount wrong on macOS, so send
-    a horizontal wheel event there; the move before it is what pyautogui's emergency stop checks. On Linux each click moves the pointer itself: a move first would trip pyautogui's
-    emergency stop on the first click of a scroll in a screen corner (KAN-475)."""
+    a horizontal wheel event there; the move before it is what pyautogui's emergency stop checks. On Linux each click moves the pointer itself."""
+    x, y = _off_corner(x, y)
     clicks = wheel_clicks(pixels)
     if not sys.platform.startswith("linux"):
         pyautogui.moveTo(x, y)
@@ -246,12 +257,11 @@ def _vscroll(pixels: int, x: int, y: int) -> None:
     ignores the x and y of a wheel event sent without the move flag, so the wheel would turn wherever the pointer
     already is. X11 needs no move, because pyautogui presses each wheel button at (x, y), but it needs a pause between
     the clicks (``_turn_wheel``)."""
+    x, y = _off_corner(x, y)
     clicks = wheel_clicks(pixels)
     turn = pyautogui.scroll
     if sys.platform == "win32":
         pyautogui.moveTo(x, y)
-        if _in_screen_corner(x, y):  # the move was checked, and it put the pointer in the corner itself (KAN-475)
-            turn = _unchecked(turn)
     _turn_wheel(turn, clicks * WIN_WHEEL_DELTA if sys.platform == "win32" else clicks, x, y)
 
 
@@ -608,8 +618,7 @@ def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwarg
 
 def _unchecked(fn: Callable[..., Any]) -> Callable[..., Any]:
     """pyautogui's own ``fn`` without its fail-safe corner check. A release must run with the
-    pointer in a corner too, or the key or button stays down, and so must the later clicks of a
-    scroll in a corner. ``functools.wraps`` in pyautogui's decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
+    pointer in a corner too, or the key or button stays down. ``functools.wraps`` in pyautogui's decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
     this one call and the process-wide FAILSAFE flag is never written. A pyautogui without
     ``__wrapped__`` (a newer release that dropped it) still works, but through the checked
     function, which can raise in a corner: that is logged so the change is noticed."""
@@ -633,6 +642,8 @@ def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
     worker thread so the keys held around it are released even if the run is stopped. The
     button is released without the fail-safe check, so a drop in a screen corner (0, 0) cannot
     leave it down."""
+    x, y = _off_corner(x, y)
+    x_end, y_end = _off_corner(x_end, y_end)
     pressed = False
     try:
         pyautogui.moveTo(x, y)
@@ -949,7 +960,7 @@ class DesktopExecutor(Executor):
                 logger.info("context_reset: skipping the focus click (%s)", why)
                 self.last_reset_actions.append(f"skipped focus click: {why}")
             else:
-                await asyncio.to_thread(pyautogui.click, point[0], point[1])
+                await asyncio.to_thread(pyautogui.click, *_off_corner(*point))
                 await asyncio.sleep(0.1)
                 self.last_reset_actions.append(f"clicked blank region at ({point[0]}, {point[1]})")
         except Exception:
@@ -1404,7 +1415,7 @@ class DesktopExecutor(Executor):
             return gate
         input_sent = False
         try:
-            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, *_off_corner(action.x, action.y))
             input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
@@ -1423,7 +1434,7 @@ class DesktopExecutor(Executor):
             return gate
         input_sent = False
         try:
-            await asyncio.to_thread(_with_keys_held, keys, pyautogui.doubleClick, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.doubleClick, *_off_corner(action.x, action.y))
             input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
@@ -1442,7 +1453,7 @@ class DesktopExecutor(Executor):
             return gate
         input_sent = False
         try:
-            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, *_off_corner(action.x, action.y), clicks=3, interval=0.05)
             input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
@@ -1461,7 +1472,7 @@ class DesktopExecutor(Executor):
             return gate
         input_sent = False
         try:
-            await asyncio.to_thread(_with_keys_held, keys, pyautogui.rightClick, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.rightClick, *_off_corner(action.x, action.y))
             input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
@@ -1514,7 +1525,7 @@ class DesktopExecutor(Executor):
                 # Cursor blink and antialiasing make raw byte equality unreliable
                 # (bytes always differ); compare region means with a tolerance.
                 pre_pixels = await asyncio.to_thread(self._sample_region, action.x, action.y)
-                await asyncio.to_thread(pyautogui.click, action.x, action.y)
+                await asyncio.to_thread(pyautogui.click, *_off_corner(action.x, action.y))
                 type_began = True
                 first_click_at = time.monotonic()
                 await asyncio.sleep(0.15)
@@ -1538,7 +1549,7 @@ class DesktopExecutor(Executor):
                             "Focus verification: no visual change at (%d, %d) (mean delta=%.2f), retrying click",
                             action.x, action.y, delta,
                         )
-                        await asyncio.to_thread(pyautogui.click, action.x, action.y)
+                        await asyncio.to_thread(pyautogui.click, *_off_corner(action.x, action.y))
                         await asyncio.sleep(0.25)
             type_began = True  # covers a type with no point
             if action.clear_before_typing:
@@ -1874,7 +1885,7 @@ class DesktopExecutor(Executor):
             return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         input_sent = False
         try:
-            await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
+            await asyncio.to_thread(pyautogui.moveTo, *_off_corner(action.x, action.y))
             input_sent = True
             await asyncio.sleep(0.15)
             after_path = await self._capture_after()

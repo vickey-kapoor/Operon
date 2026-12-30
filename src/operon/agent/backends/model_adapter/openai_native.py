@@ -66,7 +66,12 @@ from operon.agent.backends.model_adapter.transports import (
     ModelCutOffError,
     ModelTransportError,
 )
-from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_pause, cut_off_payload
+from operon.agent.cut_off import (
+    CUT_OFF_NOTE,
+    DROPPED_REPLY_NOTE,
+    cut_off_pause,
+    cut_off_payload,
+)
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
@@ -281,6 +286,8 @@ class _Conversation:
     asked: str | None = None
     # The last reply was cut off, so none of its calls ran (KAN-509).
     cut_off: bool = False
+    # Every try of the last request was cut off, so the next one says so.
+    dropped: bool = False
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
@@ -459,6 +466,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             # KAN-509: every try was cut off, so pause now instead of paying for more turns. The conversation is
             # left as it was, so the turn after the person's answer answers the same calls.
             restore_hints(self._hints, saved_hints)
+            conv.dropped = True
             self._last_debug = record_call()
             self._cached_decision = build_policy_decision(cut_off_pause(""))
             return ScreenPerception(
@@ -485,7 +493,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             self._last_debug = record_call()
             raise
         called = record_call()
-        conv.held_checks, conv.not_executed_reason = [], None
+        conv.held_checks, conv.not_executed_reason, conv.dropped = [], None, False
         conv.not_executed_ran, conv.not_executed_part_ran = 0, False
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         conv.previous_response_id = response["id"]
@@ -676,6 +684,8 @@ class OpenAIComputerUseBackend(AgentBackend):
         if conv.cut_off and not conv.pending:
             # A cut-off reply with words only: there is no call output that could say so.
             notes = "\n\n".join(p for p in (CUT_OFF_NOTE, notes) if p)
+        if conv.dropped:
+            notes = "\n\n".join(p for p in (DROPPED_REPLY_NOTE, notes) if p)
         if not first and running_plan_on():
             # KAN-388: later turns carry the last saved plan, as the Claude backend does.
             notes = "\n\n".join(p for p in (notes, plan_reminder(state.running_plan).strip()) if p)

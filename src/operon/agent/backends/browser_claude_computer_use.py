@@ -82,6 +82,7 @@ _NOT_EXECUTED = "Not executed: an earlier computer action in this turn failed."
 # Zoom turns answered within one step before the step goes on without them.
 _MAX_ZOOMS = 3
 _CUT_OFF_STOPS = ("max_tokens", "model_context_window_exceeded")
+_CUT_OFF_PLACEHOLDER = "(cut off)"
 _ZOOM_NOT_RUN = (
     "Error: zoom was not run. Call zoom on its own, with no other actions in the turn, "
     f"and at most {_MAX_ZOOMS} times in a row."
@@ -334,9 +335,13 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                     raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
 
                 content = response["content"]
-                # Pass every block back unchanged, thinking blocks included.
-                conversation.messages.append({"role": "assistant", "content": content})
                 cut_off = response.get("stop_reason") in _CUT_OFF_STOPS
+                # Pass every block back unchanged, thinking blocks included. A reply cut off before any words or
+                # call has nothing the API accepts back, so a placeholder stands in for it (KAN-509).
+                stored = content
+                if cut_off and not any(block.get("type") == "tool_use" or block.get("text") for block in content):
+                    stored = [{"type": "text", "text": _CUT_OFF_PLACEHOLDER}]
+                conversation.messages.append({"role": "assistant", "content": stored})
                 calls = [
                     block for block in content
                     if block.get("type") == "tool_use"

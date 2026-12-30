@@ -21,7 +21,11 @@ from operon.agent.backends.browser_computer_use import (
 from operon.agent.backends.model_adapter.backend import ModelAdapterBackend
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import ModelProfile
-from operon.agent.backends.model_adapter.transports import OpenAIResponsesClient
+from operon.agent.backends.model_adapter.transports import (
+    ModelCutOffError,
+    OpenAIResponsesClient,
+)
+from operon.agent.cut_off import CUT_OFF_NOTE
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.core.paths import prompts_dir
 from operon.models.common import RunStatus
@@ -34,7 +38,7 @@ from .model_adapter.conftest import ScriptedChat, chat_reply, tool_call
 from .test_words_only_marking import _decide, _frame, _state
 from .word_only_clients import claude_reply, gemini_text_reply, responses_reply
 
-NOTE = "cut off at the length limit"
+NOTE = "cut off before it finished"
 
 
 class Claude:
@@ -354,6 +358,32 @@ async def test_open_model_runs_nothing_of_a_cut_off_reply(tmp_path: Path, monkey
     assert not any(message.get("tool_calls") or message["role"] == "tool" for message in sent)
 
 
+def test_the_note_is_true_for_every_cause() -> None:
+    # A GPT "incomplete" reply is often not a length cut-off (a content filter, say).
+    assert "length" not in CUT_OFF_NOTE
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param([], id="empty"),
+        pytest.param([{"type": "thinking", "thinking": "Let me", "signature": ""}], id="thinking-only"),
+        pytest.param([{"type": "text", "text": ""}], id="empty-text"),
+    ],
+)
+async def test_claude_stores_a_placeholder_for_a_cut_off_reply_with_nothing_to_send_back(
+    tmp_path: Path, content: list
+) -> None:
+    client = Claude(_claude_cut(*content), claude_reply({"type": "text", "text": "ok"}))
+    backend = _claude(client)
+    state = _state()
+    await _decide(backend, tmp_path, state)
+    await backend.perceive(_frame(tmp_path, "b"), state)
+    stored = client.requests[-1][-2]
+    assert stored["role"] == "assistant"
+    assert [block["type"] for block in stored["content"]] == ["text"] and stored["content"][0]["text"].strip()
+
+
 # --- C: another turn, then a pause ------------------------------------------------------------
 
 _LOOP_REPLIES = {
@@ -453,3 +483,23 @@ async def test_gpt_pauses_when_every_try_was_cut_off(tmp_path: Path, monkeypatch
     await backend.perceive(_frame(tmp_path, "c"), state)
     assert seen[-1]["previous_response_id"] == seen[1]["previous_response_id"]
     assert seen[-1]["input"][0]["call_id"] == "c1"
+    # The model hears that the dropped reply was cut off; the earlier call it answers did run.
+    assert seen[-1]["input"][0]["type"] == "computer_call_output"
+    told = json.dumps(seen[-1]["input"])
+    assert NOTE in told and "stands" in told
+    assert NOTE not in json.dumps(seen[1]["input"])
+
+
+@pytest.mark.parametrize("first_turn", [True, False])
+async def test_gpt_tells_the_model_once_after_every_try_was_cut_off(tmp_path: Path, first_turn: bool) -> None:
+    words = responses_reply(_gpt_message("Looking."))
+    replies = [ModelCutOffError("cut"), words, words]
+    client = Gpt(*(replies if first_turn else [words, *replies]))
+    backend = _gpt(client)
+    state = _state()
+    for name in ["a", "b", "c", "d"][: len(client.replies)]:
+        perception = await backend.perceive(_frame(tmp_path, name), state)
+        await backend.choose_action(state, perception)
+    sent = [json.dumps(request["input_items"]) for request in client.requests]
+    cut = 0 if first_turn else 1
+    assert [NOTE in text for text in sent] == [index == cut + 1 for index in range(len(sent))]

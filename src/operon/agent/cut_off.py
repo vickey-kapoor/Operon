@@ -1,4 +1,4 @@
-"""A reply cut off at its length limit (KAN-509): it is never "done" and none of its tool calls run.
+"""A reply cut off before it finished, at its length limit or otherwise (KAN-509): it is never "done" and none of its tool calls run.
 
 The model gets another turn and is told why. After ``CUT_OFF_LIMIT`` cut-off replies in a row the run pauses for
 the person."""
@@ -13,7 +13,12 @@ from operon.models.state import AgentState
 CUT_OFF_LIMIT = 3
 
 CUT_OFF_NOTE = (
-    "Your last reply was cut off at the length limit, so none of its actions ran. Reply again, and keep it shorter."
+    "Your last reply was cut off before it finished, so none of its actions ran. Reply again, and keep it short."
+)
+# For a reply the conversation never held: the calls answered beside it are older ones, which did run.
+DROPPED_REPLY_NOTE = (
+    "Your newest reply was cut off before it finished and was thrown away, so nothing in it ran. What is reported "
+    "for your earlier calls still stands. Reply again, and keep it short."
 )
 
 

@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
+from operon.agent import abilities, follow_up, lessons, task_files
 from operon.agent import control as run_control
-from operon.agent import follow_up, lessons, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.ask_user import ASK_USER, answered_hint, unanswered_hint
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
@@ -279,6 +279,30 @@ def _in_run_log_scope(method: _MethodT) -> _MethodT:
         run_id = args[0] if args else kwargs["run_id"]
         with run_log_scope(run_id, self._run_dir(run_id)):
             return await method(self, *args, **kwargs)
+
+    return cast(_MethodT, wrapper)
+
+
+def _in_task_abilities(method: _MethodT) -> _MethodT:
+    """Run a loop method that takes a run id first with that run's own abilities (KAN-639). The record is read
+    first, so a run resumed after a restart has them too."""
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        run_id = args[0] if args else kwargs["run_id"]
+        with abilities.run_scope(await self.run_store.get_run(run_id)):
+            return await method(self, *args, **kwargs)
+
+    return cast(_MethodT, wrapper)
+
+
+def _in_request_abilities(method: _MethodT) -> _MethodT:
+    """Start a run with the abilities its request chose (KAN-639): the settings it saves and checks are its own."""
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, request: RunTaskRequest) -> Any:
+        with abilities.run_scope(request):
+            return await method(self, request)
 
     return cast(_MethodT, wrapper)
 
@@ -1189,6 +1213,7 @@ class AgentLoop:
         """A step, a resume or a start is using this loop's executor now."""
         return self._executor_lock.locked()
 
+    @_in_request_abilities
     async def start_run(self, request: RunTaskRequest) -> RunResponse:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
         if get_settings().subtask_planner and self.subtask_planner_client is None:
@@ -1251,6 +1276,7 @@ class AgentLoop:
             max_steps=request.max_steps,
             from_phone=request.from_phone,
             model=request.model,
+            **({"abilities": request.abilities} if request.abilities else {}),
         )
         try:
             return await self._start_saved_run(record, request, start_check, given, earlier)
@@ -1596,6 +1622,7 @@ class AgentLoop:
             await asyncio.sleep(settle_delay)
         record.force_fresh_perception = False
 
+    @_in_task_abilities
     async def pause_run(self, run_id: str) -> AgentState:
         """Pause a running run for a human. Takes effect now if no step is running;
         a step in flight runs its action, then ends paused instead of RUNNING."""
@@ -1655,6 +1682,7 @@ class AgentLoop:
         return pending[3] or None
 
     @_in_run_log_scope
+    @_in_task_abilities
     async def take_over(self, run_id: str) -> AgentState:
         """Hand the screen to the person: pause the run and mark it under their control.
 
@@ -1699,6 +1727,7 @@ class AgentLoop:
             set_driving(run_id, driving)
 
     @_in_run_log_scope
+    @_in_task_abilities
     async def hand_back(self, run_id: str, note: str | None = None) -> RunResponse:
         """End a takeover and let the agent continue from the screen as the person left it.
 
@@ -1728,6 +1757,7 @@ class AgentLoop:
             return await self.resume_run(run_id, approve_gated_action=False)
 
     @_in_run_log_scope
+    @_in_task_abilities
     async def resume_run(
         self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None, answer: str | None = None
     ) -> RunResponse:
@@ -2185,6 +2215,7 @@ class AgentLoop:
         return origin
 
     @_in_run_log_scope
+    @_in_task_abilities
     async def resume_interrupted(self, run_id: str) -> RunResponse:
         """Continue a run a restart interrupted, from the current screen (KAN-80).
 
@@ -2310,6 +2341,13 @@ class AgentLoop:
             self._recovered(run_id, "scrub_typed_secrets", exc)
 
     async def _step_run_locked(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
+        """Run one step with the run's own abilities (KAN-639), read once the step has its turn."""
+        with abilities.run_scope(await self.run_store.get_run(request.run_id)):
+            return await self._step_in_scope(request, on_begin)
+
+    async def _step_in_scope(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
     ) -> RunResponse:
         """Run one step as a sequence of stages over a typed ``StepContext`` (KAN-155).
@@ -4361,6 +4399,7 @@ class AgentLoop:
             self._recovered(run_id, "end_gave_up", exc)
 
     @_in_run_log_scope
+    @_in_task_abilities
     async def end_gave_up(self, run_id: str, question: str | None = None) -> RunResponse:
         """End a run whose give-up is waiting (KAN-634), as the give-up would have ended it.
 
@@ -5474,6 +5513,10 @@ class AgentLoop:
 
     async def fail_for_max_steps(self, record: AgentState) -> AgentState:
         """End a run whose step budget is used up: FAILED, cause ``max_steps``, a ``run_end`` row (KAN-175)."""
+        with abilities.run_scope(record):
+            return await self._fail_for_max_steps(record)
+
+    async def _fail_for_max_steps(self, record: AgentState) -> AgentState:
         record.stop_reason = StopReason.MAX_STEP_LIMIT_REACHED
         message = f"Step limit reached after {record.step_count} steps."
         note_failure(record, cause=RunFailureCause.MAX_STEPS, detail=message)
@@ -5670,6 +5713,7 @@ class AgentLoop:
         if event is not None:
             append_event(self._approval_audit_path(run_id), {**event, "outcome": outcome})
 
+    @_in_task_abilities
     async def _cleanup_completed_run(self, run_id: str) -> None:
         self._resolve_approval_audit(run_id, "cancelled")
         self._release_backend_run_state(run_id)

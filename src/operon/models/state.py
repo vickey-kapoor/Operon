@@ -157,6 +157,9 @@ class AgentState(StrictModel):
     # KAN-557: started from a paired phone. Kept for the whole run, whoever resumes it: no file or shell
     # tools (agent/phone_limits.py), and only these runs are seen on the phone's port.
     from_phone: bool = False
+    # KAN-639: every ability's value for a run whose task chose them, saved in its first write; None: the
+    # server's settings.
+    abilities: dict[str, bool] | None = None
     # KAN-625, KAN-626: the model this run's steps are asked of, fixed for the whole run. None: not recorded
     # (a run saved before, or another model service).
     model: str | None = None

@@ -264,13 +264,12 @@ PAID_RUN_EXEMPT = _patterns("exempt")
 REQUIRED_CHECKS: tuple[str, ...] = (
     "Test (Python 3.14)",
     "Test (Windows, Python 3.14)",
-    "Test (macOS, Python 3.14)",
     "Lint",
     "Type check",
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint
-    # KAN-319: every check that runs on a PR is required, except for now (KAN-603) the three "Run room tasks"
+    # KAN-319: every check that runs on a PR is required, except for now (KAN-603) the two "Run room tasks"
     # jobs and "Run room tasks report", until a follow-up PR; a failed one still blocks.
     "Desktop (Linux container)",
     "Desktop (Windows runner)",

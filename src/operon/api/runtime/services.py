@@ -44,7 +44,7 @@ from operon.clients.anthropic_computer_use import (
 )
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.core.paths import prompts_dir
-from operon.core.settings import get_settings
+from operon.core.settings import get_settings, server_settings_scope
 from operon.models.catalog import PACKAGED_REGISTRY, catalog
 
 _PROMPTS_DIR = prompts_dir()
@@ -118,6 +118,7 @@ def build_model_backend(
     raise ModelRegistryError(f"profile {profile.name}: adapter {profile.adapter} is not available here")
 
 
+@server_settings_scope()  # kept for later runs of the loop, so never one task's own settings (KAN-639)
 def build_chosen_backend(environment: str, model: str, *, executor=None) -> AgentBackend:
     """The Claude or GPT backend of a model a person picked for a task (KAN-626). Its profile is read from the
     packaged models.yaml, so a custom OPERON_MODEL_REGISTRY cannot change its price."""

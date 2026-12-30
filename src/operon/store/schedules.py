@@ -100,6 +100,7 @@ class Schedule(StrictModel):
     max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)  # None = the setting
     repeat: str = Field(default="once", pattern=r"^(once|weekly)$")
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)  # None = the default then
+    abilities: dict[str, bool] | None = None  # KAN-639: every value, when the task chose any
     at: str
     next_at: str | None  # None: a once-only task that is done
     last_status: str | None = Field(default=None, pattern=r"^(started|missed|failed)$")
@@ -179,6 +180,7 @@ class ScheduleStore:
         max_steps: int = 25,
         max_cost_usd: float | None = None,
         model: str | None = None,
+        abilities: dict[str, bool] | None = None,
     ) -> Schedule:
         intent = intent.strip()
         if not intent:
@@ -195,7 +197,7 @@ class ScheduleStore:
         entry = Schedule(
             id=uuid.uuid4().hex, intent=intent, environment=environment, start_url=start_url,
             permission_mode=permission_mode, max_steps=max_steps, max_cost_usd=max_cost_usd,
-            repeat=repeat, at=wall, next_at=next_at, model=model,
+            repeat=repeat, at=wall, next_at=next_at, model=model, abilities=abilities or None,
         )
         with self._locked():
             entries = self._load()

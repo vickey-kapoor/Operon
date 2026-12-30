@@ -85,8 +85,8 @@ delete_runners_where() {
   done
 }
 
-# Wait until the runner named $1 is online, so a runner that never came up fails here (and stop-vm
-# stops the VM at once) instead of the bench job queueing for hours. The wait is real elapsed time ($SECONDS), so an
+# Wait until the runner named $1 is online, so a runner that never came up fails here: the start job's own step then
+# stops the VM at once, while the job already queued for this runner is cancelled or waits without a VM (KAN-471). The wait is real elapsed time ($SECONDS), so an
 # overrun is at most one listing (each page call has --max-time 30).
 wait_online() {
   local label="$1" found start="$SECONDS" elapsed sleep_for failed=0 list_rc

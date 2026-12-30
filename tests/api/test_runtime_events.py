@@ -492,7 +492,7 @@ class _Desktop(LiveViewMixin, RecordingExecutor):
 async def test_a_refused_step_leaves_the_desktop_on_the_taken_over_run(monkeypatch, tmp_path: Path, published, ended) -> None:
     loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
     loop.executor = desktop = _Desktop()
-    monkeypatch.setattr(live_view._desktop, "pyautogui", Mock())
+    monkeypatch.setattr(live_view._desktop, "pyautogui", Mock(FAILSAFE_POINTS=[(0, 0)]))
     await loop.run_store.set_status(request.run_id, ended)
     desktop.set_current_run_id("taken-over")  # the person drives this run from the live view
 

@@ -1661,3 +1661,180 @@ async def test_press_key_reports_unknown_name() -> None:
     assert not result.success
     assert result.detail == unknown_key_message(["bogus"], "Bogus")
     mock_press.assert_not_called()
+
+
+# ── screen corners (KAN-494) ────────────────────────────────────
+
+_CORNERS = [(0, 0), (0, 799), (1279, 0), (1279, 799)]
+
+
+class _EmergencyStop(Exception):
+    pass
+
+
+def _corner_mouse(monkeypatch: pytest.MonkeyPatch, pointer: tuple[int, int], platform: str = "linux"):
+    """A 1280x800 screen whose pyautogui refuses a call while the pointer is in a corner, like the real one, and
+    moves the pointer as the OS does (never off the screen). Returns the fake and what was sent: (input, position)."""
+    from operon.executor import desktop
+
+    at = [pointer]
+    sent: list[tuple[str, tuple[int, int]]] = []
+
+    def checked(name):
+        def call(*args, **kwargs):
+            if at[0] in _CORNERS:
+                raise _EmergencyStop
+            if name in ("scroll", "hscroll"):
+                x, y = kwargs["x"], kwargs["y"]
+            else:
+                x, y = args[:2] if args else at[0]
+            at[0] = (min(max(x, 0), 1279), min(max(y, 0), 799))
+            if name != "moveTo":
+                sent.append((name, at[0]))
+            elif sent and sent[-1][0] == "mouseDown":
+                sent.append(("dragTo", at[0]))
+
+        return call
+
+    names = ["click", "doubleClick", "rightClick", "moveTo", "mouseDown", "mouseUp", "scroll", "hscroll"]
+    fake = SimpleNamespace(FAILSAFE=True, FAILSAFE_POINTS=_CORNERS, **{n: checked(n) for n in names})
+
+    class _Screen:
+        monitors = [{"left": 0, "top": 0, "width": 1280, "height": 800}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(desktop, "pyautogui", fake)
+    monkeypatch.setattr(desktop, "_mss", _Screen)
+    monkeypatch.setattr(desktop, "_NOTCH_GAP_S", 0)
+    monkeypatch.setattr(desktop.time, "sleep", lambda s: None)
+    monkeypatch.setattr(desktop.sys, "platform", platform)
+    return fake, sent
+
+
+@pytest.mark.parametrize(
+    ("aim", "lands"),
+    [
+        ((0, 0), (1, 1)),
+        ((0, 799), (1, 798)),
+        ((1279, 0), (1278, 1)),
+        ((1279, 799), (1278, 798)),
+        ((-5, -5), (1, 1)),  # past the edge: the OS would stop the pointer in the corner
+        ((1500, 900), (1278, 798)),
+        ((1280, 0), (1278, 1)),
+    ],
+)
+async def test_an_action_aimed_at_a_screen_corner_lands_one_pixel_in_and_leaves_the_next_one_allowed(
+    monkeypatch: pytest.MonkeyPatch, aim, lands
+) -> None:
+    """KAN-494: pyautogui refuses input while the pointer is in a corner, so Operon never puts it there."""
+    from operon.executor import desktop
+
+    _, sent = _corner_mouse(monkeypatch, pointer=(500, 400))
+    desktop._vscroll(-100, *aim)
+    desktop._hscroll(100, *aim)
+    desktop._drag_gesture(*aim, 300, 200)
+    desktop._drag_gesture(300, 200, *aim)
+
+    assert sent == [
+        ("scroll", lands),
+        ("hscroll", lands),
+        ("mouseDown", lands),
+        ("dragTo", (300, 200)),
+        ("mouseUp", (300, 200)),
+        ("mouseDown", (300, 200)),
+        ("dragTo", lands),
+        ("mouseUp", lands),
+    ]
+
+
+def test_a_corner_is_moved_even_when_the_screen_now_reports_another_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pyautogui reads its corners once, at import: they stay refused after the screen changes size."""
+    from operon.executor import desktop
+
+    _corner_mouse(monkeypatch, pointer=(500, 400))
+    screen = MagicMock()
+    screen.return_value.__enter__.return_value.monitors = [{"left": 0, "top": 0, "width": 1024, "height": 768}]
+    monkeypatch.setattr(desktop, "_mss", screen)
+
+    assert desktop._off_corner(1279, 799) == (1278, 798)
+
+
+@pytest.mark.parametrize("aim", [(0, 400), (640, 0), (1279, 400), (1, 1)])
+def test_a_point_on_an_edge_that_is_not_a_corner_is_left_alone(monkeypatch: pytest.MonkeyPatch, aim) -> None:
+    from operon.executor import desktop
+
+    _corner_mouse(monkeypatch, pointer=(500, 400))
+    assert desktop._off_corner(*aim) == aim
+
+
+@pytest.mark.parametrize("kind", ["click", "double_click", "right_click", "hover"])
+async def test_a_model_action_in_a_corner_runs_and_so_does_the_next(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, kind
+) -> None:
+    executor = _make_executor(tmp_path)
+    _, sent = _corner_mouse(monkeypatch, pointer=(500, 400))
+    monkeypatch.setattr(executor, "_click_preamble", AsyncMock(return_value=(None, 1.0)))
+    monkeypatch.setattr(executor, "settle_now", AsyncMock())
+    monkeypatch.setattr(executor, "_capture_after", AsyncMock(return_value="after.png"))
+
+    for x, y in [(0, 0), (640, 400)]:
+        result = await executor.execute(AgentAction(action_type=ActionType(kind), x=x, y=y))
+        assert result.success, result.detail
+
+    if kind != "hover":
+        assert [spot for _, spot in sent] == [(1, 1), (640, 400)]
+
+
+async def test_a_persons_pointer_in_a_corner_still_stops_every_mouse_action(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from operon.executor import desktop
+
+    executor = _make_executor(tmp_path)
+    monkeypatch.setattr(executor, "_click_preamble", AsyncMock(return_value=(None, 1.0)))
+    monkeypatch.setattr(executor, "settle_now", AsyncMock())
+    monkeypatch.setattr(executor, "_capture_after", AsyncMock(return_value="after.png"))
+    for corner in _CORNERS:
+        _, sent = _corner_mouse(monkeypatch, pointer=corner)
+        for x, y in [(*corner,), (640, 400)]:
+            for kind in ("click", "double_click", "right_click", "hover"):
+                result = await executor.execute(AgentAction(action_type=ActionType(kind), x=x, y=y))
+                assert not result.success
+            for gesture in (
+                lambda: desktop._vscroll(-100, x, y),
+                lambda: desktop._hscroll(100, x, y),
+                lambda: desktop._drag_gesture(x, y, 300, 200),
+            ):
+                with pytest.raises(_EmergencyStop):
+                    gesture()
+        assert [s for s in sent if s[0] != "mouseUp"] == []
+
+
+@pytest.mark.parametrize(("input_type", "sends"), [("click", "click"), ("dblclick", "doubleClick")])
+@pytest.mark.parametrize(
+    ("ratios", "lands"),
+    [((0.0, 0.0), (1, 1)), ((0.0, 1.0), (1, 798)), ((1.0, 0.0), (1278, 1)), ((1.0, 1.0), (1278, 798))],
+)
+async def test_a_takeover_click_in_a_corner_lands_one_pixel_in_and_leaves_the_next_one_allowed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, input_type, sends, ratios, lands
+) -> None:
+    """KAN-494: the person's own live-view click can be an exact corner too."""
+    from operon.executor.desktop import DesktopExecutor
+    from operon.executor.live_view import LiveViewMixin
+
+    class _Executor(LiveViewMixin, DesktopExecutor):
+        pass
+
+    executor = _Executor(artifact_dir=tmp_path)
+    executor.set_current_run_id("run-1")
+    _, sent = _corner_mouse(monkeypatch, pointer=(500, 400))
+
+    for x_ratio, y_ratio in [ratios, (0.5, 0.5)]:
+        assert await executor.user_input("run-1", input_type=input_type, x_ratio=x_ratio, y_ratio=y_ratio)
+
+    assert sent == [(sends, lands), (sends, (640, 400))]

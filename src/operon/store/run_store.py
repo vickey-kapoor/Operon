@@ -46,6 +46,7 @@ class RunStore(ABC):
         from_phone: bool = False,
         model: str | None = None,
         abilities: dict[str, bool] | None = None,
+        abilities_changed: dict[str, bool] | None = None,
     ) -> AgentState:
         """Create and store a new run."""
 
@@ -90,6 +91,7 @@ class FileBackedRunStore(RunStore):
         from_phone: bool = False,
         model: str | None = None,
         abilities: dict[str, bool] | None = None,
+        abilities_changed: dict[str, bool] | None = None,
     ) -> AgentState:
         """Create and store a new run record."""
         run_id = str(uuid4())
@@ -104,6 +106,7 @@ class FileBackedRunStore(RunStore):
             from_phone=from_phone,  # KAN-557: in the first write, so no restart loses it
             model=model,  # KAN-625: likewise
             abilities=abilities,  # KAN-639: likewise
+            abilities_changed=abilities_changed,
             status=RunStatus.PENDING,
             environment=self.environment,
             started_at=datetime.now(UTC),

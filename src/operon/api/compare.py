@@ -19,13 +19,15 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from operon.agent import abilities
 from operon.agent.pause_words import shown_lines
+from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES, clean_args
+from operon.agent.tools import argument_names
 from operon.api import frontdoor, run_state, step_feed
 from operon.api.observer import build_run_bundle
 from operon.api.runtime import loops as _loops
 from operon.core.answer_text import plain_answer
 from operon.core.secret_text import REDACTED, WITHHELD
 from operon.core.settings import Settings
-from operon.models.policy import ActionType
+from operon.models.policy import ActionType, AgentAction
 
 CAVEAT = "One run each can be luck."
 DIFFER = "From here they differ"
@@ -52,6 +54,38 @@ def _saved_settings(root: Any, run_id: str) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return saved if isinstance(saved, dict) else {}
+
+
+# The actions whose ``text`` is what they did; elsewhere it is a summary, a question, an answer or an output path.
+_TEXT_IS_INPUT = frozenset({
+    ActionType.TYPE, ActionType.SELECT, ActionType.LAUNCH_APP, ActionType.WRITE_CLIPBOARD,
+    ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE,
+})
+
+
+def _mark(leaf: AgentAction, controls: dict[str, tuple[str, str]]) -> tuple:
+    """One action as two runs are compared: what a step's label leaves out that changes what it did. As saved,
+    not masked: compared here and never sent, logged or zipped. Click spots are compared apart, within 30 px.
+    Left out on purpose: the scroll amount and the wait length (small jitter), target_context, proof_steps,
+    is_input_zone, target_element_id and choices."""
+    args: dict[str, Any] = dict(leaf.tool_args or {})
+    tool = leaf.tool if leaf.action_type is ActionType.TOOL else None
+    if tool == ACT_ON_CONTROLS:
+        # By what each id named, not the id, which can differ from run to run.
+        items = args.get("actions")
+        args = {"actions": [
+            (item.get("op"), item.get("value"), controls.get(str(item.get("id", "")).strip()))
+            for item in (items if isinstance(items, list) else []) if isinstance(item, dict)
+        ]}
+    elif tool in STRUCTURE_TOOL_NAMES:
+        args = clean_args(tool, args)
+    elif declared := argument_names(tool or ""):
+        args = {name: value for name, value in args.items() if name in declared}  # not the model's words on it
+    return (
+        leaf.action_type, leaf.text if leaf.action_type in _TEXT_IS_INPUT else None, leaf.key, leaf.url,
+        sorted(key.lower() for key in leaf.modifiers or []), bool(leaf.press_enter), bool(leaf.clear_before_typing),
+        tool, args if tool else None,
+    )
 
 
 def _worked_in(environment: str, saved: dict[str, Any]) -> str:
@@ -91,13 +125,11 @@ async def _column(run_id: str) -> dict[str, Any]:
             "step": number, "label": row["label"], "ok": row["ok"],
             "seconds": _seconds(seconds_of.get(number)), "screenshot_url": row["screenshot_url"],
         })
-        ran = acted.get(number)
+        ran, controls = acted.get(number, (None, {}))
         leaves = step_feed.action_leaves(ran) if ran is not None else []  # a batch's own, nested ones too
         marks.append((
             row["action_type"], _SPOT_WORDS.sub("", row["label"] or ""),
-            # What was typed, a batch's own included. As typed, not masked: compared here and never sent.
-            [leaf.text for leaf in leaves if leaf.action_type is ActionType.TYPE],
-            [leaf.action_type.value for leaf in leaves],
+            [_mark(leaf, controls) for leaf in leaves],
             [(leaf.x, leaf.y, leaf.x_end, leaf.y_end) for leaf in leaves],
         ))
 
@@ -180,10 +212,10 @@ def _changes(first: dict[str, Any], second: dict[str, Any]) -> tuple[list[dict[s
 
 
 def _same_step(a: tuple, b: tuple) -> bool:
-    """D1: kind of action, label, typed text, and each click spot within 30 px."""
-    if a[:4] != b[:4]:
+    """D1: kind of action, label, what each action did (``_mark``), and each click spot within 30 px."""
+    if a[:3] != b[:3]:
         return False
-    for one, other in zip(a[4], b[4], strict=True):
+    for one, other in zip(a[3], b[3], strict=True):
         for start in (0, 2):  # (x, y), then a drag's (x_end, y_end)
             p, q = one[start:start + 2], other[start:start + 2]
             if None in p or None in q:

@@ -560,7 +560,6 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
                 **step_feed.attempt_fields(feed, attempt),
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
-        feed.acted[entry.step_index] = entry.executed_action.action
         if entry.executed_action.action.action_type is ActionType.BATCH:
             feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
@@ -579,6 +578,8 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             "screenshot": masked.screenshot(_screenshot(entry)),
             **step_feed.step_fields(feed, entry, why),
         })
+        # With the controls as this step's label named them.
+        feed.acted[entry.step_index] = (entry.executed_action.action, feed.controls)
     return steps, feed
 
 
@@ -1367,7 +1368,7 @@ async def settle_run(run_id: str, *, timeout_s: float | None = None) -> bool:
 
 async def build_report(run_id: str, *, acted: dict[int, Any] | None = None) -> dict[str, Any]:
     """A short result report: outcome, what it did, what the person approved or did. ``acted`` is filled with each
-    step's executed action, whose click spot the report itself does not carry (KAN-640)."""
+    step's executed action and known controls: what it did that the report itself does not carry (KAN-640)."""
     loop, record = await _require_run(run_id, drive=False)
     ended = record.status in TERMINAL
     if ended:

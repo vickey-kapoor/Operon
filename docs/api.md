@@ -154,7 +154,9 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   or null, and any number or name that was not recorded is null. `changes` holds only what differed (`Worked in`, `Model`,
   `Ask me`, `Tools`, `Tool(s) turned on|off`), from the values each run ran with; it is empty when nothing did.
   `differ_from` is the 0-based position, in both `step_list`s, of the first step that differs in kind of action,
-  label, typed text or click spot (over 30 px); null when the lists match or the tasks differ. A list shorter than
+  label, what was entered or passed (typed text, key, address, held keys, a tool's arguments, values set on controls
+  by name; compared on the server, never sent) or click spot (over 30 px; scroll distance and wait length do not
+  count); null when the lists match or the tasks differ. A list shorter than
   `differ_from + 1` has no mark. "Same answer" is in `sentence` only when the two answers match, ignoring case and spaces.
   `GET .../compare/{b}/download` gives a zip of `comparison.txt`, `first-run.zip` and `second-run.zip` (each the
   run's cleaned export); `409` when a stored secret cannot be read.

@@ -411,3 +411,125 @@ async def test_a_browser_run_beside_a_desktop_run_says_where_each_worked(runs) -
     assert data["first"]["changes"][0] == {"label": "Worked in", "value": "A hidden browser"}
     assert data["second"]["changes"][0] == {"label": "Worked in", "value": "This PC's desktop"}
     assert "Same model and tools" not in data["sentence"]
+
+
+def _tool(name: str, **args) -> AgentAction:
+    return AgentAction(action_type=ActionType.TOOL, tool=name, tool_args=args)
+
+
+def _set(cid: str, value: str, op: str = "type") -> AgentAction:
+    return _tool("act_on_controls", actions=[{"id": cid, "op": op, "value": value}])
+
+
+def _go(url: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.NAVIGATE, url=url)
+
+
+def _typed(**flags) -> AgentAction:
+    return AgentAction(action_type=ActionType.TYPE, text="museum", **flags)
+
+
+def _key(key: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.PRESS_KEY, key=key)
+
+
+# Pairs whose step labels read the same, so only what was passed tells them apart.
+_UNSAID = {
+    "clear first": (_typed(), _typed(clear_before_typing=True)),
+    "full address": (_go("https://example.com/tickets"), _go("https://example.com/hours")),
+    "held keys": (_click(10, 20), AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["ctrl"])),
+    "app": (AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad"),
+            AgentAction(action_type=ActionType.LAUNCH_APP, text="calc")),
+    "control value": (_set("a1", "museum"), _set("a1", "zoo")),
+    "control option": (_set("a1", "1", "select"), _set("a1", "2", "select")),
+    "read path": (_tool("read_file", path="a.txt"), _tool("read_file", path="b.txt")),
+    "folder": (_tool("list_dir", path="a"), _tool("list_dir", path="b")),
+    "written content": (_tool("write_file", path="a", content="one"), _tool("write_file", path="a", content="two")),
+    "command": (_tool("run_shell", command="ls /tmp"), _tool("run_shell", command="ls /var")),
+    "fetched page": (_tool("http_get", url="https://example.com/a"), _tool("http_get", url="https://example.com/b")),
+}
+
+
+@pytest.mark.parametrize("what", _UNSAID)
+async def test_steps_differ_by_what_their_labels_do_not_say(runs, monkeypatch, what: str) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(Path.home()))  # or the file guard pauses the run
+    one, other = _UNSAID[what]
+    a = await runs.make([one, _done()], permission_mode="auto")
+    same = await runs.make([one, _done()], permission_mode="auto")
+    b = await runs.make([other, _done()], permission_mode="auto")
+
+    assert (await _compared(a, same))["differ_from"] is None
+    compared = await _compared(a, b)
+    first, second = (compared[side]["step_list"][0]["label"] for side in ("first", "second"))
+    assert first == second  # the case is one the labels cannot tell apart
+    assert compared["differ_from"] == 0
+
+
+async def test_the_models_words_about_a_call_and_small_jitter_do_not_count(runs, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(Path.home()))
+    def steps(intent: str, amount: int, wait: int) -> list[AgentAction]:
+        return [
+            _tool("read_file", path="a.txt", intent=intent),
+            _tool("act_on_controls", actions=[{"id": "a1", "op": "click", "intent": intent}]),
+            AgentAction(action_type=ActionType.SCROLL, x=5, y=5, scroll_amount=amount),
+            AgentAction(action_type=ActionType.WAIT, wait_ms=wait),
+            _done(),
+        ]
+
+    a = await runs.make(steps("open the list", -300, 1000), permission_mode="auto")
+    b = await runs.make(steps("see the hours", -330, 1200), permission_mode="auto")
+
+    assert (await _compared(a, b))["differ_from"] is None
+
+
+_LIST = 'a1 field "Name"\na2 button "Send"'
+
+
+@pytest.mark.parametrize(("second_list", "second_id", "value", "differs"), [
+    ('a7 field "Name"', "a7", "museum", False),  # only the id is another
+    ('a7 field "Name"', "a7", "zoo", True),
+    ('a1 field "City"', "a1", "museum", True),  # the same id now names another control
+])
+@pytest.mark.parametrize("batched", [False, True])
+async def test_a_control_is_compared_by_name_and_value_not_by_id(
+    runs, batched: bool, second_list: str, second_id: str, value: str, differs: bool,
+) -> None:
+    def steps(listed: str, cid: str, value: str) -> list[AgentAction]:
+        act = _set(cid, value)
+        if batched:  # a label names three of a batch's actions; the control is the fourth, one level down
+            inner = AgentAction(action_type=ActionType.BATCH, actions=[act])
+            act = AgentAction(action_type=ActionType.BATCH, actions=[_click(1, 1), _click(2, 2), _click(3, 3), inner])
+        return [_tool("read_controls"), act, _done()]
+
+    async def make(listed: str, cid: str, value: str) -> str:
+        run_id = await runs.make(steps(listed, cid, value), permission_mode="auto")
+        path = runs.root / run_id / "run.jsonl"
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        read = next(line for line in lines if "executed_action" in line)
+        read["executed_action"]["tool_outputs"] = [{"tool": "read_controls", "ok": True, "output": listed}]
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        return run_id
+
+    a = await make(_LIST, "a1", "museum")
+    b = await make(second_list, second_id, value)
+
+    assert (await _compared(a, b))["differ_from"] == (1 if differs else None)
+
+
+async def test_what_the_steps_are_compared_by_is_never_sent(runs, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(Path.home()))
+    def steps(word: str) -> list[AgentAction]:
+        return [
+            _go(f"https://example.com/{word}-page"),
+            _set("a1", f"{word}-value"),
+            _tool("write_file", path=f"{word}.txt", content=f"{word}-content"),
+            _done(),
+        ]
+
+    a = await runs.make(steps("quokka"), permission_mode="auto")
+    b = await runs.make(steps("narwhal"), permission_mode="auto")
+
+    answer = json.dumps(await _compared(a, b))
+
+    for word in ("quokka", "narwhal"):
+        assert f"{word}-page" not in answer and f"{word}-value" not in answer and f"{word}-content" not in answer

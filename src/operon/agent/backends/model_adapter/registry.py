@@ -120,11 +120,22 @@ class ModelProfile(_Strict):
     osworld: bool = False
     # Claude: the models Anthropic's server-side pass-on may hand a declined request to (KAN-626; None: not listed).
     permitted_fallbacks: tuple[str, ...] | None = None
+    # A person may pick this model for a task (KAN-626): native Claude and GPT profiles priced per token.
+    # ``run_room_label`` is the picker's name, where it differs from ``label``.
+    run_room: bool = False
+    run_room_label: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _check_pairing(self) -> "ModelProfile":
         if self.osworld and not self.label:
             raise ValueError("an osworld profile needs a label")
+        if self.run_room and not (
+            self.adapter in {"claude_native", "openai_native"}
+            and self.pricing.input_per_mtok is not None
+            and self.pricing.output_per_mtok is not None
+            and (self.run_room_label or self.label)
+        ):
+            raise ValueError("a run_room profile needs a claude_native or openai_native adapter, token prices and a label")
         if self.adapter == "gemini_native":
             raise ValueError(
                 "adapter gemini_native is not available: Gemini runs through "

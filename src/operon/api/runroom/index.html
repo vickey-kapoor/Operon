@@ -61,11 +61,12 @@
               <div id="model-opt" class="model-opt" hidden>
                 <label for="model-select" class="sr-only">Model</label>
                 <span id="model-name" class="model-name" aria-hidden="true"></span>
-                <select id="model-select" class="model-pick"></select>
+                <select id="model-select" class="model-pick" aria-describedby="model-note"></select>
               </div>
               <button id="send" class="send-btn start-arrow" type="submit" title="Start">Start</button>
             </div>
           </div>
+          <p id="model-note" class="schedule-line model-note" role="status" hidden></p>
           <p id="schedule-line" class="schedule-line" role="status" hidden></p>
           <p id="schedule-note" class="schedule-line" role="status" hidden></p>
           <p id="home-error" class="error-box" role="alert" hidden></p>
@@ -242,6 +243,7 @@
           <select id="set-model" class="mode-select wide" aria-describedby="set-model-hint set-model-gone"></select>
           <p id="set-model-hint" class="hint">Used for every new task on this device.</p>
           <p id="set-model-gone" class="hint" hidden></p>
+          <p id="set-model-add" class="hint" hidden></p>
         </div>
         <div id="model-group" class="set-group">
           <h2 class="set-label">Model</h2>

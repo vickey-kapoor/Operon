@@ -433,8 +433,19 @@ def _key(key: str) -> AgentAction:
     return AgentAction(action_type=ActionType.PRESS_KEY, key=key)
 
 
+def _fourth(action: AgentAction) -> AgentAction:
+    """``action`` as a batch's fourth, which the batch's label does not name."""
+    return AgentAction(action_type=ActionType.BATCH, actions=[_click(1, 1), _click(2, 2), _click(3, 3), action])
+
+
+def _scroll(amount: int, horizontal: bool | None = None) -> AgentAction:
+    return AgentAction(action_type=ActionType.SCROLL, x=5, y=5, scroll_amount=amount, horizontal=horizontal)
+
+
 # Pairs whose step labels read the same, so only what was passed tells them apart.
 _UNSAID = {
+    "scroll up or down": (_fourth(_scroll(300)), _fourth(_scroll(-300))),
+    "scroll down or sideways": (_fourth(_scroll(-300)), _fourth(_scroll(-300, horizontal=True))),
     "clear first": (_typed(), _typed(clear_before_typing=True)),
     "full address": (_go("https://example.com/tickets"), _go("https://example.com/hours")),
     "held keys": (_click(10, 20), AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["ctrl"])),
@@ -471,7 +482,8 @@ async def test_the_models_words_about_a_call_and_small_jitter_do_not_count(runs,
         return [
             _tool("read_file", path="a.txt", intent=intent),
             _tool("act_on_controls", actions=[{"id": "a1", "op": "click", "intent": intent}]),
-            AgentAction(action_type=ActionType.SCROLL, x=5, y=5, scroll_amount=amount),
+            _scroll(amount),
+            _fourth(_scroll(amount * 2)),
             AgentAction(action_type=ActionType.WAIT, wait_ms=wait),
             _done(),
         ]
@@ -533,3 +545,27 @@ async def test_what_the_steps_are_compared_by_is_never_sent(runs, monkeypatch) -
 
     for word in ("quokka", "narwhal"):
         assert f"{word}-page" not in answer and f"{word}-value" not in answer and f"{word}-content" not in answer
+
+
+async def test_a_failure_the_cut_label_cannot_show_still_differs(runs) -> None:
+    names = "\n".join(f'a{i} button "{letter * 80}"' for i, letter in enumerate("xyz", start=1))
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        _set("a1", "", "click"), _set("a2", "", "click"), _set("a3", "", "click"), _click(1, 1)])
+
+    async def make(**result) -> str:
+        run_id = await runs.make([_tool("read_controls"), batch, _done()], permission_mode="auto")
+        path = runs.root / run_id / "run.jsonl"
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        read, acted = [line for line in lines if "executed_action" in line][:2]
+        read["executed_action"]["tool_outputs"] = [{"tool": "read_controls", "ok": True, "output": names}]
+        acted["executed_action"].update({"success": True, "batch_failed_index": None, "tool_outputs": None}, **result)
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        return run_id
+
+    a, b = await make(), await make(success=False, batch_failed_index=3)
+
+    compared = await _compared(a, b)
+
+    first, second = (compared[side]["step_list"][1]["label"] for side in ("first", "second"))
+    assert first == second  # both labels are cut before the failed click
+    assert compared["differ_from"] == 1

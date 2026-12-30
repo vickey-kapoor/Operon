@@ -579,7 +579,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             **step_feed.step_fields(feed, entry, why),
         })
         # With the controls as this step's label named them.
-        feed.acted[entry.step_index] = (entry.executed_action.action, feed.controls)
+        feed.acted[entry.step_index] = (entry.executed_action, feed.controls)
     return steps, feed
 
 

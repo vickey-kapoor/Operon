@@ -18,6 +18,7 @@ from typing import Any
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from operon.agent import abilities
+from operon.agent.done_proof import step_outcome
 from operon.agent.pause_words import shown_lines
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES, clean_args
 from operon.agent.tools import argument_names
@@ -64,10 +65,11 @@ _TEXT_IS_INPUT = frozenset({
 
 
 def _mark(leaf: AgentAction, controls: dict[str, tuple[str, str]]) -> tuple:
-    """One action as two runs are compared: what a step's label leaves out that changes what it did. As saved,
-    not masked: compared here and never sent, logged or zipped. Click spots are compared apart, within 30 px.
-    Left out on purpose: the scroll amount and the wait length (small jitter), target_context, proof_steps,
-    is_input_zone, target_element_id and choices."""
+    """One action as two runs are compared: all of it that changes what the step did, as a step's label leaves
+    much out (a batch's names three actions, and is cut when long). As saved, not masked: compared here and never
+    sent, logged or zipped. Click spots are compared apart, within 30 px. Left out on purpose: how far a scroll
+    went (its direction counts) and how long a wait was (small jitter), selector, target_element_id,
+    target_context, proof_steps, is_input_zone and choices."""
     args: dict[str, Any] = dict(leaf.tool_args or {})
     tool = leaf.tool if leaf.action_type is ActionType.TOOL else None
     if tool == ACT_ON_CONTROLS:
@@ -85,6 +87,7 @@ def _mark(leaf: AgentAction, controls: dict[str, tuple[str, str]]) -> tuple:
         leaf.action_type, leaf.text if leaf.action_type in _TEXT_IS_INPUT else None, leaf.key, leaf.url,
         sorted(key.lower() for key in leaf.modifiers or []), bool(leaf.press_enter), bool(leaf.clear_before_typing),
         tool, args if tool else None,
+        bool(leaf.horizontal), ((leaf.scroll_amount or 0) > 0) - ((leaf.scroll_amount or 0) < 0),
     )
 
 
@@ -125,10 +128,11 @@ async def _column(run_id: str) -> dict[str, Any]:
             "step": number, "label": row["label"], "ok": row["ok"],
             "seconds": _seconds(seconds_of.get(number)), "screenshot_url": row["screenshot_url"],
         })
-        ran, controls = acted.get(number, (None, {}))
-        leaves = step_feed.action_leaves(ran) if ran is not None else []  # a batch's own, nested ones too
+        executed, controls = acted.get(number, (None, {}))
+        leaves = step_feed.action_leaves(executed.action) if executed is not None else []  # a batch's own, nested ones too
         marks.append((
             row["action_type"], _SPOT_WORDS.sub("", row["label"] or ""),
+            step_outcome(executed) if executed is not None else None,  # how far it got: ok, ran, failed on
             [_mark(leaf, controls) for leaf in leaves],
             [(leaf.x, leaf.y, leaf.x_end, leaf.y_end) for leaf in leaves],
         ))
@@ -212,10 +216,10 @@ def _changes(first: dict[str, Any], second: dict[str, Any]) -> tuple[list[dict[s
 
 
 def _same_step(a: tuple, b: tuple) -> bool:
-    """D1: kind of action, label, what each action did (``_mark``), and each click spot within 30 px."""
-    if a[:3] != b[:3]:
+    """D1: kind of action, label, how far it got, what each action did (``_mark``), and each click spot within 30 px."""
+    if a[:4] != b[:4]:
         return False
-    for one, other in zip(a[3], b[3], strict=True):
+    for one, other in zip(a[4], b[4], strict=True):
         for start in (0, 2):  # (x, y), then a drag's (x_end, y_end)
             p, q = one[start:start + 2], other[start:start + 2]
             if None in p or None in q:

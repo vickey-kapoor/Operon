@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 USERNAME = "operon"
 _CONNECT_TIMEOUT_S = 15.0
+_NEXT_ADDRESS_S = 0.25  # an address that has not answered by then gets company (RFC 8305's delay)
+_SLOW_DIAL_S = 2.0  # a connection this slow is logged with what each address did
 _CHUNK = 65536
 _MAX_HEAD = 256 * 1024  # a request or response head; bodies are streamed, never held
 _HOP_HEADERS = frozenset({
@@ -89,7 +91,8 @@ def _upstream_for(scheme: str, host: str, port: int) -> _Upstream | None:
 async def _open(host: str, port: int, *, tls: bool = False) -> Stream:
     context = ssl.create_default_context() if tls else None
     async with asyncio.timeout(_CONNECT_TIMEOUT_S):
-        return await asyncio.open_connection(host, port, ssl=context)
+        # The machine's own proxy is named, not an address: the delay keeps a dead first address of it cheap.
+        return await asyncio.open_connection(host, port, ssl=context, happy_eyeballs_delay=_NEXT_ADDRESS_S)
 
 
 async def _route(scheme: str, host: str, port: int) -> tuple[list[str], _Upstream | None]:
@@ -107,13 +110,49 @@ async def _route(scheme: str, host: str, port: int) -> tuple[list[str], _Upstrea
 
 
 async def _dial(addresses: list[str], port: int) -> Stream:
-    error: OSError | None = None
-    for address in addresses:
-        try:
-            return await _open(address, port)
-        except OSError as exc:  # TimeoutError included
-            error = exc
-    raise _Unreachable(f"could not connect ({error})")
+    """Connect to the first of these (checked) addresses that answers. The next one is started when one
+    fails or has not answered after ``_NEXT_ADDRESS_S``, so a dead address does not hold the page."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    waiting = list(addresses)
+    running: dict[asyncio.Task[Stream], str] = {}
+    tried: list[str] = []
+    winner: asyncio.Task[Stream] | None = None
+    try:
+        while winner is None and (waiting or running):
+            if waiting:
+                address = waiting.pop(0)
+                running[asyncio.create_task(_open(address, port))] = address
+            done, _ = await asyncio.wait(
+                running, timeout=_NEXT_ADDRESS_S if waiting else None, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                error = task.exception()
+                if error is None:
+                    winner = winner or task
+                    continue
+                address = running.pop(task)
+                if not isinstance(error, OSError):  # TimeoutError is one
+                    raise error
+                tried.append(f"{address}: {type(error).__name__} after {loop.time() - started:.1f} s")
+    finally:
+        await _drop([task for task in running if task is not winner])
+    took = loop.time() - started
+    if took >= _SLOW_DIAL_S:
+        logger.warning("guard proxy: %s after %.1f s to port %d of %s (%s)",
+                       "connected" if winner else "no connection", took, port, ", ".join(addresses),
+                       "; ".join(tried) or "no address failed")
+    if winner is None:
+        raise _Unreachable(f"could not connect ({'; '.join(tried)})")
+    return winner.result()
+
+
+async def _drop(attempts: list[asyncio.Task[Stream]]) -> None:
+    """End connection attempts nobody needs, closing one that connected in the meantime."""
+    for attempt in attempts:
+        attempt.cancel()
+    for result in await asyncio.gather(*attempts, return_exceptions=True):
+        if not isinstance(result, BaseException):
+            result[1].close()
 
 
 async def _tunnel(upstream: _Upstream, host: str, port: int) -> Stream:

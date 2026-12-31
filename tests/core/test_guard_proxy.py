@@ -241,6 +241,68 @@ async def test_an_unreachable_server_is_a_failed_load_not_a_page(world, monkeypa
     assert head.startswith(b"HTTP/1.1 502")
 
 
+@pytest.mark.parametrize("request_head", [
+    _get("http://public.example/"), b"CONNECT public.example:443 HTTP/1.1\r\nHost: x\r\n\r\n",
+])
+async def test_a_dead_first_address_does_not_hold_the_page(world, monkeypatch, request_head) -> None:
+    dead = ["2606:2800:220:1::1", "2606:2800:220:1::2"]
+    dropped = []
+    answer = guard_proxy._open
+
+    async def dial(host, port, *, tls=False):
+        if host not in dead:
+            return await answer(host, port, tls=tls)
+        world.dialed.append((host, port))
+        try:
+            await asyncio.Event().wait()  # never answers
+        finally:
+            dropped.append(host)
+
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    world.names = {"public.example": [[*dead, PUBLIC_IP]]}
+    head, _ = await _ask(world, request_head)  # gives up after 5 s
+    assert head.startswith(b"HTTP/1.1 200")
+    assert [host for host, _ in world.dialed] == [*dead, PUBLIC_IP]  # in order, and only checked addresses
+    assert sorted(dropped) == dead
+
+
+async def test_an_address_that_refuses_hands_over_to_the_next_at_once(world, monkeypatch) -> None:
+    answer = guard_proxy._open
+
+    async def dial(host, port, *, tls=False):
+        if host == "2606:2800:220:1::1":
+            raise ConnectionRefusedError
+        return await answer(host, port, tls=tls)
+
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    monkeypatch.setattr(guard_proxy, "_NEXT_ADDRESS_S", 60)
+    world.names = {"public.example": [["2606:2800:220:1::1", PUBLIC_IP]]}
+    head, _ = await _ask(world, _get("http://public.example/"))
+    assert head.startswith(b"HTTP/1.1 200")
+
+
+async def test_an_address_that_loses_the_race_is_closed(monkeypatch) -> None:
+    class Writer:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    writers = {"first": Writer(), "second": Writer()}
+    go = asyncio.Event()
+
+    async def dial(host, port, *, tls=False):
+        if host == "second":
+            go.set()
+        await go.wait()  # both connect in the same moment
+        return None, writers[host]
+
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    monkeypatch.setattr(guard_proxy, "_NEXT_ADDRESS_S", 0.01)
+    _, won = await guard_proxy._dial(["first", "second"], 443)
+    assert [writer.closed for writer in writers.values()].count(True) == 1 and not won.closed
+
+
 async def test_a_tunnel_and_a_websocket_upgrade_carry_bytes_both_ways(world) -> None:
     world.names = {"public.example": [[PUBLIC_IP]]}
     for request, status in (

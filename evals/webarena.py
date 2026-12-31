@@ -52,6 +52,7 @@ from evals.bench_runner import (
     cost_cap,
     cost_text,
     current_gemini_model,
+    cut_text,
     find_run_since,
     lost_stop,
     lost_words,
@@ -523,7 +524,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             run_id = parse_run_id(out_text + err_text)
             timed_out = True
         except Exception as exc:  # one task's failure must not stop the others
-            error = scrub(f"{type(exc).__name__}: {exc}")[:300]
+            error = cut_text(scrub(f"{type(exc).__name__}: {exc}"), 300)
         ended, grade_s = time.time(), None
         write_task_log(str(out / "logs"), task_id, f"timed_out={timed_out} error={error}",
                        scrub(out_text), scrub(err_text), began)

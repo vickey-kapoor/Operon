@@ -55,6 +55,8 @@ from evals.bench_runner import (
     cost_cap,
     cost_text,
     current_gemini_model,
+    cut_text,
+    error_text,
     find_run_since,
     lost_stop,
     lost_summary,
@@ -388,7 +390,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_id = parse_run_id(out_text + err_text)
         timed_out = True
     except Exception as exc:  # one task's failure must not stop the others
-        error = f"{type(exc).__name__}: {exc}"[:300]
+        error = error_text(exc)
     ended = time.time()
     write_task_log(str(out / "logs"), task["task_id"], f"timed_out={timed_out} error={error}", out_text, err_text, wall)
     run_id = run_id or find_run_since(runs_root, wall)
@@ -397,7 +399,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         counts = write_trajectory(task, run_dir, out / "trajectories" / task["task_id"])
     except OSError as exc:
         counts = {"steps": 0, "screenshots": 0}
-        error = error or f"trajectory: {type(exc).__name__}: {exc}"[:300]
+        error = error or "trajectory: " + error_text(exc, 300 - len("trajectory: "))
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
     why = broke_off(None if hit else exit_code, timed_out, run_status)
@@ -453,7 +455,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, vide
             if done.returncode == 0:
                 made += 1
                 continue
-            why = (done.stderr or done.stdout or "").strip()[-200:]
+            why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
         except Exception as exc:
             why = str(exc)
         try:

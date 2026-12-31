@@ -435,7 +435,7 @@ def run_turn(out: Path, task: str, model: str, cap: float, *, stub: bool = False
             person = drive(task, model, folder, urls=urls, site=site, app=app,
                            base_urls=stand_in.settings() if stand_in else None)["person"]
         except Exception as exc:  # the server or the browser did not start, or the driver broke off
-            broke = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]
+            broke = " ".join(bench_runner.error_text(exc, sys.maxsize).split())[:200]
         finally:
             if stand_in:
                 stand_in.stop()

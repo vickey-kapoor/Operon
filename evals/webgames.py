@@ -50,6 +50,7 @@ from evals.bench_runner import (
     checkout_version,
     cost_text,
     current_gemini_model,
+    cut_text,
     find_run_since,
     lost_stop,
     lost_summary,
@@ -456,7 +457,7 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
         run_id = parse_run_id(out_text + err_text)
         timed_out = True
     except Exception as exc:  # one task's failure must not stop the others
-        error = hide(f"{type(exc).__name__}: {exc}")[:300]
+        error = cut_text(hide(f"{type(exc).__name__}: {exc}"), 300)
     ended = time.time()
     write_task_log(str(out / "logs"), task["task_id"], hide(f"timed_out={timed_out} error={error}"),
                    hide(out_text), hide(err_text), wall)

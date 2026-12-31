@@ -10,7 +10,12 @@ from operon.agent.resume_hint import build_resume_hint
 from operon.agent.structure.backend import ActResult, RawControl
 from operon.agent.structure.fake import FakeStructureBackend
 from operon.agent.structure.runner import StructureRunner
-from operon.agent.task_note import MAX_NOTE_CHARS, build_task_note, describe_action
+from operon.agent.task_note import (
+    MAX_NOTE_CHARS,
+    build_task_note,
+    describe_action,
+    enter_failed,
+)
 from operon.core import vault
 from operon.core.secret_text import REDACTED
 from operon.environments.osworld import _typed_failed, _typed_phrase
@@ -338,3 +343,10 @@ def test_a_short_typed_value_does_not_hide_that_the_page_asked_after_it() -> Non
         "used tool act_on_controls: 1 of 2 controls done, then the page asked a question"
     )
     assert "a1 type: FAILED - typed, then the page asked a question" in executed.tool_outputs[0].output
+
+
+def test_enter_failed_reads_a_saved_row_too() -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="hello")
+    executed = ExecutedAction(action=typing, success=False, detail="type ran but Enter failed: boom")
+    assert enter_failed(executed.model_dump(mode="json"))
+    assert not enter_failed({"detail": None})

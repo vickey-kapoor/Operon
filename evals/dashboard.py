@@ -70,6 +70,7 @@ from evals import osworld_v2
 from evals import scorecard as free_scorecard
 from evals.bench_runner import (
     _amount,
+    _secret_text,
     clean_lost,
     clean_prices,
     clean_timing,
@@ -1029,27 +1030,6 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
 def parse_started_at(stamp: str) -> datetime:
     """live_bench stamps look like ``20261024T012945Z`` (UTC)."""
     return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-
-
-def _secret_text() -> Any:
-    """``operon.core.secret_text``, or None. The dashboard import job has no Operon install (only the database driver),
-    but that module imports only the standard library at load time, so it is loaded by file path when the package is
-    not importable."""
-    try:
-        from operon.core import secret_text
-    except ImportError:
-        import importlib.util
-
-        path = Path(__file__).resolve().parents[1] / "src" / "operon" / "core" / "secret_text.py"
-        spec = importlib.util.spec_from_file_location("_operon_secret_text", path)
-        if spec is None or spec.loader is None:
-            return None
-        try:
-            secret_text = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(secret_text)
-        except (OSError, ImportError, SyntaxError):
-            return None
-    return secret_text
 
 
 def _secret_errors() -> tuple[type[Exception], ...]:

@@ -114,6 +114,8 @@ from evals.bench_runner import (
     clean_lost,
     clean_retries,
     current_gemini_model,
+    cut_text,
+    error_text,
     final_answer,
     is_unpriced,
     known_cost_text,
@@ -296,10 +298,10 @@ def parse_verdict(text: str) -> Verdict:
     try:
         data = json.loads(cleaned)
     except ValueError:
-        return Verdict(None, f"unreadable judge reply: {text[:120]!r}")
+        return Verdict(None, f"unreadable judge reply: {cut_text(text, 120)!r}")
     visible = data.get("goal_visible") if isinstance(data, dict) else None
     if not isinstance(visible, bool):
-        return Verdict(None, f"judge reply had no goal_visible: {text[:120]!r}")
+        return Verdict(None, f"judge reply had no goal_visible: {cut_text(text, 120)!r}")
     return Verdict(visible, str(data.get("reason", "")).strip())
 
 
@@ -692,7 +694,7 @@ async def run_task(
             reset_error = str(exc)
             print(f"  {name}: {exc}", file=sys.stderr)
     run_id, status, steps, pauses = None, "error", 0, 0
-    error: str | None = reset_error[:300] if reset_error else None
+    error: str | None = cut_text(reset_error, 300) if reset_error else None
     # KAN-550: the benchmark keeps its own timeout and step limit, so a normal task's limits are off.
     payload: dict = {"intent": task.intent, "max_steps": task.max_steps,
                      "max_cost_usd": 0, "max_minutes": 0, "max_step_seconds": 0}
@@ -751,7 +753,7 @@ async def run_task(
         status = "error"
     except httpx.HTTPError as exc:
         status = "error"
-        error = f"{type(exc).__name__}: {exc}"[:300]
+        error = error_text(exc)
         print(f"  {name}: API error: {exc}", file=sys.stderr)
         if run_id:
             # The run may still be going on the server (a failed poll is not a

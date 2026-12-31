@@ -80,13 +80,16 @@ another story, and say so.
 ## Gate gotchas (learned the hard way)
 - Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha.
   One exception, on PRs the gate merges: a clean Codex review and its Real check carry over when the later commits leave the PR's own
-  changes unchanged, such as a clean merge of main (KAN-338). Merge main in
-  before the final reviews. On a needs-vickey PR, a wording-only fix keeps the verifier's and Fable's PASS (`docs/merging.md`, "A wording-only fix after Fable passed").
-- A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
-- If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
-  ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
-  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it. The CI runs the
-  sweep dispatches can all be green and the gate can say "ready", and GitHub still refuses (#798).
+  changes unchanged, such as a clean merge of main (KAN-338). On a needs-vickey PR, a wording-only fix keeps the verifier's and Fable's PASS (`docs/merging.md`, "A wording-only fix after Fable passed").
+- A branch may be behind main when it merges: Vickey turned off "Require branches to be up to date before merging" on
+  2026-12-30 (KAN-655). Merge main into a branch only when the two clash (`mergeable_state` is `dirty`), when the PR needs
+  something that is only on main, or when main was broken and the fix is there. Being behind alone is no reason: each merge
+  of main runs every check again.
+- The risk that leaves: two PRs that each pass alone can break main together. `ci.yml` runs on main after each merge and every
+  night; if it goes red, see "Broken main".
+- If GitHub still says `mergeable_state` behind (it did while that setting was on), the sweep updates the branch. That bot update's own
+  pull-request runs stop at `action_required`, and GitHub can refuse the merge although every check is green (#573, #798);
+  your next real commit clears it.
 - Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (`docs/lessons/`) are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment

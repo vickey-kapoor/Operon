@@ -286,11 +286,12 @@ async def _handle_control(msg: dict) -> None:
         # Frontend → real browser input via BrowserManager. While a run is steering
         # the browser, only a person who took control may type into it (as on the
         # HTTP input route).
+        on_screen = _stream().active_run_id
         if not await _active_run_in_takeover():
             publish_event({"type": "control_ack", "action": "inject_input", "error": "take control of the run first"})
             return
         # Checked after the await above, so the screen cannot change between this and the send.
-        if "run_id" in msg and msg["run_id"] != _stream().active_run_id:
+        if _stream().active_run_id != on_screen or ("run_id" in msg and msg["run_id"] != on_screen):
             publish_event({"type": "control_ack", "action": "inject_input", "error": _NOT_ON_SCREEN})
             return
         stream = _stream()
@@ -403,6 +404,8 @@ async def _frame_pusher(q: asyncio.Queue) -> None:
                 frame = await desktop.live_frame_png(run_id)
             except Exception:
                 frame = None
+            if stream.active_run_id != run_id:
+                continue  # another run took the screen meanwhile (KAN-490)
             if frame:
                 try:
                     q.put_nowait(frame)
@@ -422,7 +425,7 @@ async def _frame_pusher(q: asyncio.Queue) -> None:
         if run_id and browser and hasattr(browser, "live_frame_png"):
             try:
                 frame = await browser.live_frame_png(run_id)
-                if frame:
+                if frame and stream.active_run_id == run_id:  # not of a run that just left the screen
                     try:
                         q.put_nowait(frame)
                     except asyncio.QueueFull:

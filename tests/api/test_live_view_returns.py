@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -12,12 +13,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from operon.agent import control
-from operon.api import ws_stream
+from operon.api import frontdoor, ws_stream
 from operon.api.routes import desktop
 from operon.api.runtime import loops, tasks
 from operon.api.runtime.events import publish_run_completed
 from operon.core.runtime import current_runtime
-from operon.models.common import RunResponse, RunStatus
+from operon.models.common import RunResponse, RunStatus, StopReason
 from operon.store.run_store import FileBackedRunStore
 from tests.api.test_frontdoor import _client, _start, _use
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
@@ -246,6 +247,93 @@ async def test_input_naming_another_run_is_refused(monkeypatch, published) -> No
                           "error": "that run is not on screen, so nothing was done"}]
     await ws_stream._handle_control({"type": "inject_input", "input_type": "click", "run_id": "run-b"})
     manager.inject_input.assert_awaited_once()
+
+
+async def test_input_is_refused_when_the_screen_changes_while_it_is_checked(monkeypatch, published) -> None:
+    manager = SimpleNamespace(inject_input=AsyncMock(), showing_live_page=True)
+    monkeypatch.setattr(current_runtime().stream, "browser_manager", manager)
+    ws_stream.set_active_run("run-a")
+
+    async def another_run_takes_the_screen() -> bool:
+        ws_stream.set_active_run("run-b")
+        return True
+
+    monkeypatch.setattr(ws_stream, "_active_run_in_takeover", another_run_takes_the_screen)
+
+    await ws_stream._handle_control({"type": "inject_input", "input_type": "click"})  # names no run
+
+    manager.inject_input.assert_not_awaited()
+    assert published == [{"type": "control_ack", "action": "inject_input",
+                          "error": "that run is not on screen, so nothing was done"}]
+
+
+@pytest.mark.parametrize("kind", ["desktop_executor", "browser_executor"])
+async def test_a_frame_of_a_run_that_left_the_screen_is_dropped(monkeypatch, kind: str) -> None:
+    asked = asyncio.Event()
+
+    async def live_frame_png(run_id: str) -> bytes | None:
+        if run_id != "run-a":
+            return None
+        ws_stream.set_active_run("run-b")  # the screen changes while the old run's frame is being taken
+        asked.set()
+        return b"old"
+
+    stream = current_runtime().stream
+    for name in ("browser_manager", "browser_executor", "desktop_executor"):
+        monkeypatch.setattr(stream, name, None)
+    monkeypatch.setattr(stream, kind, SimpleNamespace(live_frame_png=live_frame_png))
+    ws_stream.set_active_run("run-a")
+    q: asyncio.Queue = asyncio.Queue(maxsize=10)
+
+    pusher = asyncio.create_task(ws_stream._frame_pusher(q))
+    await asyncio.wait_for(asked.wait(), 5)
+    await asyncio.sleep(0)
+    pusher.cancel()
+
+    assert q.empty()
+
+
+@pytest.mark.parametrize(("answered", "on_screen"), [(WAITING, True), (RUNNING, False)])
+async def test_a_resumed_interrupted_run_is_shown_only_while_it_waits(
+    monkeypatch, tmp_path, published, answered: RunStatus, on_screen: bool
+) -> None:
+    loop = _loop(tmp_path)
+    first = await _run(loop, WAITING)
+    second = await _run(loop)
+    record = SimpleNamespace(stop_reason=StopReason.INTERRUPTED, status=WAITING)
+
+    async def resume_interrupted(loop_, run_id):
+        if answered is RUNNING:  # stopped before this answer got back
+            await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
+        return RunResponse(run_id=run_id, status=answered, intent="x", step_count=0)
+
+    monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    monkeypatch.setattr(frontdoor, "_require_run", AsyncMock(return_value=(loop, record)))
+    monkeypatch.setattr(frontdoor, "run_status", AsyncMock(return_value={}))
+    monkeypatch.setattr(tasks, "resume_interrupted_and_schedule", resume_interrupted)
+
+    await frontdoor.resume_interrupted(first)
+
+    assert _on_screen() == (first if on_screen else second)
+    assert _shown(published) == ([first] if on_screen else [])
+
+
+async def test_stopping_the_run_on_screen_gives_it_back_to_the_one_still_running(
+    monkeypatch, tmp_path, scheduled
+) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    events: list[dict] = []
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)
+    async with _client() as client:
+        first = (await _start(client))["run_id"]
+        second = (await _start(client))["run_id"]
+    events.clear()
+
+    await frontdoor.stop(second)
+
+    assert _on_screen() == first
+    assert [(e["type"], e["run_id"]) for e in events] == [("run_completed", second), ("run_on_screen", first)]
 
 
 PAGE = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom" / "runroom.js"

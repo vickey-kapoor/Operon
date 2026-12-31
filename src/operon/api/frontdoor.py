@@ -979,10 +979,12 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; it was not interrupted")
     try:
         with driving_desktop(run_id):
-            await _tasks.resume_interrupted_and_schedule(loop, run_id)
+            response = await _tasks.resume_interrupted_and_schedule(loop, run_id)
     except ValueError as exc:  # e.g. the run started in another environment provider
         raise FrontDoorError(error_for_api(exc)) from exc
-    _ws_stream.show_run(run_id, loop)
+    # A running one is on screen already, unless it was stopped meanwhile: an ended run must not go there.
+    if response.status is RunStatus.WAITING_FOR_USER:
+        _ws_stream.show_run(run_id, loop)
     return await run_status(run_id)
 
 

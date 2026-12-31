@@ -394,6 +394,37 @@ python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; m
 
 See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (`save_recordings` in `evals/osworld.py`).
 
+## Job records (KAN-656)
+
+`job-records.yml` ("Record finished build jobs (free)", every 3 hours, or by hand with `dry_run` or `prs`) runs
+`python -m evals.job_records`: one row in `job_records` for each PR merged into `main` in the last 14 days that has
+none yet, oldest first, at most 40 a run. It reads GitHub only, calls no model and costs nothing. A column is empty
+(NULL) when GitHub cannot tell.
+
+| Column | Meaning |
+|---|---|
+| `pr` | The pull request's number |
+| `stories` | Every `KAN-n` in the PR title, each once, in order; empty list when none |
+| `title`, `opened_at`, `merged_at` | As on the PR |
+| `risk` | The one label of `low-risk`, `risky`, `needs-vickey`; empty when none or more than one |
+| `checks_passed_first_time` | The first head commit whose required checks (`scripts/pr_gate.py`) decide: false if any attempt failed, even one a re-run fixed; true if all passed or were skipped. A head with checks cancelled or missing leaves it to the next one; none deciding leaves it empty |
+| `review_rounds` | Commits Codex finished a review of; 0 when it left nothing |
+| `merges_from_main` | Merge commits that brought in a commit from outside the PR; empty over GitHub's 250-commit list |
+| `sessions` | Claude sessions seen in `Claude-Session:` commit trailers, or in links in the PR body and the author's comments; empty when none |
+| `est_cost_usd` | Always empty: see below |
+| `bug_prs` | Later PRs that say this one caused their bug |
+| `recorded_at` | When the row was first saved |
+
+Limits:
+
+- **Cost is empty** because no script can read a Claude session's token use: the session's own container keeps no
+  transcript, and GitHub does not know it. Amounts would never go in the repository or in the monthly bill.
+- A session is counted only if it left a commit trailer or its link on the PR (in the body, or in a comment by the
+  PR's author).
+- **Mark a bug** with a line `Caused by: #123` (several: `#123, #456`) in the fixing PR's body before it merges. Added
+  later, or if the row of 123 did not exist yet (the run warns), run the workflow by hand with `prs` = both numbers.
+  Removing the line does not remove the mark.
+
 ## Cost records (KAN-521)
 
 **Billed cloud cost (KAN-545).** `cloud-costs.yml` ("Record the billed Google and Azure cost (free)", daily, or by hand

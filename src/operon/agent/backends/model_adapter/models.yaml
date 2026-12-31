@@ -43,6 +43,26 @@
 # The profiles marked `osworld: true` are the ones an OSWorld run may use; keep them in this order (the order
 # of lists and error messages), and a model added to the catalog follows the same file: add it here, then run
 # python -m operon.models.catalog --write (KAN-377).
+# KAN-539. Prices from platform.claude.com/docs/en/about-claude/pricing, read 2026-12-30; no long-context tier.
+claude-sonnet-5-6:
+  adapter: claude_native
+  model: claude-sonnet-5-6
+  effort: low
+  label: Claude Sonnet 5.6
+  run_room: true
+  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
+  permitted_fallbacks: [claude-sonnet-5-5, claude-sonnet-5]
+
+# Opus 5.6 needs 30-day data retention on the Anthropic account.
+claude-opus-5-6:
+  adapter: claude_native
+  model: claude-opus-5-6
+  effort: low
+  label: Claude Opus 5.6
+  run_room: true
+  pricing: {input_per_mtok: 4.0, cached_input_per_mtok: 0.20, output_per_mtok: 20.0}
+  permitted_fallbacks: [claude-opus-5-5, claude-opus-5, claude-opus-4-8]
+
 claude-sonnet-5-5:
   adapter: claude_native
   model: claude-sonnet-5-5

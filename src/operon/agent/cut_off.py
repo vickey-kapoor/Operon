@@ -18,6 +18,8 @@ from operon.agent.running_plan import visible_words
 from operon.models.state import AgentState
 
 CUT_OFF_LIMIT = 3
+# Times one turn is asked while its reply misses the tools' format (KAN-539).
+FORMAT_TRIES = 3
 
 CUT_OFF_NOTE = (
     "Your last reply was cut off before it finished, so none of its actions ran. Reply again, and keep it short."
@@ -59,3 +61,21 @@ def cut_off_payload(state: AgentState, words: str) -> dict[str, Any]:
     if state.cut_off_streak + 1 >= CUT_OFF_LIMIT:
         return pause
     return {**pause, "action": {"action_type": "wait", "wait_ms": 1000}}
+
+
+def bad_format_pause() -> dict[str, Any]:
+    """The pause after replies that missed their tools' format (KAN-539). Not a cut-off reply, and none of the
+    replies' words are used."""
+    return {
+        "action": {
+            "action_type": "wait_for_user",
+            "text": (
+                f"The model's reply did not match the format of its tools {FORMAT_TRIES} times in a row, "
+                "so none of it ran. "
+                "Check the task and continue, or stop it."
+            ),
+        },
+        "rationale": "",
+        "confidence": 0.3,
+        "active_subgoal": "reply did not match the tools",
+    }

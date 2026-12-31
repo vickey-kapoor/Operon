@@ -38,18 +38,26 @@ class AnthropicClientError(ModelClientError):
 
 # Models where thinking can't be turned off: omit ``thinking`` and keep effort low.
 _THINKING_ALWAYS_ON = ("claude-opus-5-5", "claude-fable-", "claude-mythos-")
+# Claude 5.6: thinking is always on too, and a request that changes anything before a replayed thinking block is
+# refused with a 400 (KAN-539).
+_CLAUDE_5_6 = re.compile(r"claude-(?:opus|sonnet)-5-6(?!\d)")  # a dated id matches, "5-60" does not
+
+
+def history_is_append_only(model: str) -> bool:
+    """Whether ``model`` refuses a request whose earlier turns, system prompt or tools differ from the one before."""
+    return bool(_CLAUDE_5_6.search((model or "").lower()))
 
 
 def thinking_off_fields(model: str) -> dict[str, Any]:
     """Request fields that turn thinking off (or as low as it goes) for ``model``.
 
     Claude Sonnet 5.5 rejects ``{"type": "disabled"}`` with a 400 and takes
-    ``{"type": "between_tools"}`` instead; Opus 5.5, Fable and Mythos reject any way of
-    turning it off, so they get low effort. Older models keep ``disabled``."""
+    ``{"type": "between_tools"}`` instead; Opus 5.5, Fable, Mythos and both 5.6 models
+    reject any way of turning it off, so they get low effort. Older models keep ``disabled``."""
     name = (model or "").lower()
     if "claude-sonnet-5-5" in name:
         return {"thinking": {"type": "between_tools"}}
-    if any(prefix in name for prefix in _THINKING_ALWAYS_ON):
+    if history_is_append_only(name) or any(prefix in name for prefix in _THINKING_ALWAYS_ON):
         return {"output_config": {"effort": "low"}}
     return {"thinking": {"type": "disabled"}}
 
@@ -319,6 +327,8 @@ def _reply_outcome(response_payload: Any, request_kind: str) -> Outcome:
         return "unusable"
     if response_payload.get("stop_reason") == "refusal":
         return "refused"
+    if response_payload.get("stop_reason") == "schema_enforcement_failed":
+        return "unusable"  # KAN-539: a tool call missed its strict schema, so the whole reply is discarded
     if request_kind == "computer_use":
         return "ok" if isinstance(response_payload.get("content"), list) else "unusable"
     try:

@@ -174,7 +174,7 @@ def test_the_judge_reply_is_masked_before_the_cut(reply: str) -> None:
     _clean(reason)
 
 
-def _webarena_error(tmp_path: Path, message: str) -> str:
+def _webarena_row(tmp_path: Path, run: Callable[..., Any]) -> dict[str, Any]:
     class Site(webarena.Site):
         def start(self) -> str | None:
             return None
@@ -184,16 +184,23 @@ def _webarena_error(tmp_path: Path, message: str) -> str:
 
     task = json.loads(webarena.TASKS_FILE.read_text(encoding="utf-8"))["tasks"][0]
     row = webarena.run_one(task, max_steps=2, timeout_s=8, out=tmp_path / "out", checker_python="unused", site=Site(),
-                           run=_raises(RuntimeError(message)))
-    return row["error"]
+                           run=run)
+    return row
+
+
+def _webarena_error(tmp_path: Path, message: str) -> str:
+    return _webarena_row(tmp_path, _raises(RuntimeError(message)))["error"]
+
+
+def _webgames_row(tmp_path: Path, run: Callable[..., Any]) -> dict[str, Any]:
+    task = {"task_id": "p1", "id": "p1", "path": "p1", "title": "P", "description": "d", "tags": [],
+            "difficulty": "easy", "variant": "base", "password": "w", "skill": "s"}
+    return webgames.run_one(task, files={}, password="w", passwords=[], max_steps=2, timeout_s=8, out=tmp_path,
+                            run=run)
 
 
 def _webgames_error(tmp_path: Path, message: str) -> str:
-    task = {"task_id": "p1", "id": "p1", "path": "p1", "title": "P", "description": "d", "tags": [],
-            "difficulty": "easy", "variant": "base", "password": "w", "skill": "s"}
-    row = webgames.run_one(task, files={}, password="w", passwords=[], max_steps=2, timeout_s=8, out=tmp_path,
-                           run=_raises(RuntimeError(message)))
-    return row["error"]
+    return _webgames_row(tmp_path, _raises(RuntimeError(message)))["error"]
 
 
 @pytest.mark.parametrize("run_one", [_webarena_error, _webgames_error])
@@ -226,6 +233,98 @@ def test_a_run_room_refused_start_is_masked_before_the_cut(tmp_path: Path) -> No
     for text in (row["page_reason"], row["model_reason"]):
         assert text.startswith("Operon did not start the task: ..")
         _clean(text)
+
+
+def _mind2web_exit(tmp_path: Path, stderr: str) -> str:
+    return mind2web.run_one(M2W_TASK, max_steps=3, timeout_s=5, out=tmp_path, run=_done(stderr, code=2))["error"]
+
+
+def _webarena_exit(tmp_path: Path, stderr: str) -> str:
+    return _webarena_row(tmp_path, _done(stderr, code=2))["error"]
+
+
+def _webgames_exit(tmp_path: Path, stderr: str) -> str:
+    return _webgames_row(tmp_path, _done(stderr, code=2))["error"]
+
+
+@pytest.mark.parametrize("run_one", [_mind2web_exit, _webarena_exit, _webgames_exit])
+def test_a_web_benchmark_masks_the_exit_output_before_the_cut(run_one: Callable[..., str], tmp_path: Path) -> None:
+    error = run_one(tmp_path, _tail(300))
+    assert "....." in error
+    _clean(error)
+
+
+def test_the_exit_output_hides_one_extra_header_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    value = "header-" + "Only0value"
+    monkeypatch.setenv("OPERON_BROWSER_EXTRA_HEADERS", json.dumps({"X-Token": value}))
+    assert mind2web.stderr_tail(f"sent {value} to the site") == "sent [secret] to the site"
+
+
+def test_an_unreadable_stored_secret_withholds_the_exit_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vault, "get_secret", _raises(vault.SecretError("could not read secret")))
+    tail = mind2web.stderr_tail(f"boom {VALUE}")
+    assert tail.startswith("output withheld")
+    _clean(tail)
+
+
+def test_a_failing_hide_withholds_the_exit_output() -> None:
+    assert mind2web.stderr_tail("boom", hide=_raises(KeyError("x"))) == "output withheld (KeyError)"
+
+
+def test_the_grader_error_is_masked_before_the_cut(tmp_path: Path) -> None:
+    with pytest.raises(mind2web.GraderError) as caught:
+        mind2web.run_grader(tmp_path / "g", tmp_path / "t", tmp_path / "out", model="gpt-test", python=None,
+                            api_key="made-up-grader-key", run=_done(_tail(600)))
+    assert "the grader exited 1: " in str(caught.value) and "....." in str(caught.value)
+    _clean(str(caught.value))
+
+
+def test_a_run_room_browser_error_is_masked_before_its_lines_are_dropped(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright import sync_api
+
+    lines = [VALUE[:12], VALUE[12:24], VALUE[24:]]
+    value = "\n".join(["multi", *lines])  # only its first three lines are kept
+    vault.set_secret("lines", value)
+
+    class Fake:
+        def __getattr__(self, name: str) -> Any:
+            return lambda *args, **kwargs: Fake()
+
+        def __enter__(self) -> Fake:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class Person(Fake):
+        def __init__(self, *args: Any) -> None:
+            self.problems: list[str] = []
+
+        def problem(self, words: str) -> None:
+            self.problems.append(words)
+
+        def start(self, *args: Any, **kwargs: Any) -> bool:
+            raise AssertionError(value + "\nlast line")
+
+    class Browser(Fake):
+        chromium = Fake()
+
+    class Recorder(Fake):
+        def context_options(self) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr(sync_api, "sync_playwright", Browser)
+    monkeypatch.setattr(run_room_person, "Person", Person)
+    monkeypatch.setattr(run_room_live.page_report, "Recorder", lambda *args, **kwargs: Recorder())
+    monkeypatch.setattr(run_room_live.subprocess, "Popen", lambda *args, **kwargs: Fake())
+    monkeypatch.setattr(sanity_app, "port_in_use", lambda port: False)
+    monkeypatch.setattr(sanity_app, "wait_for_server", lambda base, server: None)
+    monkeypatch.setattr(sanity_app, "stop_server", lambda server: None)
+    person = run_room_live.drive("easy-1", "gemini", tmp_path, urls={"start": "http://s"}, site=None, app=None,
+                                 base_urls=None)["person"]
+    [line] = person.problems
+    assert line == "the page did not do what a person needs: [secret] last line"
 
 
 def _results(tmp_path: Path, folder: str) -> list[dict[str, Any]]:

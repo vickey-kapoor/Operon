@@ -309,7 +309,8 @@ def drive(task: str, model: str, folder: Path, *, urls: dict[str, str], site: An
                     person.attend()
                     person.judge_the_page()
             except (PlaywrightError, AssertionError) as exc:
-                lines = [line.strip() for line in str(exc).split("\n") if line.strip()]
+                said = bench_runner.cut_text(str(exc), sys.maxsize)  # all of it, before lines are dropped
+                lines = [line.strip() for line in said.split("\n") if line.strip()]
                 person.problem("the page did not do what a person needs: " + " ".join(lines[:3]))
             finally:
                 try:

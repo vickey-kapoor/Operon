@@ -38,9 +38,11 @@ Approve), `~/.operon` and a local `.env`.
   If fixing its notes needs any other new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
   instead of starting another round. The Codex review after a Fable fix commit does not count toward
   the 3.
-- When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
-  or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
-  weekly summary, and she is told only if the try failed or stalled. A broken main has one owner, named by the
+- When main is broken, fix the real cause in a normal PR, or undo the whole merge that broke it in one (Vickey,
+  2026-12-30), never by skipping, disabling, ignoring or weakening a test or check; Codex, and on a needs-vickey PR the
+  verifier and Fable, fail any PR that does. One try per break, a fix or an undo; a flaky result waits for the weekly
+  summary. The 6 PM review says what broke and whether the try worked, failed or stalled (Vickey, 2026-12-30; before, she
+  was told only if it failed or stalled). A broken main has one owner, named by the
   project chat (Vickey, 2026-12-27); anyone else who sees it reports it and does not fix it. No new story starts while a try is running. The
   pickup never starts a `paid-run` story on its own. The weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
   in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in project threads.
@@ -152,9 +154,10 @@ Approve), `~/.operon` and a local `.env`.
   nothing she is always asked about (above).
   - A story turns out much bigger than the spec said: pause it and ask in the review.
   - The audit missed something and code would break: fix it if it is inside the spec, else ask in the review.
-  - A test or check keeps failing: retry, then park the PR and say why (`docs/merging.md` has the round limits). Never weaken the check.
+  - A test or check keeps failing: retry, then park the PR and say why. Never weaken the check.
   - Two builds touch the same code: run them one after the other.
-  - Something merged breaks main: undo or fix it right away, then tell her in the review.
+  - Something merged breaks main: its one owner, named by the project chat, undoes or fixes it right away, one try, then tells
+    her in the review ("When main is broken", under "Who does what" above). Anyone else only reports it.
   - She says "stop" mid-build: stop, and keep the work unmerged.
   - The spec is unclear: take the safest reading and say which one in the review.
   - A leaked secret or an unexpected cost does not wait for the review: message her at once.

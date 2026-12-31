@@ -270,7 +270,7 @@ Approve), `~/.operon` and a local `.env`.
 not on her PC, mainly in the claude.ai project's threads (2026-12-27).
 The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (read when building a story) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
 and the broken-main rules; `docs/local-setup.md` is her install checklist for
-when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
+when she works in her own checkout on the PC. The pipeline agents are `scanner`, `coder`,
 `verifier`, `lookalike` (finds other places doing the same thing as a change) and `reviewer` (Fable 5.2) under `.claude/agents/`. Project memory and
 `/mnt/project-files/` exist only in project threads; her own sessions do not have them.
 

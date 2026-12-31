@@ -66,12 +66,12 @@ def render_run_replay(run_id: str, root_dir: str | Path | None = None) -> str:
                 f"  after: {entry.after_artifact_path or 'none'}",
                 f"  perception_prompt: {(entry.perception_debug.prompt_artifact_path or 'none')}",
                 f"  perception_raw: {(entry.perception_debug.raw_response_artifact_path or 'none')}",
-                f"  perception_parsed: {entry.perception_debug.parsed_artifact_path}",
+                f"  perception_parsed: {(entry.perception_debug.parsed_artifact_path or 'none')}",
                 f"  perception_retry_log: {(entry.perception_debug.retry_log_artifact_path or 'none')}",
                 f"  perception_selector_trace: {(entry.perception_debug.selector_trace_artifact_path or 'none')}",
                 f"  policy_prompt: {(entry.policy_debug.prompt_artifact_path or 'none')}",
                 f"  policy_raw: {(entry.policy_debug.raw_response_artifact_path or 'none')}",
-                f"  policy_decision: {entry.policy_debug.parsed_artifact_path}",
+                f"  policy_decision: {(entry.policy_debug.parsed_artifact_path or 'none')}",
                 f"  policy_selector_trace: {(entry.policy_debug.selector_trace_artifact_path or 'none')}",
                 f"  action: {entry.executed_action.action.action_type.value}",
                 _outcome_line(entry),
@@ -101,7 +101,7 @@ def render_run_replay(run_id: str, root_dir: str | Path | None = None) -> str:
                     [
                         f"  perception_prompt: {(debug.prompt_artifact_path or 'none')}",
                         f"  perception_raw: {(debug.raw_response_artifact_path or 'none')}",
-                        f"  perception_parsed: {debug.parsed_artifact_path}",
+                        f"  perception_parsed: {(debug.parsed_artifact_path or 'none')}",
                         f"  perception_retry_log: {(debug.retry_log_artifact_path or 'none')}",
                         f"  perception_selector_trace: {(debug.selector_trace_artifact_path or 'none')}",
                     ]

@@ -67,6 +67,10 @@ async def stop_run(loop: AgentLoop | _loops._StoredDesktopRuns, run_id: str) -> 
             # KAN-676: its save is only queued, so another stop's own store still reads the old status.
             stopped = current_runtime().stopped_saved_runs
             if run_id in stopped:
+                # The file still shows a live run: the first save is queued or was lost. Save again and wait for
+                # it; that stop already announced the end and wrote the run_end row.
+                await loop.run_store.save_state(stopped[run_id])
+                await bg_writer.flush()
                 return stopped[run_id]
             stopped[run_id] = record  # before any await
             try:

@@ -13,6 +13,7 @@ from operon.api.routes import browser, desktop
 from operon.api.runtime import loops, tasks
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopRunRequest
+from operon.store import background_writer
 from operon.store.background_writer import bg_writer
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
@@ -300,18 +301,25 @@ async def test_two_stops_of_a_saved_run_announce_it_once_while_its_save_is_queue
     """KAN-676."""
     run_id = _saved_desktop_run(monkeypatch, tmp_path)
     monkeypatch.setattr(bg_writer, "_sync", False)
-    release, readers = threading.Event(), set()
-    real_get = FileBackedRunStore.get_run
+    release, reads = threading.Event(), []
+    real_stop = tasks.stop_run
 
-    async def get_run(store, wanted):
-        record = await real_get(store, wanted)
-        readers.add(store)
-        if len(readers) == 2:  # both stops have read the run: the writer may go on
-            release.set()
-        return record
+    async def stop_run(loop, wanted):
+        real_get = loop.run_store.get_run  # this stop's own store
 
-    monkeypatch.setattr(FileBackedRunStore, "get_run", get_run)
+        async def get_run(of):
+            record = await real_get(of)
+            reads.append(of)
+            if len(reads) == 2:  # both stops have read the run inside stop_run: the writer may go on
+                release.set()
+            return record
+
+        monkeypatch.setattr(loop.run_store, "get_run", get_run)
+        return await real_stop(loop, wanted)
+
+    monkeypatch.setattr(tasks, "stop_run", stop_run)
     busy = asyncio.ensure_future(bg_writer.run(lambda: release.wait(10)))
+    await asyncio.sleep(0)  # the writer takes the wait before either stop queues its save
     try:
         await asyncio.wait_for(asyncio.gather(STOPS[kind](run_id), STOPS[kind](run_id)), 10)
         assert release.is_set()
@@ -341,6 +349,59 @@ async def test_a_desktop_stop_of_a_saved_run_returns_once_its_save_is_on_disk(mo
         release.set()
         await asyncio.wait_for(busy, 10)
         await asyncio.wait_for(bg_writer.flush(), 10)
+
+
+async def test_a_second_stop_waits_for_the_save_the_first_is_still_waiting_on(monkeypatch, tmp_path, events):
+    """KAN-676."""
+    run_id = _saved_desktop_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(bg_writer, "_sync", False)
+    announced, release = asyncio.Event(), threading.Event()
+
+    def publish(event):
+        events.append(event)
+        if event["type"] == "run_completed":
+            announced.set()
+
+    monkeypatch.setattr(ws_stream, "publish_event", publish)
+    busy = asyncio.ensure_future(bg_writer.run(lambda: release.wait(10)))
+    await asyncio.sleep(0)  # the writer takes the wait before the stop queues its save
+    first = asyncio.create_task(STOPS["desktop"](run_id))
+    try:
+        await asyncio.wait_for(announced.wait(), 10)  # the first stop now waits for its save
+        asyncio.get_running_loop().call_later(0.2, release.set)
+        await asyncio.wait_for(STOPS["desktop"](run_id), 10)
+        saved = await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)
+        assert saved.status is RunStatus.CANCELLED
+    finally:
+        release.set()
+        await asyncio.wait_for(busy, 10)
+        await asyncio.wait_for(first, 10)
+        await asyncio.wait_for(bg_writer.flush(), 10)
+
+    assert _endings(events) == [(run_id, "cancelled")]
+
+
+@pytest.mark.parametrize("kind", ["front_door", "desktop"])
+async def test_a_second_stop_saves_again_when_the_first_save_was_lost(monkeypatch, tmp_path, events, kind):
+    """KAN-676."""
+    run_id = _saved_desktop_run(monkeypatch, tmp_path)
+    real = background_writer._replace
+
+    def lose(tmp, path):
+        if path.name == "state.json":
+            tmp.unlink()  # no swap: the old file stays, as when the disk refuses the write
+        else:
+            real(tmp, path)
+
+    monkeypatch.setattr(background_writer, "_replace", lose)
+    await STOPS[kind](run_id)
+    monkeypatch.setattr(background_writer, "_replace", real)
+    await STOPS[kind](run_id)
+
+    saved = await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)
+    assert saved.status is RunStatus.CANCELLED
+    assert _endings(events) == [(run_id, "cancelled")]
+    assert (tmp_path / run_id / "run.jsonl").read_text(encoding="utf-8").count('"run_end"') == 1
 
 
 async def test_a_saved_run_whose_stop_failed_can_be_stopped_again(monkeypatch, tmp_path, events):

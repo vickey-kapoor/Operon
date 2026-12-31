@@ -145,7 +145,8 @@ class OperonRuntime:
     stream: StreamState = field(default_factory=StreamState)
     runs: OrderedDict[str, RunContext] = field(default_factory=OrderedDict)
     # KAN-676: saved desktop runs (left by an earlier process) that this one stopped, by run id. Their save is only
-    # queued, so a second stop would read the old status and announce the end again.
+    # queued and can be lost, so a second stop would read the old status and announce the end again; it saves the
+    # record kept here once more instead.
     stopped_saved_runs: dict[str, AgentState] = field(default_factory=dict)
     # Warnings logged once per process (DPI awareness, KAN-90), by key.
     warned_once: set[str] = field(default_factory=set)

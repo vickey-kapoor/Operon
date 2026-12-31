@@ -5,12 +5,15 @@
 ``grade --fetch`` downloads the pinned official grader (sha256 checked) and runs it in its own venv with its pinned
 requirements; its OpenAI client talks to a local fake chat-completions server (``--grader-base-url``) that refuses the
 settings the real grader model refuses (KAN-508). No real model is called.
+``OPERON_E2E_GRADER_SAVED_DIR``, when set (CI), is a folder of saved copies of the grader files, used before the
+download and filled after it (KAN-542).
 Needs network for the grader download and its pip install (CI has it), ``uv``, and Playwright's Chromium.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -131,7 +134,8 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         # The real official grader, fetched at its pinned commit, in its own venv with the same hash-checked
         # requirements the workflow installs (Fable on #521).
         grader = tmp_path / "grader"
-        m.fetch_grader(grader)
+        saved = os.environ.get("OPERON_E2E_GRADER_SAVED_DIR", "")
+        m.prepare_grader(grader, True, Path(saved) if saved else None)
         venv = tmp_path / "gvenv"
         subprocess.run(["uv", "venv", "--python", "3.12", str(venv)], check=True, capture_output=True)
         python = venv / ("Scripts/python.exe" if (venv / "Scripts").exists() else "bin/python")
@@ -144,7 +148,8 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
                        "--grader-base-url", judge.url + "/v1"]) == 0
         judge.requests.clear()
         grade = ["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
-                 "--grader-dir", str(grader), "--grader-python", str(python), "--tasks-file", str(tasks), "--fetch"]
+                 "--grader-dir", str(grader), "--grader-python", str(python), "--tasks-file", str(tasks), "--fetch",
+                 *(["--saved-dir", saved] if saved else [])]
         # Answers cut off by the token limit leave the task without a label, never failed by the grader (KAN-508).
         assert m.main([*grade, "--grader-base-url", cut_off.url + "/v1"]) == 0
         row = json.loads(report_path.read_text(encoding="utf-8"))["results"][0]

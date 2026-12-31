@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import bench_runner, osworld_v2
+from evals import bench_runner, mind2web, osworld_v2
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 KEYS = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -442,7 +442,7 @@ def test_mind2web_grading_runs_main_code_and_never_runs_the_downloaded_artifact(
     jobs = _workflows()["mind2web.yml"]["jobs"]
     # Every job, the agent's run too, checks out the default branch: running a PR's code there could poison the
     # default branch's Actions cache (CodeQL cache poisoning on #521), so the workflow takes no ref at all.
-    for job in ("check-grader", "run", "grade"):
+    for job in ("grader-files", "check-grader", "run", "grade"):
         checkout = next(s for s in jobs[job]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
         assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
     workflow = _workflows()["mind2web.yml"]
@@ -467,7 +467,11 @@ def test_mind2web_checks_the_run_settings_before_any_approve_or_spend() -> None:
     for name in ("$MIND2WEB_MODEL", "$MIND2WEB_GEMINI_MODEL", "$MIND2WEB_LIMIT", "$MIND2WEB_ONLY",
                  "$MIND2WEB_STEPS", "$MAX_RUN_COST_USD"):
         assert name in script, name
-    assert jobs["check-grader"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "check-grader"
+    assert jobs["grader-files"]["needs"] == "check-inputs" and jobs["check-grader"]["needs"] == "grader-files"
+    assert jobs["run"]["needs"] == "check-grader"
+    # A status function in `if` would run a job past a failed or skipped need.
+    for job in ("grader-files", "check-grader", "run"):
+        assert not any(f in jobs[job]["if"] for f in ("always()", "cancelled()", "failure()")), job
 
 
 def test_the_grader_packages_are_installed_with_hashes() -> None:
@@ -485,6 +489,87 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+def test_the_grader_is_kept_as_a_saved_copy() -> None:
+    # KAN-542: GitHub's busy answers outlasted the retries and ended a paid run. A job with no key reads the saved copy
+    # and hands the files on as an artifact; CI's browser job, on main each night, writes the copy.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    files = jobs["grader-files"]
+    assert "environment" not in files and "secrets." not in json.dumps(files) and "github.token" not in json.dumps(files)
+    assert files["permissions"] == {"contents": "read"} and files["needs"] == "check-inputs"
+    assert files["if"] == jobs["check-grader"]["if"] and files["timeout-minutes"] == 10
+    restore, fetch, upload = files["steps"][-3:]
+    assert restore["uses"].startswith("actions/cache/restore@")
+    saved = restore["with"]["path"]
+    assert fetch["run"].endswith(f"fetch-grader --grader-dir {upload['with']['path']} --saved-dir {saved}")
+    assert upload["uses"].startswith("actions/upload-artifact@") and upload["with"]["if-no-files-found"] == "error"
+    for job in ("check-grader", "grade"):
+        steps = jobs[job]["steps"]
+        assert jobs[job]["env"]["GRADER_ARTIFACT"] == upload["with"]["name"]
+        got = [i for i, s in enumerate(steps) if f'--name "$GRADER_ARTIFACT" --dir {saved}' in s.get("run", "")]
+        used = [i for i, s in enumerate(steps) if f"--saved-dir {saved}" in s.get("run", "")]
+        assert len(got) == len(used) == 1 and got[0] < used[0]
+        assert [s for s in steps if "github.token" in json.dumps(s)] == [steps[got[0]]]
+
+    steps = _workflows()["ci.yml"]["jobs"]["browser-e2e"]["steps"]
+    cache = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/cache@"))
+    test = next(i for i, s in enumerate(steps) if "OPERON_E2E_GRADER_SAVED_DIR" in s.get("env", {}))
+    assert cache < test and steps[cache]["env"]["SEGMENT_DOWNLOAD_TIMEOUT_MINS"] == "1"
+    assert steps[test]["env"]["OPERON_E2E_GRADER_SAVED_DIR"] == "${{ github.workspace }}/" + saved
+    # One key, naming the pinned commit, for the writer and the reader.
+    assert steps[cache]["with"] == restore["with"]
+    assert restore["with"]["key"].endswith(mind2web.GRADER_COMMIT) and "restore-keys" not in restore["with"]
+
+
+def _unpacks_a_cache(step: dict) -> bool:
+    action = str(step.get("uses", "")).split("@")[0]
+    if action.startswith("actions/cache"):
+        return True
+    if not action.split("/")[-1].startswith("setup-"):
+        return False
+    settings = step.get("with", {})
+    off = settings.get("enable-cache") is False or settings.get("package-manager-cache") is False
+    return not off or "cache" in settings
+
+
+def test_no_mind2web_job_with_a_key_unpacks_a_cache() -> None:
+    # KAN-542, review of #870. Only mind2web.yml: other workflows' keyed jobs are not covered by this guard.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    keyed = {name: job for name, job in jobs.items() if "secrets." in json.dumps(job)}
+    assert {"check-grader", "run", "grade"} <= set(keyed)
+    assert [(name, s["uses"]) for name, job in keyed.items() for s in job["steps"] if _unpacks_a_cache(s)] == []
+    assert _unpacks_a_cache({"uses": "actions/cache/restore@x"}) and _unpacks_a_cache({"uses": "astral-sh/setup-uv@x"})
+
+
+def test_the_saved_grader_copy_is_restored_with_a_short_limit() -> None:
+    steps = _workflows()["mind2web.yml"]["jobs"]["grader-files"]["steps"]
+    restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache"))
+    assert restore["timeout-minutes"] <= 2 and restore["continue-on-error"] is True
+    assert restore["env"]["SEGMENT_DOWNLOAD_TIMEOUT_MINS"] == "1"
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
+@pytest.mark.parametrize("job", ["check-grader", "grade"])
+@pytest.mark.parametrize("trouble", ["exit 1", "exec sleep 30"], ids=["fails", "stuck"])
+def test_a_failed_or_stuck_grader_artifact_download_never_fails_the_step(tmp_path: Path, job: str, trouble: str) -> None:
+    steps = _workflows()["mind2web.yml"]["jobs"][job]["steps"]
+    script = next(s["run"] for s in steps if "$GRADER_ARTIFACT" in s.get("run", ""))
+    assert 'timeout 60 gh run download "$RUN_ID" --name "$GRADER_ARTIFACT"' in script
+    gh = tmp_path / "gh"
+    gh.write_text(f'#!/usr/bin/env bash\nif [[ "$*" == *the-grader* ]]; then {trouble}; fi\nexit "${{RUN_EXIT:-0}}"\n')
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "RUN_ID": "1", "ARTIFACT": "the-run",
+           "GRADER_ARTIFACT": "the-grader"}
+
+    def run(**extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", "-e", "-c", script.replace("timeout 60 ", "timeout 1 ")], cwd=tmp_path,
+                              env={**env, **extra}, capture_output=True, text=True, timeout=20)
+
+    done = run()
+    assert done.returncode == 0 and "::warning::" in done.stdout, done.stderr
+    if job == "grade":  # the run's own artifact still fails the step
+        assert run(RUN_EXIT="1").returncode != 0
 
 
 def test_the_webgames_page_is_built_without_any_key_outside_paid_runs() -> None:

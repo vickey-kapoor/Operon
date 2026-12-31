@@ -429,3 +429,42 @@ async def test_the_har_never_holds_the_proxy_password(server, public_name, tmp_p
     assert password not in text and base64.b64encode(f"operon:{password}".encode()).decode() not in text
     assert "proxy-authorization" not in text.lower()
     assert url in [entry["request"]["url"] for entry in json.loads(text)["log"]["entries"]]
+
+
+@pytest.mark.parametrize("mode", ["batch", "observable"])
+async def test_a_cancelled_close_leaves_only_a_clean_har(server, public_name, tmp_path, monkeypatch, mode):
+    port, _ = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
+    monkeypatch.setenv("OPERON_BROWSER_HAR_DIR", str(tmp_path / "har"))
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path / "artifacts", headless=True, record_video=False)
+    executor.configure_run("run-cut", headless=True, mode=mode)
+    executor.set_current_run_id("run-cut")
+    try:
+        page = await executor._current_page()
+        await page.goto(f"http://public.test:{port}/secret")
+        # A HAR large enough that Playwright is still writing it when the cancel arrives.
+        await page.evaluate("Promise.all([...Array(300).keys()].map(i => fetch('/secret?' + i).then(r => r.text())))")
+        assert executor._guard_proxy is not None
+        password = executor._guard_proxy.password
+        context = executor._sessions["run-cut"].context
+        closing, close = asyncio.Event(), context.close
+
+        async def noted_close() -> None:
+            closing.set()
+            await close()
+
+        monkeypatch.setattr(context, "close", noted_close)
+        ending = asyncio.create_task(executor.aclose_run("run-cut"))
+        await asyncio.wait_for(closing.wait(), timeout=10)
+        await asyncio.sleep(0.002)  # into the close, before Playwright has written the HAR
+        assert ending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await ending
+    finally:
+        await executor.aclose_run("run-cut")
+        await executor.aclose()
+    (har,) = (tmp_path / "har").iterdir()
+    text = har.read_text(encoding="utf-8")
+    assert har.name == "run-cut.har" and json.loads(text)["log"]["entries"]
+    assert password not in text and "proxy-authorization" not in text.lower()

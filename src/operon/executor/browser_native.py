@@ -458,7 +458,7 @@ class NativeBrowserExecutor(Executor):
             return
         error = task.exception()
         if error is not None:
-            logger.warning("cleanup_run background close error: %s", error)
+            logger.warning("background browser close error: %s", error)
 
     async def _close_started_parts(
         self,
@@ -2467,13 +2467,29 @@ class NativeBrowserExecutor(Executor):
             self._har_files[context] = Path(context_kwargs["record_har_path"])
 
     async def _close_context(self, context: BrowserContext) -> None:
-        """Close a context, which writes its HAR, and clean that file even when the close fails."""
-        try:
+        """Close a context, which writes its HAR, and clean that file even when the close fails or is cancelled."""
+        recorded = getattr(self, "_har_files", {}).pop(context, None)
+        if recorded is None:
             await context.close()
-        finally:
-            recorded = getattr(self, "_har_files", {}).pop(context, None)
-            if recorded is not None:
+            return
+
+        async def close_and_clean() -> None:
+            try:
+                await context.close()
+            finally:
                 await asyncio.to_thread(_clean_har, recorded)
+
+        # A task of its own: a cancelled close would look for the file before Playwright has written it.
+        task = asyncio.create_task(close_and_clean())
+        self._close_tasks.add(task)  # shutdown waits for it
+        task.add_done_callback(self._close_tasks.discard)
+        try:
+            await asyncio.wait({task})  # unlike awaiting it, this leaves the task running when cancelled
+        except asyncio.CancelledError:
+            task.add_done_callback(self._forget_close_task)  # nobody else will hear its error
+            await asyncio.wait({task}, timeout=_SHUTDOWN_STEP_LIMIT_S)
+            raise
+        task.result()
 
     async def _stop_live_view(self) -> None:
         """Stop the screencast once an observable run's page closes, so its last frame
@@ -2609,6 +2625,8 @@ class NativeBrowserExecutor(Executor):
             # run may be starting. Both hold this lock: wait, then close what the start stored.
             async with self._session_lock:
                 await close_all(detach_all())
+            if self._close_tasks:  # a cancelled close may have left its HAR still being written
+                await asyncio.wait(set(self._close_tasks))
 
         waits = [close_all(detach_all()), after_the_lock()]
         # cleanup_run's closes take no lock. asyncio.wait raises nothing: each error is logged by its done callback.

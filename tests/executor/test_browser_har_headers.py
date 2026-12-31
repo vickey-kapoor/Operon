@@ -336,3 +336,63 @@ async def test_a_failed_start_cleans_its_har_too(executor, tmp_path):
     session = _recording_session(executor, tmp_path / "run-1.har.unclean", json.dumps(har))
     await executor._close_started_parts(context=session.context)
     assert "Proxy-Authorization" not in (tmp_path / "run-1.har").read_text(encoding="utf-8")
+
+
+def _slow_har_session(executor, recorded: Path, release: asyncio.Event, error: Exception | None = None):
+    """A session whose HAR is written by Playwright's driver, which goes on when the close's caller is cancelled."""
+    har = {"log": {"entries": [{"request": {"headers": [{"name": "Proxy-Authorization", "value": "x"}]}}]}}
+    closing = asyncio.Event()
+
+    async def write() -> None:
+        await release.wait()
+        recorded.write_text(json.dumps(har), encoding="utf-8")
+        if error is not None:
+            raise error
+
+    async def close() -> None:
+        closing.set()
+        await asyncio.shield(asyncio.ensure_future(write()))
+
+    session = _session(context_close=close)
+    executor._note_har(session.context, {"record_har_path": str(recorded)})
+    return session, closing
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_close_still_cleans_the_har(executor, tmp_path):
+    release = asyncio.Event()
+    session, closing = _slow_har_session(executor, tmp_path / "run-1.har.unclean", release)
+    executor._sessions["run-1"] = session
+    ending = asyncio.create_task(executor.aclose_run("run-1"))
+    await asyncio.wait_for(closing.wait(), timeout=5)
+    ending.cancel()
+    asyncio.get_running_loop().call_later(0.05, release.set)
+    with pytest.raises(asyncio.CancelledError):
+        await ending
+    assert [p.name for p in tmp_path.glob("run-1.har*")] == ["run-1.har"]
+    assert "Proxy-Authorization" not in (tmp_path / "run-1.har").read_text(encoding="utf-8")
+    session.browser.close.assert_awaited_once()
+    session.playwright.stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_har_close_that_outlives_the_limit_is_still_cleaned_at_shutdown(
+    executor, tmp_path, short_limit, caplog
+):
+    release = asyncio.Event()
+    session, closing = _slow_har_session(
+        executor, tmp_path / "run-1.har.unclean", release, RuntimeError("late close error")
+    )
+    executor._sessions["run-1"] = session
+    ending = asyncio.create_task(executor.aclose_run("run-1"))
+    await asyncio.wait_for(closing.wait(), timeout=5)
+    ending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(ending, timeout=5)
+    session.playwright.stop.assert_awaited_once()
+    assert not list(tmp_path.glob("run-1.har*"))
+    with patch.object(browser_native, "_SHUTDOWN_CLOSE_LIMIT_S", 5.0):
+        asyncio.get_running_loop().call_later(0.05, release.set)
+        await asyncio.wait_for(executor.aclose(), timeout=10)
+    assert [p.name for p in tmp_path.glob("run-1.har*")] == ["run-1.har"]
+    assert caplog.text.count("background browser close error: late close error") == 1

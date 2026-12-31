@@ -4,7 +4,7 @@ Document control: created 2026-12-11 · approver: Vickey · status: draft for he
 the PC).
 
 All coding happens in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). Stories are
-built in the claude.ai project's threads; her own sessions take only what she hands them (2026-12-27). This playbook is not loaded by itself (that cost tokens in every
+built in the Operon coder project (Vickey, 2026-12-30); her own sessions take only what she hands them (2026-12-27). This playbook is not loaded by itself (that cost tokens in every
 session and subagent): read it when you build a story. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
 `docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. `docs/local-setup.md` is only for when she works in her own checkout on the PC.
 

@@ -18,10 +18,12 @@ Approve), `~/.operon` and a local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
-- **Stories are built in the claude.ai project's threads (Vickey, 2026-12-27: "It can happen here").** The project chat
-  runs the work and the threads do the building (Vickey, 2026-12-28). The project also
-  does research, planning, specs, Jira, Confluence, health checks and summaries. Vickey's own Claude Code sessions take
-  only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
+- **Three claude.ai projects (Vickey, 2026-12-30).** "Operon planning and research" plans: research, specs, approvals,
+  Jira, Confluence, health checks and summaries. "Operon coder" builds the stories. "Operon reviewer" checks and ships them.
+  The planning project finishes and ships the builds it already had running and starts no new ones, small bugs included;
+  the one exception is KAN-660 (hidden tests), built there after KAN-656 merges. Operon coder builds KAN-656 first; new
+  approved jobs go to it once KAN-656 has merged. Where a line in this file or `docs/merging.md` says the project chat
+  starts builds or decides merges, this split says which project does it; every check, review and approval stays. Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
   building it, with a link. Never take a story that is already In Progress.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
@@ -43,12 +45,12 @@ Approve), `~/.operon` and a local `.env`.
   weekly summary, and she is told only if the try failed or stalled. A broken main has one owner, named by the
   project chat (Vickey, 2026-12-27); anyone else who sees it reports it and does not fix it. No new story starts while a try is running. The
   pickup never starts a `paid-run` story on its own. The weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
-  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in project threads.
+  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in the Operon coder project (Vickey, 2026-12-30).
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
 - **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
   what's next, and ask for missing approvals before it runs out. The approval limits do not change.
-- At most five builds at once, one story each (Vickey, 2026-12-28), from any approved epic (Vickey, 2026-12-30: "5,
+- At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
   from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
@@ -267,7 +269,7 @@ Approve), `~/.operon` and a local `.env`.
 
 ## Coding in Claude Code in the cloud (Vickey, 2026-12-18)
 "All coding is happening in Claude Code Cloud not local." All coding runs in Claude Code in the cloud (claude.ai/code),
-not on her PC, mainly in the claude.ai project's threads (2026-12-27).
+not on her PC, mainly in the Operon coder project (Vickey, 2026-12-30; "Three claude.ai projects" above).
 The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (read when building a story) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
 and the broken-main rules; `docs/local-setup.md` is her install checklist for
 when she works in her own checkout on the PC. The agents are `scanner`, `coder`,

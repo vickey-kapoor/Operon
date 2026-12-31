@@ -74,14 +74,14 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
         del self.data[(service, username)]
 
 
-# Named here so their levels are known before a test first imports or starts the server (KAN-495).
-for _name in ("operon", "uvicorn", "uvicorn.access", "uvicorn.asgi", "uvicorn.error"):
-    logging.getLogger(_name)
+# Named here so their settings are known before a test first imports or starts the server (KAN-495).
+logging.getLogger("operon")
+_SERVER_LOGGERS = [logging.getLogger(name) for name in ("uvicorn", "uvicorn.access", "uvicorn.asgi", "uvicorn.error")]
 
 
 @pytest.fixture(autouse=True)
 def _process_settings_put_back():
-    """KAN-495: put back the environment and the log levels, and give every test its own secret masker.
+    """KAN-495: put back the environment and the log settings, and give every test its own secret masker.
 
     ``monkeypatch`` alone is not enough: code under test sets variables itself, and a test that then deletes one
     through ``monkeypatch`` gets it back at the end. So this must be undone after ``monkeypatch``: every fixture
@@ -90,8 +90,11 @@ def _process_settings_put_back():
     from operon.core import secret_text
 
     environment = dict(os.environ)
-    loggers = [logging.root, *(item for item in logging.root.manager.loggerDict.values() if isinstance(item, logging.Logger))]
-    levels = [(logger, logger.level) for logger in loggers]
+    known = [logger for logger in logging.root.manager.loggerDict.values() if isinstance(logger, logging.Logger)]
+    # Not operon.trace: Operon sets it up once per process, perhaps first inside a test.
+    levels = [(logger, logger.level) for logger in (logging.root, *known) if logger.name != "operon.trace"]
+    # Starting a server gives these a handler that prints to that test's captured output.
+    outputs = [(logger, list(logger.handlers), logger.propagate) for logger in _SERVER_LOGGERS]
     disabled = logging.root.manager.disable
     secret_text._MASKER = secret_text.Masker()
     yield
@@ -100,6 +103,8 @@ def _process_settings_put_back():
     for logger, level in levels:
         if logger.level != level:
             logger.setLevel(level)
+    for logger, handlers, propagate in outputs:
+        logger.handlers, logger.propagate = handlers, propagate
     for name in (os.environ.keys() | environment.keys()) - {"PYTEST_CURRENT_TEST"}:  # pytest's own, per phase
         if name not in environment:
             del os.environ[name]

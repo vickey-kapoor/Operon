@@ -20,6 +20,8 @@ def test_no_test_starts_with_the_settings_another_left(round_number: int, monkey
     assert os.environ.get("OPERON_DONE_CHECK") == "off"
     assert [logging.getLogger(name).level for name in _LOGGERS] == [logging.NOTSET, logging.NOTSET, logging.WARNING]
     assert logging.root.manager.disable == logging.NOTSET
+    server = logging.getLogger("uvicorn.access")
+    assert (server.handlers, server.propagate) == ([], True)
     # The two caches: what records mask, and what the model reads.
     masker = secret_text.default_masker()
     assert masker.mask(_WORD) == masker.model.mask(_WORD) == _WORD
@@ -31,6 +33,8 @@ def test_no_test_starts_with_the_settings_another_left(round_number: int, monkey
     for name in _LOGGERS:
         logging.getLogger(name).setLevel(logging.ERROR)
     logging.disable(logging.WARNING)
+    server.addHandler(logging.NullHandler())
+    server.propagate = False
     secret_text._MASKER = secret_text.Masker()
     monkeypatch.setattr(vault, "stored_secret_values", lambda strict=False: [_WORD])
     assert _WORD not in secret_text.default_masker().mask(_WORD)

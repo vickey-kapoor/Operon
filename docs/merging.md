@@ -9,7 +9,8 @@ The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read i
   (`k` counts its own, Codex's, the verifier's and Fable's). A new head needs a new look and a new line, except a clean merge of main that the gate
   made itself (`update-branch`, when GitHub reports a ready PR as behind). All projects post
   from the same GitHub account, so the line is a record, not proof, and it replaces no check below.
-- **Problems go back on a draft.** The reviewer turns the PR back to a draft first, then sends the problems. The builder checks that it is a draft
+- **Problems go back on a draft.** The reviewer turns the PR back to a draft first, then takes the `ready-to-check` label off and sends the problems, all of them in
+  round 1. It never pushes a fix itself (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects"). The builder checks that it is a draft
   before each push (and turns it back itself if not), or the gate may merge the fix without a second look.
 
 **When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over

@@ -19,11 +19,12 @@ The agent that wrote a change never passes it. This holds for every job, a small
 The only exceptions are the builds the planning project ships itself (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects").
 - **The build session (Operon coder)** does steps 1 to 5, opens the PR as a draft, and stops there. It never marks a PR ready, not even
   its own docs fix: the gate merges a ready PR without knowing if anyone checked it. If a PR was opened ready by mistake, turn it back to a draft at once.
-- **Handover note**: a short PR comment with the story, the head commit, what changed, what was not checked, and where to look
-  hardest. Then tell Operon reviewer the story, the PR link and the head commit. A docs change needs one too.
+- **Handover note**: a short PR comment with the story, the head commit, what changed, what was not checked, where to look
+  hardest, and a "Lesson:" line: the file its lesson line is in, or why it needs none. A docs change needs a note too. Then put the label
+  `ready-to-check` on the PR: that is how Operon reviewer finds it (`docs/CLAUDE-CODE-REFERENCE.md`, "The label hands the work over").
 - **The check session (Operon reviewer)** is a new session that did not build the job. It checks the draft against the story, then does
   step 6 and the merge, as `docs/merging.md` says ("Who does it").
-- **Problems found** go back to the build session, on the same PR. The PR is turned back to a draft before the fix is pushed, or
+- **Problems found** go back to the build session, on the same PR, all in one list in round 1. The check session never pushes a fix. The PR is turned back to a draft before the fix is pushed, or
   the gate may merge the fix unseen. The builder looks at that before each push, and turns the PR to a draft itself if it is still ready.
 - **A big or unclear job gets its own planning session first**: it needs more than one PR, or the story leaves a design choice
   open. That session writes no code. It puts the plan in a Jira comment on the story and stops; the build session starts from it.

@@ -39,6 +39,8 @@ class PendingApproval(StrictModel):
     dialog_message: str | None = None
     # A tool call raised it, so a yes never replays the turn (KAN-446).
     dialog_from_tool: bool = False
+    # A type the dialog stopped after its focus click, so no text was sent (KAN-470).
+    dialog_untyped: bool = False
     # KAN-557: a yes would type a saved secret (or might: the held call cannot be read). The phone cannot give it.
     uses_secret: bool = False
 

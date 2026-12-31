@@ -1482,3 +1482,21 @@ async def test_a_nested_batch_says_no_text_only_when_its_stopped_type_was_first(
     await loop.step_run(StepRequest(run_id="run-1"))
 
     assert policy.note_not_executed.call_args.kwargs.get("untyped", False) is not earlier_typed
+
+
+async def test_a_restart_still_says_no_text_was_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, x=50, y=60, text="hello")
+    loop, executor, state, _hints_mock, _policy = _loop(monkeypatch, [typing])
+    _on_type(executor)
+    _stop_before_typing(executor)
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    saved = AgentState.model_validate_json(state.model_dump_json())  # as state.json keeps it
+    restarted, _executor, _state, hints, _policy = _loop(monkeypatch, [], held=False)
+    restarted.run_store.get_run = AsyncMock(return_value=saved)
+    restarted.run_store.set_status = AsyncMock(return_value=saved)
+    restarted.restore_pending_approval(saved)
+    await restarted.resume_run("run-1")
+
+    [said] = _hints(hints, "dialog_answer")
+    assert "no text was typed" in said and "may already be there" not in said

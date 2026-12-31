@@ -1461,6 +1461,7 @@ class AgentLoop:
             # Masked: after a restart a message that held a secret matches no dialog, so the person is asked again.
             dialog_message=_masked_or_withheld(dialog.message) if dialog is not None else None,
             dialog_from_tool=dialog is not None and dialog.partial,
+            dialog_untyped=dialog is not None and dialog.untyped,
             fingerprint=_saved_fingerprint(pending[0]) if pending else None,
             gate=pending[1] if pending else None,
             category=pending[2] if pending else "",
@@ -1516,7 +1517,13 @@ class AgentLoop:
             scratch = self._scratch(run_id)
             if scratch.dialog_pause is None:
                 scratch.dialog_pause = _DialogPause(
-                    pending.dialog_kind, pending.dialog_message or "", False, None, 1, pending.dialog_from_tool
+                    pending.dialog_kind,
+                    pending.dialog_message or "",
+                    False,
+                    None,
+                    1,
+                    pending.dialog_from_tool,
+                    untyped=pending.dialog_untyped,
                 )
         if pending.reason:
             record.pause_reason = pending.reason  # what the person is about to approve

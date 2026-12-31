@@ -31,8 +31,10 @@ records the zoom setting and its cost.
 
 Outcomes per sample: ``hit``, ``miss`` (clicked outside the target, or clicked on a refusal), ``no_click``
 (the first turn proposed no click) and ``error``. A refusal is a ``hit`` only when there is no click and the model
-declined by a call: it gave up, asked the user, or called wait. A reply in words only or one cut off at its length
-limit declined nothing and is ``no_click``, as the release's Operator script scores a text reply wrong. The report (``.var/bench/grounding-<stamp>.json``)
+declined by a call: it gave up, only waited, or (with ``OPERON_ASK_USER`` on, which the paid workflow does not set) asked
+the user. A click Gemini wants confirmed is ``no_click``. So is a reply in words only or one cut off at its length limit:
+our choice, following the release's Jedi script (evaluation/qwen25_vllm_osworld_g_jedi.py), where a wait call declines
+and a reply without a usable call is wrong. The report (``.var/bench/grounding-<stamp>.json``)
 gives accuracy per set and target type, and the cost. Spend is capped like the
 live benchmark (``--max-cost-usd`` / ``MAX_RUN_COST_USD``, default $5).
 
@@ -76,6 +78,7 @@ from evals.bench_runner import (
 )
 from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
+from operon.agent.ask_user import ASK_USER
 from operon.core.run_logging import ensure_console_tag, run_log_scope
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -90,6 +93,7 @@ SETS = ("v2-desktop", "v2-web", "pro")
 OSWORLD_G_REPO, OSWORLD_G_REVISION = "xlang-ai/OSWorld-G", "daa6bd8e0e629f0917ad2984df930bf0bd967540"
 OSWORLD_G = "osworld-g"
 ALL_SETS = (*SETS, OSWORLD_G)  # SETS stays the default: a run without --set must not cost more
+_WAIT_CALLS = ("wait", "wait_5_seconds")
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")  # no slashes, no leading dot
 OUTCOMES = ("hit", "miss", "no_click", "error")
 BACKEND = "computer_use"
@@ -433,18 +437,21 @@ def _in_polygon(point: tuple[int, int], polygon: tuple[float, ...]) -> bool:
 
 
 def _declined(decision: PolicyDecision) -> bool:
-    """Whether the model declined by a call. The backend's action alone cannot say: a reply in words only, a cut-off
-    one and a screenshot request all come out as a wait."""
-    action_type = decision.action.action_type
-    if action_type == ActionType.STOP:  # gave up
+    """Whether the model declined by a call: give up, wait, or, only with ``OPERON_ASK_USER`` on, ask.
+
+    The action type alone cannot say: a reply in words only, a cut-off one and a screenshot request all come out as a
+    wait, and a click Gemini wants confirmed comes out as a wait for the user.
+    """
+    action = decision.action
+    if action.action_type == ActionType.STOP:  # gave up
         return True
     if decision.cut_off:
         return False
-    if action_type == ActionType.WAIT_FOR_USER:  # asked
-        return True
-    # A wait call: the calls have intents (even ""), and the step is named after the wait.
-    return (action_type == ActionType.WAIT and bool(decision.call_intents)
-            and decision.active_subgoal.split(" ")[0] in ("wait", "wait_5_seconds"))
+    if action.action_type == ActionType.WAIT_FOR_USER:
+        return action.tool == ASK_USER  # only the model's own question names it
+    # Only wait calls: the calls have intents (even ""), and the step names each call.
+    return (action.action_type in (ActionType.WAIT, ActionType.BATCH) and bool(decision.call_intents)
+            and all(part.split(" ")[0] in _WAIT_CALLS for part in decision.active_subgoal.split("; ")))
 
 
 def score_sample(sample: Sample, decision: PolicyDecision) -> tuple[str, float | None]:

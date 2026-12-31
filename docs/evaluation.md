@@ -135,8 +135,10 @@ the model sees them.
 `--set osworld-g` adds nothing to a default run: [OSWorld-G](https://github.com/xlang-ai/OSWorld-G) (Apache 2.0, pinned to a
 commit) runs only when named, 564 samples from OSWorld screenshots with its original instructions (`--per-set 564` for all).
 A target is a box or a polygon. 54 samples are refusals, where the target is not on the screen: a hit is no click and a
-call that declines (give up, ask the user, or wait), with the prompt unchanged, so the model is not told it may decline.
-A reply in words only or a cut-off reply is not a hit, as in the release's Operator script. The report also gives
+call that declines (give up or wait; asking the user only with `OPERON_ASK_USER` on, which the paid workflow does not
+set), with the prompt unchanged, so the model is not told it may decline. A click Gemini wants confirmed is not a hit.
+Nor is a reply in words only or a cut-off reply: our choice, following the release's Jedi script
+(`evaluation/qwen25_vllm_osworld_g_jedi.py`), where a wait call declines and a reply without a usable call is wrong. The report also gives
 accuracy per official category, and a sample in several categories counts in each. The dashboard shows these runs in its
 run details; they have no ScreenSpot-Pro score. No score or cost has been measured.
 

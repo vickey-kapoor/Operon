@@ -499,14 +499,20 @@ def test_score_sample_boxes_and_polygons() -> None:
 
 WAIT = AgentAction(action_type=ActionType.WAIT, wait_ms=1000)
 STOP = AgentAction(action_type=ActionType.STOP)
-ASK = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="which one?")
+ASK = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="which one?", tool="ask_user")
+HELD = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="sure?")  # a call Gemini wants confirmed
 WAIT_CALL = {"call_intents": ("",), "active_subgoal": "wait seconds=1"}
 
 
 @pytest.mark.parametrize(("action", "fields", "outcome"), [
     (STOP, {}, "hit"),
     (ASK, {}, "hit"),
-    (ASK, {"cut_off": True}, "no_click"),  # the pause after repeated cut-off replies
+    (ASK, {"cut_off": True}, "no_click"),
+    (HELD, {"call_intents": ("",), "active_subgoal": "click_at x=500 y=500"}, "no_click"),
+    (AgentAction(action_type=ActionType.BATCH, actions=[WAIT, WAIT]),
+     {"call_intents": ("", ""), "active_subgoal": "wait seconds=1; wait_5_seconds"}, "hit"),
+    (AgentAction(action_type=ActionType.BATCH, actions=[WAIT, WAIT]),
+     {"call_intents": ("", ""), "active_subgoal": "wait seconds=1; take_screenshot"}, "no_click"),
     (WAIT, WAIT_CALL, "hit"),
     (WAIT, {"call_intents": ("",), "active_subgoal": "wait_5_seconds"}, "hit"),
     (WAIT, {**WAIT_CALL, "cut_off": True}, "no_click"),
@@ -529,18 +535,10 @@ def _call(name: str, **args) -> dict:
     return {"functionCall": {"name": name, "args": args}}
 
 
-@pytest.mark.parametrize(("reply", "outcome"), [
-    (_gemini(_call("wait", seconds=2)), "hit"),
-    (_gemini(_call("wait_5_seconds")), "hit"),
-    (_gemini(_call("give_up", reason="not on the screen")), "hit"),
-    (_gemini(_call("take_screenshot")), "no_click"),
-    (_gemini({"text": "That element is not on the screen."}), "no_click"),
-    (_gemini(_call("wait", seconds=2), finish="MAX_TOKENS"), "no_click"),
-    (_gemini({"text": "I cannot"}, finish="MAX_TOKENS"), "no_click"),
-    (_gemini({"text": ""}, finish="MALFORMED_FUNCTION_CALL"), "no_click"),
-    (_gemini(_call("click_at", x=500, y=500)), "miss"),
-])
-async def test_a_refusal_through_the_real_backend(tmp_path, reply, outcome) -> None:
+CONFIRM = {"decision": "require_confirmation", "explanation": "sure?"}
+
+
+async def _refusal_through_the_real_backend(reply: dict, tmp_path):
     """The HTTP reply is scripted; the client and backend are the real ones, so a change to their fields shows here."""
     from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
     from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
@@ -551,7 +549,37 @@ async def test_a_refusal_through_the_real_backend(tmp_path, reply, outcome) -> N
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply)))
     backend = BrowserComputerUseBackend(client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt")
 
-    result = await grounding.run_sample(_osworld()[REFUSAL], _png(), lambda s: backend, tmp_path)
+    return await grounding.run_sample(_osworld()[REFUSAL], _png(), lambda s: backend, tmp_path)
+
+
+@pytest.mark.parametrize(("reply", "outcome"), [
+    (_gemini(_call("wait", seconds=2)), "hit"),
+    (_gemini(_call("wait_5_seconds")), "hit"),
+    (_gemini(_call("give_up", reason="not on the screen")), "hit"),
+    (_gemini(_call("take_screenshot")), "no_click"),
+    (_gemini({"text": "That element is not on the screen."}), "no_click"),
+    (_gemini(_call("wait", seconds=2), finish="MAX_TOKENS"), "no_click"),
+    (_gemini({"text": "I cannot"}, finish="MAX_TOKENS"), "no_click"),
+    (_gemini({"text": ""}, finish="MALFORMED_FUNCTION_CALL"), "no_click"),
+    (_gemini(_call("click_at", x=500, y=500)), "miss"),
+    (_gemini(_call("click_at", x=500, y=500, safety_decision=CONFIRM)), "no_click"),
+    (_gemini(_call("wait", seconds=2, safety_decision=CONFIRM)), "no_click"),
+    (_gemini(_call("wait", seconds=2), _call("wait_5_seconds")), "hit"),
+    (_gemini(_call("wait", seconds=2), _call("take_screenshot")), "no_click"),
+    (_gemini(_call("wait", seconds=2), _call("press_key", key="Enter")), "no_click"),
+    (_gemini(_call("wait", seconds=2), _call("click_at", x=500, y=500)), "miss"),
+])
+async def test_a_refusal_through_the_real_backend(tmp_path, reply, outcome) -> None:
+    result = await _refusal_through_the_real_backend(reply, tmp_path)
+
+    assert result.outcome == outcome, result.detail
+
+
+@pytest.mark.parametrize(("setting", "outcome"), [("on", "hit"), ("off", "error")])
+async def test_a_refusal_asked_through_the_real_backend(tmp_path, monkeypatch, setting, outcome) -> None:
+    monkeypatch.setenv("OPERON_ASK_USER", setting)  # off: there is no such call, so the reply cannot be handled
+
+    result = await _refusal_through_the_real_backend(_gemini(_call("ask_user", question="Which one?")), tmp_path)
 
     assert result.outcome == outcome, result.detail
 

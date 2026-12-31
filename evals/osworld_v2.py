@@ -61,6 +61,7 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    clean_fresh_look,
     clean_lost,
     clean_timing,
     clean_usage,
@@ -100,7 +101,7 @@ IMAGE_BYTES = 14_891_811_084
 IMAGE_SHA256 = "14b08aa7ba6c023ecb91d46de8df5de32af4d1d6bd75ea925519caf9677fc8b3"
 IMAGE_FILE = "osworld-v2-ubuntu-x86.qcow2"
 MIN_FREE_GB = 60  # the zip, the unpacked image and the container's writable disk
-MIN_RUN_FREE_GB = 30  # before every run: the assets (ASSET_LIMIT_BYTES at most) and a task's container
+MIN_RUN_FREE_GB = 16  # before every run: the assets (ASSET_LIMIT_BYTES at most) and 10 GB for a task's container
 WORKER_FILE = "worker"  # which session the child leads, so --cleanup can stop it if the parent was killed
 MANIFEST = "manifest.json"
 WORK_FOLDERS = ("raw", "cache", "tmp", "cwd", "operon", "config")  # made new for every run
@@ -129,7 +130,7 @@ CHILD_ENV_ALLOW = (
 _NUMBER_RE = re.compile(r"[0-9]{3}")
 _FOLDER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
-ASSET_LIMIT_BYTES = 20_000_000_000
+ASSET_LIMIT_BYTES = 6_000_000_000  # all files at ASSETS_COMMIT together are 4.9 GB
 
 
 class SetupTimeout(RuntimeError):
@@ -845,6 +846,8 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
     safe.update(clean_lost(row))
     if timing := clean_timing(row.get("timing")):  # KAN-544: times and numbers only
         safe["timing"] = timing
+    if fresh_look := clean_fresh_look(row.get("fresh_look")):  # KAN-537: counts and times only
+        safe["fresh_look"] = fresh_look
     return safe
 
 
@@ -923,6 +926,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "started_at": started_at, "finished_at": finished_at, "git_sha": bench_runner.checkout_commit(),
         "version": bench_runner.checkout_version(), "model": args.model,
         "model_id": model_id, "done_check": done_check,
+        "fresh_look": bench_runner.SHARED_SETTINGS["OPERON_FRESH_LOOK"],
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
         "summary": summary, "results": rows,

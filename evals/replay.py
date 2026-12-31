@@ -1182,6 +1182,7 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
         if v is not None and k not in _REMOVED_FULL_HARNESS_VARS
     }
     env["OPERON_TEST_SAFE_MODE"] = "true"
+    env.setdefault("OPERON_FRESH_LOOK", "off")  # a recording without it takes no extra look (KAN-537)
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {}))  # restores anything popped below
         # A setting the run did not have must not leak in from this machine.
@@ -1232,15 +1233,18 @@ def recorded_path_rules(host: dict | None):
             path = base / path
         return PureWindowsPath(ntpath.normpath(str(path)))
 
-    class _WindowsPath:  # file_guard's ``Path(text).expanduser().resolve()``
-        def __init__(self, raw: str) -> None:
-            self.raw = raw
+    class _WindowsPath(PureWindowsPath):
+        """``file_guard``'s ``Path``: every pure method, and the ones that ask the machine answered from the recording."""
+
+        @classmethod
+        def cwd(cls) -> "_WindowsPath":
+            return cls(cwd)
 
         def expanduser(self) -> "_WindowsPath":
-            return self
+            return self  # ``resolve`` reads the "~"
 
         def resolve(self) -> PureWindowsPath:
-            return windows_path(self.raw, cwd)
+            return windows_path(str(self), cwd)
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(file_guard, "tool_path", windows_path))

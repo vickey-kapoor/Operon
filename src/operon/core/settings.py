@@ -44,13 +44,12 @@ logger = logging.getLogger(__name__)
 _KEYRING_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
 _TRUE = {"1", "true", "yes", "on"}
 
-# KAN-235 (decision D7): the default of OPERON_CLICK_TEXT (click-label OCR) and OPERON_TRUST_CATEGORIES for a
-# real-PC run. False until the OCR time per click is measured on the Windows VM (KAN-235's timing step, needs
-# Vickey's OK for the VM); flipping both features on by default is this one line. A benchmark run (see
-# ``Settings.is_benchmark_run``) always resolves both to off, and an explicit on or off in the environment wins.
-# Before flipping this to True: set OPERON_BENCHMARK=on for evals/live_bench.py and the free e2e tests (nothing sets it
-# today), or they would start reading click labels and judging risk categories too.
-REAL_PC_CLICK_SAFETY_DEFAULT = False
+# KAN-235 (decision D7): the default of OPERON_CLICK_TEXT (click-label OCR) for a real-PC run. False until the OCR time
+# per click is measured on the Windows VM (KAN-235's timing step, needs Vickey's OK for the VM).
+REAL_PC_CLICK_TEXT_DEFAULT = False
+# KAN-551: the default of OPERON_TRUST_CATEGORIES (ask before Delete all, Send and other named risks) for a real-PC run.
+# For both: a benchmark run (see ``Settings.is_benchmark_run``) resolves to off, and an explicit on or off wins.
+REAL_PC_TRUST_CATEGORIES_DEFAULT = True
 
 
 def benchmark_run(benchmark: bool, environment: str) -> bool:
@@ -145,8 +144,11 @@ class Settings(BaseModel):
     browser_har_dir: Path | None = _env_field("OPERON_BROWSER_HAR_DIR")
     # Headers added to every request to every site; empty is off (KAN-496). The values are secrets.
     browser_extra_headers: dict[str, str] = _env_field("OPERON_BROWSER_EXTRA_HEADERS", {})
-    # Look at the screen again just before a pointer action; skip it if the spot changed (KAN-207).
-    fresh_look: bool = _env_field("OPERON_FRESH_LOOK", False)
+    # KAN-356: whether the browser may open local and private addresses. Cloud-metadata ones never open.
+    browser_allow_private: bool = _env_field("OPERON_BROWSER_ALLOW_PRIVATE", False)
+    # Look at the screen again just before a pointer action (KAN-207): "on" skips it if the spot changed,
+    # "watch" lets it run and records what "on" would have done (KAN-537), "off" does not look.
+    fresh_look: str = _env_field("OPERON_FRESH_LOOK", "off")
     # Gemini's own content filter: "default" sends no safetySettings, "high_only" relaxes it to
     # BLOCK_ONLY_HIGH. Never touches Operon's safety gates or the safety_decision flow.
     gemini_safety: str = _env_field("OPERON_GEMINI_SAFETY", "default")
@@ -209,19 +211,20 @@ class Settings(BaseModel):
     short_context: bool = _env_field("OPERON_SHORT_CONTEXT", False)
     trust_gate: bool = _env_field("OPERON_TRUST_GATE", True)
     # The trust gate reads the text under a click from the screenshot (KAN-163; needs [ocr]).
-    # Unset: REAL_PC_CLICK_SAFETY_DEFAULT on a real-PC run, off on a benchmark run (KAN-235); an explicit value wins.
+    # Unset: REAL_PC_CLICK_TEXT_DEFAULT on a real-PC run, off on a benchmark run (KAN-235); an explicit value wins.
     click_text: bool = _env_field("OPERON_CLICK_TEXT", False)
     trust_deny: tuple[str, ...] = _env_field("OPERON_TRUST_DENY", ())
     # Empty: the gate's built-in confirm list.
     trust_confirm: tuple[str, ...] = _env_field("OPERON_TRUST_CONFIRM", ())
     trust_allow_domains: tuple[str, ...] = _env_field("OPERON_TRUST_ALLOW_DOMAINS", ())
-    # Named risk categories (KAN-103). Unset: same default rule as click_text (KAN-235).
+    # Named risk categories (KAN-103). Unset: REAL_PC_TRUST_CATEGORIES_DEFAULT (on, KAN-551) on a real-PC run, off on a
+    # benchmark run; an explicit value wins.
     trust_categories: bool = _env_field("OPERON_TRUST_CATEGORIES", False)
     # Secrets vault (KAN-103): experimental, off by default.
     secrets: bool = _env_field("OPERON_SECRETS", False)
     # Model API keys from the OS credential store (KAN-186): auto (Windows and macOS only), on, or off.
     keyring: str = _env_field("OPERON_KEYRING", "auto")
-    # Empty: all five categories.
+    # Empty: all seven categories.
     trust_category_list: tuple[str, ...] = _env_field("OPERON_TRUST_CATEGORY_LIST", ())
     # "" when unset or not a known mode: the server default (risky).
     permission_mode: str = _env_field("OPERON_PERMISSION_MODE", "")
@@ -476,6 +479,7 @@ class _Parser:
     def build(self) -> Settings:
         keyring_raw = self.text("OPERON_KEYRING").strip().lower()
         from operon.agent.actions import zoom as zoom_mod
+        from operon.agent.perception import fresh_look as fresh_look_mod
 
         for name in _REMOVED_FULL_HARNESS_VARS:
             value = self.env.get(name, "").strip()
@@ -488,6 +492,13 @@ class _Parser:
         if zoom_mode in _TRUE:
             zoom_mode = zoom_mod.DENSE
         zoom_mode = self.choice("OPERON_ZOOM", zoom_mode, set(zoom_mod.MODES), zoom_mod.DENSE)
+
+        fresh_look = self.text("OPERON_FRESH_LOOK").strip().lower()
+        if fresh_look in _TRUE:
+            fresh_look = fresh_look_mod.ON
+        elif fresh_look in {"0", "false", "no"}:
+            fresh_look = fresh_look_mod.OFF
+        fresh_look = self.choice("OPERON_FRESH_LOOK", fresh_look, set(fresh_look_mod.MODES), fresh_look_mod.OFF)
 
         permission = self.text("OPERON_PERMISSION_MODE").strip().lower()
         permission = self.choice("OPERON_PERMISSION_MODE", permission, {"ask", "risky", "auto"}, "")
@@ -519,7 +530,7 @@ class _Parser:
 
         environment = (self.raw("OPERON_ENVIRONMENT") or "").strip().lower() or "live"
         benchmark = self.flag("OPERON_BENCHMARK", "off")
-        click_safety_default = REAL_PC_CLICK_SAFETY_DEFAULT and not benchmark_run(benchmark, environment)
+        real_pc = not benchmark_run(benchmark, environment)
 
         values: dict[str, Any] = dict(
             benchmark=benchmark,
@@ -568,7 +579,8 @@ class _Parser:
             browser_profile=self.flag_or_default("OPERON_BROWSER_PROFILE", True),
             browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
             browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
-            fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),
+            browser_allow_private=self.flag_or_default("OPERON_BROWSER_ALLOW_PRIVATE", False),
+            fresh_look=fresh_look,
             gemini_safety=gemini_safety,
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),
             settle_max_s=min(15.0, max(0.5, self.number("OPERON_SETTLE_MAX_S", "3.0", float, fatal=False))),
@@ -601,11 +613,11 @@ class _Parser:
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
             short_context=self.flag("OPERON_SHORT_CONTEXT", "off"),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},
-            click_text=self.flag_or_default("OPERON_CLICK_TEXT", click_safety_default),
+            click_text=self.flag_or_default("OPERON_CLICK_TEXT", REAL_PC_CLICK_TEXT_DEFAULT and real_pc),
             trust_deny=_split(self.text("OPERON_TRUST_DENY"), lower=True),
             trust_confirm=_split(self.text("OPERON_TRUST_CONFIRM"), lower=True),
             trust_allow_domains=_split(self.text("OPERON_TRUST_ALLOW_DOMAINS"), lower=True),
-            trust_categories=self.flag_or_default("OPERON_TRUST_CATEGORIES", click_safety_default),
+            trust_categories=self.flag_or_default("OPERON_TRUST_CATEGORIES", REAL_PC_TRUST_CATEGORIES_DEFAULT and real_pc),
             secrets=self.flag("OPERON_SECRETS", "off"),
             keyring=self.choice(
                 "OPERON_KEYRING", _KEYRING_ALIASES.get(keyring_raw, keyring_raw), {"auto", "on", "off"}, "auto"
@@ -708,6 +720,7 @@ def stuck_model_problem(model: str) -> str | None:
 def task_setting_problem(server: Settings, changes: Mapping[str, Any]) -> str | None:
     """Why a task must not have ``changes`` (fields of :data:`TASK_FIELDS`) over ``server``, or None (KAN-639)."""
     from operon.agent.actions import zoom
+    from operon.agent.perception import fresh_look
     from operon.agent.tools import RUN_SHELL, enabled_tools, unknown_tools
 
     for name, value in changes.items():
@@ -719,11 +732,15 @@ def task_setting_problem(server: Settings, changes: Mapping[str, Any]) -> str | 
             return f"{name} cannot be {value!r}: that is not the kind of value this setting takes"
         if name == "zoom" and value not in zoom.MODES:
             return f"zoom cannot be {value!r}: it is one of {', '.join(sorted(zoom.MODES))}"
+        if name == "fresh_look" and value not in fresh_look.MODES:
+            return f"fresh_look cannot be {value!r}: it is one of {', '.join(sorted(fresh_look.MODES))}"
         if name == "tools" and value is not None and (unknown := unknown_tools(value)):
             return f"tools cannot name {', '.join(unknown)}: Operon has no such tool"
         if value == getattr(server, name):
             continue
-        if name in TASK_GUARDS and not value:
+        # Of fresh_look's modes only "on" stops an action, so only taking "on" away removes a guard.
+        removed = getattr(server, name) == fresh_look.ON if name == "fresh_look" else not value
+        if name in TASK_GUARDS and removed:
             return f"a task cannot switch off {name}, which this computer has on"
         if name == "browser_profile" and value:
             return "a task cannot switch on browser_profile, which this computer has off"

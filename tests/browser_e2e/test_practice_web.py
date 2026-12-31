@@ -255,9 +255,10 @@ async def test_the_real_server_and_live_bench_grade_a_practice_run(
     stub = Stub(await _in_thread(script, practice_site))
     port, key = free_port(), "practice-local-key"
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "GEMINI_API_KEY": "fake-test-key", "OPERON_USE_VERTEX": "false",
-           "GEMINI_API_BASE_URL": stub.url, "OPERON_BROWSER_PROFILE": "off", "BROWSER_HEADLESS": "true",
+           "GEMINI_API_BASE_URL": stub.url, "OPERON_BROWSER_PROFILE": "off", "OPERON_BENCHMARK": "on", "BROWSER_HEADLESS": "true",
            "BROWSER_WIDTH": "1280", "BROWSER_HEIGHT": "900", "OPERON_RUNTIME_ROOT": str(tmp_path), "API_KEYS": key}
     env.pop("OPERON_RUNS_ROOT", None)
+    env.pop("OPERON_TRUST_CATEGORIES", None)  # OPERON_BENCHMARK turns them off, as the documented command does (KAN-551)
     env.pop("OPERON_TEST_SAFE_MODE", None)  # the tests' own switch would stop the server running the task
     monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path / "runs" / run_id)
 
@@ -272,6 +273,7 @@ async def test_the_real_server_and_live_bench_grade_a_practice_run(
         async with async_site_client(f"http://127.0.0.1:{port}", headers={"X-API-Key": key}, timeout=60) as client:
             await _wait_until_up(client, server)
             await live_bench.require_no_browser_profile(client)
+            await live_bench.require_no_risk_categories(client)
             result = await live_bench.run_task(client, task, judge, timeout_s=90, approve_pauses=2, site=practice_site)
     finally:
         server.terminate()

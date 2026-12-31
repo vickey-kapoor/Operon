@@ -26,6 +26,7 @@ from operon.agent.tools import (
     pdf_text,
     tool_path,
 )
+from operon.core.addresses import PUBLIC, classify_address, is_metadata_name
 from operon.core.launch_env import launch_env
 from operon.core.secret_text import deferred_cut, masked_head
 from operon.core.settings import get_settings, in_task_settings
@@ -116,26 +117,6 @@ async def _kill_tree(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
-
-
-def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address):
-        # An IPv4 address hidden in an IPv6 one: mapped (::ffff:a.b.c.d), translated
-        # (::ffff:0:a.b.c.d), compatible (::a.b.c.d) or NAT64 (64:ff9b::a.b.c.d): judge the IPv4 address.
-        if ip.ipv4_mapped is not None:
-            return _is_public(ip.ipv4_mapped)
-        if int(ip) >> 32 == 0xFFFF0000:
-            return _is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        if int(ip) >> 32 == 0 and int(ip) > 1:
-            return _is_public(ipaddress.IPv4Address(int(ip)))
-        if ip in _NAT64:
-            return _is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        if ip.is_site_local:
-            return False
-    return ip.is_global and not ip.is_multicast
-
-
 async def _resolve(host: str, port: int) -> list[str]:
     """The addresses a host name resolves to (patched in tests)."""
     try:
@@ -148,6 +129,8 @@ async def _resolve(host: str, port: int) -> list[str]:
 async def _public_addresses(host: str, port: int) -> list[str]:
     """The addresses to try for a host; refuse if any resolved address is local,
     private or a cloud-metadata address (SSRF)."""
+    if is_metadata_name(host):
+        raise ToolError(f"refused: {host} resolves to a local, private or cloud-metadata address")
     if host.isdigit() and int(host) < 2**32:
         # A bare decimal IPv4 address (http://2130706433/ is 127.0.0.1): read it here, since
         # not every OS resolver does (Windows does not).
@@ -157,7 +140,7 @@ async def _public_addresses(host: str, port: int) -> list[str]:
     if not addresses:
         raise ToolError(f"failed: could not resolve {host}")
     for address in addresses:
-        if not _is_public(ipaddress.ip_address(address)):
+        if classify_address(ipaddress.ip_address(address)) != PUBLIC:
             raise ToolError(f"refused: {host} resolves to a local, private or cloud-metadata address ({address})")
     return addresses
 

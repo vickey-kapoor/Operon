@@ -620,6 +620,38 @@ def test_relative_roots_follow_the_recorded_working_directory(tmp_path):
         assert blocked_file_path(in_cwd, intent="task", run_dir=tmp_path) is None
 
 
+def test_a_recorded_windows_run_that_writes_a_file_is_judged_its_way(tmp_path):
+    """KAN-448: the stand-in for ``Path`` had no ``cwd``, so replaying a Windows run's write_file crashed."""
+    from operon.agent.policy.file_guard import blocked_file_path
+
+    host = {"os": "nt", "home": r"C:\Users\alice", "cwd": r"C:\Operon\app"}
+    settings = {"OPERON_ALLOWED_FILE_ROOTS": r"C:\Users\alice\Documents,C:\Operon"}
+
+    def blocked(path: str) -> str | None:
+        action = AgentAction.model_validate(_tool("write_file", path=path, content="milk"))
+        return blocked_file_path(action, intent="task", run_dir=tmp_path)
+
+    with rp.loop_environment(settings), rp.recorded_path_rules(host):
+        assert blocked(r"C:\Users\alice\Documents\note.txt") is None
+        assert blocked(r"C:\Operon\app\note.txt") is None
+        # The settings file of the recorded working folder and the folders above it, in any case.
+        for env in (r"C:\Operon\app\.env", r"c:\operon\APP\.ENV", r"C:\Operon\.env"):
+            assert blocked(env) == env
+
+
+def test_a_recorded_windows_upload_in_a_limited_run_is_judged_its_way(tmp_path):
+    """KAN-448: nor had it ``is_absolute``, which a run limited to its work folder asks for a file upload."""
+    from operon.agent.policy.file_guard import blocked_file_path
+
+    work = tmp_path / "work"
+    work.mkdir()
+    upload = AgentAction(action_type=ActionType.UPLOAD_FILE_NATIVE, text=r"C:\other\a.txt", x=1, y=2)
+    host = {"os": "nt", "home": r"C:\Users\alice"}
+    with rp.loop_environment({"OPERON_WORK_FOLDER": str(work)}), \
+            rp.recorded_path_rules(host):
+        assert blocked_file_path(upload, intent="task", run_dir=tmp_path / "run") == upload.text
+
+
 def test_variables_of_the_removed_full_harness_in_an_old_recording_are_not_applied():
     """Recordings from before KAN-183 carry OPERON_HARNESS_PROFILE and friends; nothing reads
     them now, so the replay leaves them out of its environment instead of tripping the warning."""

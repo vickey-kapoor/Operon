@@ -76,3 +76,15 @@ def test_an_impossible_task_records_max_steps_and_a_run_end_row(tmp_path, site, 
     last = result.rows()[-1]
     assert last["record_type"] == "run_end"
     assert last["failure_cause"] == "max_steps"
+
+
+@pytest.mark.parametrize(("answer", "picks"), [("decline", []), ("approve", ["A"])])
+def test_a_click_whose_only_words_are_its_intent_asks_before_delete_all(tmp_path, site, app, monkeypatch, answer, picks):
+    """Regression for KAN-551: on the shipped defaults, Gemini's ``intent`` alone ("Click the Delete all
+    button", unquoted) makes the run ask; a no leaves the page alone, a yes clicks."""
+    monkeypatch.delenv("OPERON_BENCHMARK", raising=False)
+    monkeypatch.delenv("OPERON_TRUST_CATEGORIES", raising=False)
+    script = [call("click", intent="Click the Delete all button", **grid_point("btn_alpha")), DONE]
+    result = run(tmp_path, site, "Click the button labelled A", script, permission_mode="risky", on_pause=answer)
+    assert len(result.pauses) == 1, result.pauses
+    assert app.state()["picks"] == picks

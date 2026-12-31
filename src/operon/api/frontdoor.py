@@ -24,6 +24,7 @@ from pydantic import Field, StrictBool
 from operon.agent import abilities, follow_up, task_files
 from operon.agent import control as run_control
 from operon.agent.done_proof import ran_leaves
+from operon.agent.fresh_look_report import fresh_look_summary
 from operon.agent.loop import (
     AgentLoop,
     QuestionChangedError,
@@ -635,7 +636,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
         if entry.executed_action.action.action_type is ActionType.BATCH:
-            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
+            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(feed, entry.executed_action)
         steps.append({
             "step": entry.step_index,
             "action": masked.action(entry.executed_action.action, entry.executed_action),
@@ -1534,6 +1535,7 @@ async def build_report(run_id: str, *, acted: dict[int, Any] | None = None) -> d
         "cost_usd": cost,
         "step_table": step_table,
         **_loop_flag_field(record),
+        **await asyncio.to_thread(_fresh_look_field, loop, run_id),
         **await asyncio.to_thread(_abilities_field, loop, record, feed.environment),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),
@@ -1545,6 +1547,25 @@ def _loop_flag_field(record) -> dict[str, Any]:
     """``loop_flag`` (KAN-85, OPERON_LOOP_FLAG) in words, only for a run that has one."""
     text = loop_flag_text(getattr(record, "loop_flag", None))
     return {"loop_flag": text} if text else {}
+
+
+def _fresh_look_field(loop, run_id: str) -> dict[str, Any]:
+    """``fresh_look`` (KAN-537), the counts of a run that only watched (OPERON_FRESH_LOOK=watch)."""
+    root = getattr(getattr(loop, "run_store", None), "root_dir", None)  # None: a run kept only in memory
+    summary = None if root is None else fresh_look_summary(Path(root) / run_id)
+    return {"fresh_look": summary} if summary else {}
+
+
+def _fresh_look_line(counts: dict[str, Any]) -> str:
+    checked, silent = counts["checked"], counts["no_answer"]
+    line = (f"Look again before clicking (watch only): {checked} action{'' if checked == 1 else 's'} checked, "
+            f"{counts['would_skip']} would have been skipped")
+    if silent:
+        line += f", {silent} look{'' if silent == 1 else 's'} gave no answer"
+    if counts["typical_ms"] is not None:
+        line += (f"; added time typically {counts['typical_ms'] / 1000:.2f} s, "
+                 f"slowest {counts['slowest_ms'] / 1000:.2f} s")
+    return line
 
 
 def format_report(report: dict[str, Any]) -> str:
@@ -1588,6 +1609,8 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):
         lines.append(str(report["loop_flag"]))
+    if report.get("fresh_look"):
+        lines.append(_fresh_look_line(report["fresh_look"]))
     plan = report.get("plan")
     if plan and plan.get("steps"):
         marks = {"done": "[x]", "now": "[>]", "todo": "[ ]"}

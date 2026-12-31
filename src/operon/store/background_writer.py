@@ -68,7 +68,7 @@ class BackgroundWriter:
         self._sync = sync
         self._pending: list[asyncio.Future] = []
 
-    def enqueue(self, path: str | Path, content: str) -> None:
+    def enqueue(self, path: str | Path, content: str | bytes) -> None:
         """Schedule a file write.  Returns immediately; write runs in a thread."""
         # Callers pass str paths (e.g. ModelDebugArtifacts fields); _write_file needs
         # Path.parent, and its broad except would otherwise drop the write silently.

@@ -16,6 +16,8 @@ from operon.models.state import AgentState
 logger = logging.getLogger(__name__)
 
 _VELOCITY_WARN_THRESHOLD = 0.02  # >2% pixel change → screen is actively animating
+# Waits between tries to move the screenshot, about a second in all, as the background writer's (KAN-488).
+_MOVE_WAITS_S = (0.01, 0.03, 0.1, 0.3, 0.6)
 
 
 class CaptureService(ABC):
@@ -56,5 +58,25 @@ class ScreenCaptureService(CaptureService):
         planned_path = safe_run_dir(self.root_dir, state.run_id) / f"step_{step_index}" / "before.png"
         planned_path.parent.mkdir(parents=True, exist_ok=True)
         if Path(frame.artifact_path) != planned_path:
-            shutil.move(frame.artifact_path, planned_path)
+            await _move_screenshot(frame.artifact_path, planned_path, step_index)
         return frame.model_copy(update={"artifact_path": str(planned_path)})
+
+
+async def _move_screenshot(source: str, target: Path, step_index: int) -> None:
+    """Move the step's screenshot into its folder. A locked file is often free again in a moment, so try
+    again for about a second; a step cannot go on without it, so then raise an error that names the cause."""
+    for wait in (*_MOVE_WAITS_S, None):
+        try:
+            shutil.move(source, target)
+            return
+        except OSError as exc:
+            why = f"{type(exc).__name__}: {exc.strerror or exc}"
+            if wait is not None:
+                logger.warning("could not move the screenshot of step %d (%s); trying again", step_index, why)
+                await asyncio.sleep(wait)
+                continue
+            try:
+                target.unlink(missing_ok=True)  # a copy that broke off part-way
+            except OSError as cleanup_exc:
+                logger.warning("could not remove the partial screenshot %s: %s", target, cleanup_exc)
+            raise OSError(f"The screenshot of step {step_index} could not be moved into the run folder: {why}") from exc

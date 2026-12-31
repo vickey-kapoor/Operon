@@ -148,6 +148,28 @@ async def test_a_failed_run_writes_a_lesson_and_a_later_matching_run_is_sent_it(
     assert _only(root).score == 1 and not later.writer.prompts
 
 
+async def test_a_lesson_is_kept_when_the_calls_own_files_cannot_be_saved(monkeypatch, tmp_path: Path) -> None:
+    """KAN-487: a full disk under the run's folder loses the call's record, not the lesson it paid for."""
+    real_write = Path.write_text
+
+    def full_disk(self: Path, *args, **kwargs):
+        if self.name.startswith("lesson_"):
+            raise OSError(28, "No space left on device")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    run = Run(monkeypatch, tmp_path)
+    recovered: list[str] = []
+    real_recovered = run.loop._recovered
+    monkeypatch.setattr(run.loop, "_recovered",
+                        lambda run_id, site, exc, **kw: (recovered.append(site), real_recovered(run_id, site, exc, **kw)))
+
+    assert (await run.step()).status is RunStatus.FAILED
+
+    assert _only(tmp_path).text == ADVICE
+    assert "lessons_save" in recovered and "lessons" not in recovered
+
+
 @pytest.mark.parametrize("other", [{"url": "https://bank.example.org/"}, {"benchmark": "form_fill"}])
 async def test_another_host_or_task_type_is_sent_nothing(monkeypatch, tmp_path: Path, other) -> None:
     _seed(tmp_path)

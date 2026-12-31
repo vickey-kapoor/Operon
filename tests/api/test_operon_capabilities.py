@@ -418,11 +418,14 @@ async def test_single_step_captcha_page_pauses_for_human() -> None:
 
 
 @pytest.mark.asyncio
-async def test_single_step_action_failure_triggers_recovery() -> None:
+async def test_single_step_action_failure_triggers_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     CAPABILITY: When an action fails (target not found), recovery is triggered.
     The loop should call the recovery manager and continue.
     """
+    # "Click submit." names a send button, so with the risk categories (on by default since KAN-551) the gate asks
+    # first; this test is about recovery after a failed action.
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
     run_root = _test_dir("recovery-test")
     run_id = "run-recovery"
     state = AgentState(run_id=run_id, intent="Fill out contact form", status=RunStatus.RUNNING)

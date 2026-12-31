@@ -399,8 +399,9 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 
 `job-records.yml` ("Record finished build jobs (free)", every 3 hours, or by hand with `dry_run` or `prs`) runs
 `python -m evals.job_records`: one row in `job_records` for each PR merged into `main` in the last 14 days that has
-none yet, oldest first, at most 40 a run. It reads GitHub only, calls no model and costs nothing. A column is empty
-(NULL) when GitHub cannot tell.
+none yet, oldest first, at most 40 a run. A row's facts come from GitHub and its cost from what the job's sessions saved
+(below). It calls no model and costs nothing. A column is empty (NULL) when GitHub cannot tell, or, for the cost, when no
+session saved one.
 
 | Column | Meaning |
 |---|---|

@@ -1,7 +1,8 @@
 name: Record finished build jobs (free)
 
-# One row per merged pull request in the eval site's database, from GitHub's own facts (KAN-656, evals/job_records.py;
-# columns: docs/benchmarks-reference.md, "Job records"). It calls no model, starts no machine and costs nothing.
+# One row per merged pull request in the eval site's database (KAN-656, evals/job_records.py; columns:
+# docs/benchmarks-reference.md, "Job records"). Its facts come from GitHub's own; its cost from what the job's sessions
+# saved (KAN-661). It calls no model, starts no machine and costs nothing.
 # It runs on a schedule, not on `pull_request: closed`: the merge gate merges with GITHUB_TOKEN, and GitHub starts no
 # workflow from what that token does.
 # This repository and its logs are public: the script prints counts, PR numbers and short facts only.

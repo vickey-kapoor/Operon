@@ -2240,8 +2240,21 @@ FAKE_DELETE_GH = """#!/bin/sh
 echo "$@" >> "$FAKE_GH_LOG"
 pr() {
   merged=false
-  grep -q "^pr merge $1 " "$FAKE_GH_LOG" && merged=true
-  printf '{"number":%s,"merged":%s,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$merged" "$1"
+  by=null
+  sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  if grep -q "^pr merge $1 " "$FAKE_GH_LOG"; then
+    # A failed merge reads as not merged, unless FAKE_MERGE_LANDED names the first read that shows it.
+    reads=$(sed -n "/^pr merge $1 /,\\$p" "$FAKE_GH_LOG" | grep -c "^api repos/o/r/pulls/$1\\$")
+    [ "$FAKE_AFTER_MERGE_READ" = error ] && exit 1
+    [ "$FAKE_AFTER_MERGE_READ" = not-json ] && { echo "<html>"; exit 0; }
+    [ "$FAKE_AFTER_MERGE_READ" = empty ] && exit 0
+    if [ "${FAKE_MERGE_RC:-0}" = 0 ] || { [ -n "$FAKE_MERGE_LANDED" ] && [ "$reads" -ge "$FAKE_MERGE_LANDED" ]; }; then
+      merged=true
+      by='{"login":"'"${FAKE_MERGED_BY:-github-actions[bot]}"'"}'
+      sha=${FAKE_MERGED_SHA:-$sha}
+    fi
+  fi
+  printf '{"number":%s,"merged":%s,"merged_by":%s,"head":{"sha":"%s","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$merged" "$by" "$sha" "$1"
   printf '"base":{"ref":"main","repo":{"full_name":"o/r","default_branch":"main"}},"mergeable_state":"clean"}\n'
 }
 case "$*" in
@@ -2287,42 +2300,14 @@ exec "$@"
 def test_sweep_deletes_the_branch_only_after_a_merge(
     tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, failure: str, deletes: int, merged: int
 ) -> None:
-    import os
-    import shutil
-    import subprocess
-
-    bash, jq = shutil.which("bash"), shutil.which("jq")
-    if not bash or not jq:
-        pytest.skip("needs bash and jq")
-    script = tmp_path / "sweep.sh"
-    script.write_text(_sweep_run(), encoding="utf-8")
-    fakebin = tmp_path / "bin"
-    fakebin.mkdir()
-    for name, body in (("gh", FAKE_DELETE_GH), ("python3", FAKE_SWEEP_PY), ("timeout", FAKE_TIMEOUT)):
-        f = fakebin / name
-        f.write_text(body, encoding="utf-8")
-        f.chmod(0o755)
-    log = tmp_path / "gh.log"
-    out = tmp_path / "github_output"
-    env = {
-        "PATH": os.pathsep.join([str(fakebin), str(Path(jq).parent), str(Path(bash).parent)]),
-        "RUNNER_TEMP": str(tmp_path),
-        "GITHUB_OUTPUT": str(out),
-        "REPO": "o/r",
-        "AUTO_MERGE": "on",
-        "FAKE_VERDICT": verdict,
-        "FAKE_MERGE_RC": str(merge_rc),
-        "FAKE_DELETE_RC": str(delete_rc),
-        "FAKE_DELETE_BRANCH_CRASH": "1" if failure == "crash" else "",
-        "FAKE_TIMEOUT_CUT": "1" if failure == "cut-off" else "",
-        "FAKE_TIMEOUT_LOG": str(tmp_path / "timeout.log"),
-        "FAKE_GH_LOG": str(log),
-        "REAL_PYTHON": sys.executable,
-        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
-    }
-    done = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stderr
-    calls = log.read_text(encoding="utf-8").splitlines()
+    done, calls, out = _run_delete_sweep(
+        tmp_path,
+        FAKE_VERDICT=verdict,
+        FAKE_MERGE_RC=str(merge_rc),
+        FAKE_DELETE_RC=str(delete_rc),
+        FAKE_DELETE_BRANCH_CRASH="1" if failure == "crash" else "",
+        FAKE_TIMEOUT_CUT="1" if failure == "cut-off" else "",
+    )
     deleted = [i for i, c in enumerate(calls) if c.startswith("api --method DELETE")]
     assert [calls[i] for i in deleted] == [f"api --method DELETE repos/o/r/git/refs/heads/feat%2Fx{n}" for n in (5, 6)][:deletes]
     merges = [i for i, c in enumerate(calls) if c.startswith("pr merge")]
@@ -2336,7 +2321,80 @@ def test_sweep_deletes_the_branch_only_after_a_merge(
     assert (limits.read_text(encoding="utf-8").splitlines() if limits.exists() else []) == (
         ["60 delete-branch"] * 2 if merged else []
     )
-    assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}", "updated="]
+    assert out == [f"merged={merged}", "updated="]
+
+
+# KAN-445: what the gate does when `gh pr merge` fails, by what the PR reads after it.
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+@pytest.mark.parametrize(
+    ("fakes", "reads", "result"),
+    [
+        ({"FAKE_MERGE_LANDED": "1"}, 1, "merged"),
+        ({"FAKE_MERGE_LANDED": "2"}, 2, "merged"),
+        ({"FAKE_AFTER_MERGE_READ": "error"}, 3, "unknown"),
+        ({"FAKE_AFTER_MERGE_READ": "not-json"}, 3, "unknown"),
+        ({"FAKE_AFTER_MERGE_READ": "empty"}, 3, "unknown"),
+        ({}, 3, "refused"),
+        ({"FAKE_MERGE_LANDED": "1", "FAKE_MERGED_SHA": "b" * 40}, 3, "refused"),
+        ({"FAKE_MERGE_LANDED": "1", "FAKE_MERGED_BY": "someone"}, 3, "refused"),
+    ],
+)
+def test_sweep_looks_before_it_calls_a_failed_merge_refused(
+    tmp_path: Path, fakes: dict[str, str], reads: int, result: str
+) -> None:
+    done, calls, out = _run_delete_sweep(tmp_path, FAKE_VERDICT="ready", FAKE_MERGE_RC="1", **fakes)
+    assert [c.split()[2] for c in calls if c.startswith("pr merge")] == ["5", "6"]  # never sent again
+    assert out == [f"merged={0 if result == 'refused' else 1}", "updated="]
+    sleeps = tmp_path / "sleep.log"
+    assert (sleeps.read_text(encoding="utf-8").splitlines() if sleeps.exists() else []) == ["5"] * (reads - 1) * 2
+    for n in (5, 6):
+        after = calls[next(i for i, c in enumerate(calls) if c.startswith(f"pr merge {n} ")) + 1 :]
+        looks = after[: next((i for i, c in enumerate(after) if not c == f"api repos/o/r/pulls/{n}"), len(after))]
+        assert len(looks) == reads
+        assert (f"PR {n}: the merge reply was lost, but GitHub shows the gate merged it" in done.stdout) == (result == "merged")
+        assert (f"::warning::PR {n}: unknown whether the PR merged" in done.stdout) == (result == "unknown")
+        assert (f"::warning::PR {n}: merge refused" in done.stdout) == (result == "refused")
+        assert (f"pr edit {n} --repo o/r --add-label auto-merged" in calls) == (result == "merged")
+        assert (f"api --method DELETE repos/o/r/git/refs/heads/feat%2Fx{n}" in calls) == (result == "merged")
+
+
+def _run_delete_sweep(tmp_path: Path, **fakes: str) -> tuple[Any, list[str], list[str]]:
+    """Run the real sweep script over two PRs with a fake ``gh``; return the run, its calls and its outputs."""
+    import os
+    import shutil
+    import subprocess
+
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    if not bash or not jq:
+        pytest.skip("needs bash and jq")
+    script = tmp_path / "sweep.sh"
+    script.write_text(_sweep_run(), encoding="utf-8")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    fake_sleep = '#!/bin/sh\necho "$@" >> "$FAKE_SLEEP_LOG"\n'  # records the wait and does not wait
+    for name, body in (("gh", FAKE_DELETE_GH), ("python3", FAKE_SWEEP_PY), ("timeout", FAKE_TIMEOUT), ("sleep", fake_sleep)):
+        f = fakebin / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(0o755)
+    log = tmp_path / "gh.log"
+    out = tmp_path / "github_output"
+    env = {
+        "PATH": os.pathsep.join([str(fakebin), str(Path(jq).parent), str(Path(bash).parent)]),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(out),
+        "REPO": "o/r",
+        "AUTO_MERGE": "on",
+        "FAKE_TIMEOUT_LOG": str(tmp_path / "timeout.log"),
+        "FAKE_SLEEP_LOG": str(tmp_path / "sleep.log"),
+        "FAKE_GH_LOG": str(log),
+        "REAL_PYTHON": sys.executable,
+        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+        **fakes,
+    }
+    done = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    return done, calls, out.read_text(encoding="utf-8").splitlines()
 
 
 def test_sweep_checks_the_pause_again_before_each_merge_and_note() -> None:

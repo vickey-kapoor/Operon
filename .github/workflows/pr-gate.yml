@@ -22,7 +22,8 @@
 # GitHub's own auto-delete does not fire for a merge made with GITHUB_TOKEN. The call is cut off after 60 s, so slow
 # GitHub calls cannot use up the sweep's time limit.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI),
-# unless a full run already covers that commit.
+# unless a full run already covers that commit. It also starts when a merge's reply was lost and the PR could not be
+# read, so whether it merged is unknown (KAN-445).
 # After update-branch, start-updated-checks starts the free required workflows on the branch: the pull_request runs
 # that same token creates stop at action_required, and a commit SHA is not a workflow dispatch ref. It starts none of
 # them when the head's own pull_request run of ci.yml is queued, running or passed (a person's push).
@@ -145,7 +146,7 @@ jobs:
       issues: read # the pause check (KAN-229)
       actions: read # the workflow run behind the Real check link; write stays on the jobs that start workflows
     outputs:
-      merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR; start-main-ci reads it (KAN-283)
+      merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR, or cannot tell (KAN-445); start-main-ci reads it (KAN-283)
       updated: ${{ steps.check.outputs.updated }} # n:head:base:branch tokens this sweep updated; start-updated-checks reads it
     concurrency:
       group: pr-gate-sweep
@@ -345,12 +346,37 @@ jobs:
               fi
             fi
             if [ "$AUTO_MERGE" = on ]; then
+              landed=0
               if gh pr merge "$n" --repo "$REPO" --squash --match-head-commit "$sha"; then
+                landed=1
+              else
+                # KAN-445: the reply may be lost after GitHub merged. Read the PR; never send the merge again.
+                seen=unknown
+                for look in 1 2 3; do
+                  [ "$look" = 1 ] || sleep 5
+                  # -e: an empty reply is a failed read, not an answer.
+                  if gh api "repos/$REPO/pulls/$n" > "$d/after.json" && got=$(jq -er --arg sha "$sha" \
+                    'if .merged == true and .head.sha == $sha and .merged_by.login == "github-actions[bot]" then "merged" else "open" end' \
+                    "$d/after.json"); then
+                    seen=$got
+                    if [ "$seen" = merged ]; then break; fi
+                  fi
+                done
+                case "$seen" in
+                  merged)
+                    landed=1
+                    echo "PR $n: the merge reply was lost, but GitHub shows the gate merged it" ;;
+                  open) echo "::warning::PR $n: merge refused (head moved or branch rules); next sweep retries" ;;
+                  *)
+                    # Start the tests on main to be safe (free, and skipped when already covered). No label, no delete.
+                    merged=1
+                    echo "::warning::PR $n: unknown whether the PR merged: the merge failed and the PR could not be read" ;;
+                esac
+              fi
+              if [ "$landed" = 1 ]; then
                 merged=1
                 gh pr edit "$n" --repo "$REPO" --add-label auto-merged || echo "::warning::PR $n: merged, but adding the auto-merged label failed"
                 timeout 60 python3 scripts/pr_gate.py delete-branch --pr "$d/pr.json" || echo "::warning::PR $n: merged, but its branch may not have been deleted"
-              else
-                echo "::warning::PR $n: merge refused (head moved or branch rules); next sweep retries"
               fi
             elif ! jq -e --arg m "operon-gate-trial: $sha" \
               'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then

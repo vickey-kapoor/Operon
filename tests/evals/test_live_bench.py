@@ -624,6 +624,114 @@ async def test_an_api_error_mid_run_stops_the_run(tmp_path, monkeypatch) -> None
     assert result.status == "error"
 
 
+def _lost_start_server(start, listing, calls: list[str]):
+    """A server whose start goes wrong as ``start`` says; ``listing`` answers the run list, look by look."""
+    looks = iter(listing)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        if request.url.path.endswith("/run-task"):
+            if isinstance(start, Exception):
+                raise start
+            return start
+        if request.url.path == "/app/api/runs":
+            assert request.url.params["limit"] == "100"
+            reply = next(looks, {"runs": []})
+            if isinstance(reply, Exception):
+                raise reply
+            return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
+        return httpx.Response(200, json={})
+
+    return handler
+
+
+def _listed(*runs: tuple[str, str, float]) -> dict:
+    return {"runs": [{"run_id": r, "intent": intent, "started_at": at, "done": True} for r, intent, at in runs]}
+
+
+async def _start_lost(tmp_path, monkeypatch, start, listing, mode="browser"):
+    """run_task against a start that goes wrong; the clock reads 100 at the POST."""
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    monkeypatch.setattr(live_bench.time, "time", lambda: 100.0)
+    calls: list[str] = []
+    seen: list[str] = []
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    task = TASKS[0] if mode == "browser" else DESKTOP_TASKS[-1]
+    handler = _lost_start_server(start, listing, calls)
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, task, judge, timeout_s=60, approve_pauses=0, mode=mode, on_run=seen.append)
+    return result, calls, seen
+
+
+@pytest.mark.parametrize(("start", "looks_before"), [
+    (httpx.ReadTimeout("slow"), 0),
+    (httpx.ReadTimeout("slow"), 1),  # the run shows up only on the second look
+    (httpx.RemoteProtocolError("dropped"), 0),
+    (httpx.Response(500, json={"detail": "boom"}), 0),
+    (httpx.Response(202, text="<html>"), 0),
+    (httpx.Response(202, json=["run"]), 0),
+    (httpx.Response(202, json={"status": "running"}), 0),
+    (httpx.Response(202, json={"run_id": "lost"}), 0),  # no status
+], ids=["timeout", "second-look", "dropped", "500", "not-json", "not-a-dict", "no-run-id", "no-status"])
+async def test_a_lost_start_is_looked_up_and_stopped(tmp_path, monkeypatch, start, looks_before) -> None:
+    """KAN-445: the run may be going, so it is found in the run list and stopped, not started again."""
+    listing = [{"runs": []}] * looks_before + [_listed(("lost", TASKS[0].intent, 100.0))]
+    result, calls, seen = await _start_lost(tmp_path, monkeypatch, start, listing)
+
+    assert calls == ["POST /run-task", *["GET /app/api/runs"] * (looks_before + 1), "POST /stop"]
+    assert (result.run_id, result.status, seen) == ("lost", "error", ["lost"])
+    assert result.error
+
+
+@pytest.mark.parametrize("start", [
+    httpx.ConnectError("refused"), httpx.Response(409, json={"detail": "busy"}),
+], ids=["refused", "4xx"])
+async def test_a_start_that_surely_did_not_run_is_not_looked_up(tmp_path, monkeypatch, start) -> None:
+    result, calls, seen = await _start_lost(tmp_path, monkeypatch, start, [])
+    assert calls == ["POST /run-task"] and result.run_id is None and not seen
+
+
+@pytest.mark.parametrize("listing", [
+    _listed(("other", "another task", 100.0)),
+    _listed(("older", TASKS[0].intent, 99.0)),
+    _listed(("one", TASKS[0].intent, 100.0), ("two", TASKS[0].intent, 101.0)),
+    {"runs": [None, {"run_id": "x", "intent": TASKS[0].intent, "started_at": None}]},
+    httpx.ReadTimeout("slow"),
+    httpx.Response(500, json={"detail": "boom"}),
+    httpx.Response(200, text="<html>"),
+    ["not", "a", "dict"],
+    {"runs": 3},
+], ids=["another-task", "older", "two", "no-start-time", "timeout", "500", "not-json", "a-list", "not-a-list"])
+async def test_a_run_that_is_not_surely_ours_is_not_stopped(tmp_path, monkeypatch, capsys, listing) -> None:
+    result, calls, seen = await _start_lost(tmp_path, monkeypatch, httpx.ReadTimeout("slow"), [listing] * 10)
+
+    assert not any("stop" in c for c in calls) and calls.count("POST /run-task") == 1
+    assert result.run_id is None and result.status == "error" and result.error == "ReadTimeout: slow" and not seen
+    err = capsys.readouterr().err
+    assert "may have started but was not found; check the run list" in err
+    two = isinstance(listing, dict) and "two" in json.dumps(listing)
+    assert ("cannot tell which" in err) == two
+    assert calls.count("GET /app/api/runs") == (1 if two else live_bench.LOST_START_LOOKS)
+
+
+async def test_a_lost_desktop_start_is_stopped_on_the_desktop_route(tmp_path, monkeypatch) -> None:
+    listing = [_listed(("lost", DESKTOP_TASKS[-1].intent, 100.0))]
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})  # no machine to probe
+    result, calls, _ = await _start_lost(tmp_path, monkeypatch, httpx.ReadTimeout("slow"), listing, mode="desktop")
+    assert "POST /desktop/stop" in calls and result.run_id == "lost"
+
+
+async def test_a_lost_run_is_matched_by_its_masked_text(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(live_bench, "mask_for_api", lambda text: text.replace("hunter2", "[secret]"))
+    handler = _lost_start_server(None, [_listed(("lost", "type [secret]", 5.0))], [])
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        assert await live_bench.find_lost_run(client, "  type hunter2 ", 5.0) == "lost"
+
+
 async def test_a_refused_stop_is_reported(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
     monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())

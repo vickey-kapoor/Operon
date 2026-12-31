@@ -154,7 +154,9 @@ from operon.agent.fresh_look_report import fresh_look_summary
 from operon.agent.running_plan import visible_words
 from operon.api.auth import client_api_key
 from operon.core.paths import runs_dir
+from operon.core.secret_text import mask_for_api
 from operon.core.settings import get_settings
+from operon.environments.base import request_may_have_run
 from operon.models.usage import step_missing_usage
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -166,6 +168,8 @@ BENCH_DIR = Path(os.getenv("OPERON_BENCH_DIR", ".var/bench"))
 MODES = ("browser", "desktop", "hybrid")
 DESKTOP_MODES = ("desktop", "hybrid")  # driven through the /desktop routes
 DEFAULT_MAX_COST_USD = 3.0
+LOST_START_LOOKS = 10  # KAN-445: how often, and how far apart, the run list is read for a start with no reply
+LOST_START_WAIT_S = 3
 BUDGET_EXIT_CODE = 3
 
 Judge = Callable[[LiveTask, str], Awaitable["Verdict"]]
@@ -658,6 +662,46 @@ class _Skipped(Exception):
     """The task was not run (its desktop could not be reset)."""
 
 
+def started_run(response: httpx.Response, *also: str) -> dict:
+    """A start's reply, with ``run_id`` and the ``also`` fields as text. A refusal raises ``HTTPStatusError``, and
+    a reply that cannot be read raises ``DecodingError``: the run may have started (KAN-445)."""
+    response.raise_for_status()
+    try:
+        data = response.json()
+        if not all(isinstance(data[key], str) and data[key] for key in ("run_id", *also)):
+            raise ValueError("an empty or non-text field")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise httpx.DecodingError(f"unreadable start reply: {exc!r}", request=response.request) from exc
+    return data
+
+
+async def find_lost_run(client: httpx.AsyncClient, intent: str, since: float) -> str | None:
+    """The id of a run whose start reply was lost, from the run list: the one with this task text that started at
+    ``since`` or later, ended or not. None when there is none, or more than one (KAN-445). Never raises on a
+    failed or unreadable list."""
+    wanted = mask_for_api(intent.strip())  # the list shows masked texts
+    for look in range(LOST_START_LOOKS):
+        if look:
+            await asyncio.sleep(LOST_START_WAIT_S)
+        try:
+            response = await client.get("/app/api/runs", params={"limit": 100}, timeout=10)
+            response.raise_for_status()
+            ours = [
+                run["run_id"] for run in response.json()["runs"]
+                if isinstance(run, dict) and wanted and run.get("intent") == wanted
+                and isinstance(run.get("run_id"), str)
+                and isinstance(run.get("started_at"), (int, float)) and run["started_at"] >= since
+            ]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            continue
+        if len(ours) > 1:
+            print(f"cannot tell which of {len(ours)} runs with this task is ours, so none is stopped", file=sys.stderr)
+            return None
+        if ours:
+            return ours[0]
+    return None
+
+
 async def run_task(
     client: httpx.AsyncClient,
     task: LiveTask,
@@ -721,9 +765,9 @@ async def run_task(
     try:
         if reset_error:
             raise _Skipped
-        created = await client.post(f"{prefix}/run-task", json=payload)
-        created.raise_for_status()
-        run_id, status = created.json()["run_id"], created.json()["status"]
+        posted = time.time()
+        created = started_run(await client.post(f"{prefix}/run-task", json=payload), "status")
+        run_id, status = created["run_id"], created["status"]
         setup_s, mark = time.monotonic() - mark, time.monotonic()
         if on_run:
             on_run(run_id)
@@ -753,6 +797,13 @@ async def run_task(
         status = "error"
         error = f"{type(exc).__name__}: {exc}"[:300]
         print(f"  {name}: API error: {exc}", file=sys.stderr)
+        if not run_id and request_may_have_run(exc):
+            # KAN-445: the start's reply was lost. Look for the run instead of starting it again.
+            run_id = await find_lost_run(client, payload["intent"], posted)
+            if not run_id:
+                print(f"  {name}: the run may have started but was not found; check the run list", file=sys.stderr)
+            elif on_run:
+                on_run(run_id)
         if run_id:
             # The run may still be going on the server (a failed poll is not a
             # finished run): stop it so it doesn't keep spending model calls.

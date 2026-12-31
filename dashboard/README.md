@@ -212,7 +212,8 @@ A new value replaces the whole review.
 - `task`: the stored name, as in `bench_task_results.task`: `<app>/<OSWorld task id>`, such as `chrome/<id>`.
 - `why`: the plain reason, one line. Tasks with exactly the same `why` are grouped, so word it the same way each time.
 - `note`: one line about this task. `step` (optional, may be `null` or `""`): the step where it first went wrong, a
-  whole number, 1 or more. `sure`: `true` or `false`.
+  whole number, 1 or more. `sure`: `true` or `false`. `step` also picks the pictures the site can show under the task
+  (see [Screenshots and traces](#screenshots-and-traces)).
 - `kind`, exactly one of: `misread the screen`, `misclick`, `acted too early`, `went in circles`,
   `surprise on screen`, `blocked or had no access`, `did something other than asked`,
   `should have said it can't be done`, `stopped without checking`, `ran out of steps or money`,
@@ -316,6 +317,18 @@ GitHub secret. So the screenshots are
 visible to whoever can open the dashboard (see [Access](#access)), and to no one else.
 
 Without the secret, results are imported without screenshots.
+
+**Pictures of the wrong step (KAN-682).** An OSWorld import uploads no pictures. After a run is reviewed (see
+[Run reviews](#run-reviews)), save them by hand: Actions > "Save run results to dashboard" > Run workflow, with the run
+ids in `wrong_step_run_ids`. It is free and starts no test run. It needs the run's report files, so do it before they
+expire.
+
+- It works for OSWorld and OSWorld full list runs only, from the default branch.
+- For each reviewed failed task it saves `before.png` and `after.png` of the review's `step`. The site shows them
+  under the task's reason.
+- Steps that may show a secret are left out. Some steps have no after picture.
+- A task that passed later, or has no `step`, is skipped. The log says why for each skipped task.
+- The pictures follow the 60-day rule, counted from the run's start. For an older run the next cleanup removes them.
 
 ## Alerts
 

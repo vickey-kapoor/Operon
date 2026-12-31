@@ -39,6 +39,11 @@ days (each task's final screen stays). It only prints and writes the list unless
 file cannot be brought back, so only a list a person approved is ever deleted. ``import
 --blob-cleanup`` runs the same check at the end of an import.
 
+``wrong-step-pictures`` (by hand, KAN-682) reads a finished OSWorld or OSWorld full run's downloaded files and, for
+each failed task of a run review (table ``run_reviews``), uploads before.png and after.png of the step where it first
+went wrong and links them in that task's stored result (``step_screenshots``). Pictures that may show a secret are
+left out.
+
 For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and WebGames the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
@@ -1220,6 +1225,18 @@ def _run_export() -> Any:
     return run_export
 
 
+def _steps_to_hide(export: Any, run_dir: Path) -> set[int] | None:
+    """The export's rule for which steps' images must not leave the machine (KAN-103); None when a stored secret
+    cannot be read, so nothing of the run can be shown to be clean (KAN-415)."""
+    try:
+        from operon.core.vault import SecretError, stored_secret_values
+
+        return export.effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
+    except SecretError:
+        print("dashboard: the screens of a run were left out because a stored secret could not be read", file=sys.stderr)
+        return None
+
+
 def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, Path]], Path | None]:
     """A task's graded screen, its step screens (step number, file) and its run folder.
 
@@ -1241,12 +1258,8 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
         run_dir_ok = False
     else:
         # KAN-103: these shots go to a public store, so leave out what a cleaned run export drops.
-        try:
-            from operon.core.vault import SecretError, stored_secret_values
-
-            secret = export.effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
-        except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
-            print("dashboard: the screens of a run were left out because a stored secret could not be read", file=sys.stderr)
+        secret = _steps_to_hide(export, run_dir)
+        if secret is None:
             return None, [], None
         steps = sorted(
             (
@@ -1287,6 +1300,12 @@ def shrink_screen(path: Path, dest_stem: Path, max_width: int | None, quality: i
     return dest
 
 
+def _blob_task(task: str, attempt: int) -> str:
+    """A task's folder name in the blob store: save_final_screens names a repeated task's later attempts <task>-try<n>."""
+    name = task if attempt == 1 else f"{task}-try{attempt}"
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
 def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Path) -> int:
     """Upload a prepared report's screens and record their links in its results; returns the file count."""
     if report.get("mode") == "webgames":  # KAN-483: a solved page shows its password, so no screen or trace of it is stored
@@ -1295,10 +1314,9 @@ def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Pat
     uploads: list[tuple[Path, str]] = []
     slots: list[tuple[dict, str, int | None]] = []  # (result, field, step) for each upload, in order
     for result in report["results"]:
-        # save_final_screens names a repeated task's later attempts <task>-try<n>.
         attempt = int(result.get("attempt") or 1)
         task = str(result["task"]) if attempt == 1 else f"{result['task']}-try{attempt}"
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", task)
+        safe = _blob_task(str(result["task"]), attempt)
         final, steps, run_dir = trace_files(screens, task)
         # A failed task keeps its first MAX_STEP_SCREENS steps; any other keeps its last KEPT_STEP_SCREENS, taken
         # from the full list so a 60-step timeout keeps steps 51-60 (KAN-386, Codex on #532).
@@ -1352,6 +1370,177 @@ def blob_uploader(token: str) -> Uploader:
 
     return upload
 
+
+
+# ---------- the pictures of the step where a failed task went wrong (KAN-682) ----------
+
+# The log of this command is public: only a task name of this shape is printed, and no stored text.
+_LOGGED_TASK_RE = re.compile(r"[A-Za-z0-9_]+/[A-Za-z0-9-]+")
+_MAY_SHOW_SECRET = "left out: may show a secret"
+
+
+def wrong_step_screens(run_dir: Path, step: int) -> tuple[list[tuple[str, Path]], str | None]:
+    """The pictures of one step that may be shown, as ("before" or "after", file), and why when there are none.
+
+    Fails closed: without Operon, with an unreadable stored secret or without a step log nothing is shown."""
+    export = _run_export()
+    if export is None:
+        return [], _MAY_SHOW_SECRET
+    log = run_dir / "run.jsonl"
+    try:
+        if log.is_symlink() or not export.log_rows(run_dir):
+            return [], "no step log"
+        hidden = _steps_to_hide(export, run_dir)
+    except OSError:
+        return [], "no step log"
+    if hidden is None:
+        return [], _MAY_SHOW_SECRET
+    folder = run_dir / f"step_{step}"
+    shots, why = [], f"no picture of step {step}"
+    for when in ("before", "after"):
+        path = folder / f"{when}.png"
+        # A linked step folder could show another step's screen under this step's number.
+        if folder.is_symlink() or path.is_symlink() or not path.is_file() or not _inside(path, run_dir):
+            continue
+        if export.screenshot_is_secret(step, when == "before", hidden):
+            why = _MAY_SHOW_SECRET
+            continue
+        shots.append((when, path))
+    return shots, None if shots else why
+
+
+def _run_folders(folder: Path) -> dict[str, Path]:
+    """Every run folder of the downloaded files by name: the real folders directly under any ``osworld-runs``."""
+    found: dict[str, Path] = {}
+    for parent, names, _ in os.walk(folder):
+        names.sort()
+        if Path(parent).name == "osworld-runs":
+            for name in names:
+                if not (Path(parent) / name).is_symlink():
+                    found.setdefault(name, Path(parent) / name)
+    return found
+
+
+def _reviewed_tasks(conn, run_id: str) -> tuple[list[str], list[dict]]:
+    """The workflow runs and tasks of the review that holds ``run_id``: the one naming the most runs, as the page does."""
+    reviews = conn.execute(
+        "SELECT run_ids, entry FROM run_reviews WHERE %s = ANY(string_to_array(run_ids, ',')) ORDER BY run_ids", (run_id,)
+    ).fetchall()
+    usable = [(ids.split(","), entry["tasks"]) for ids, entry in reviews
+              if isinstance(entry, dict) and isinstance(entry.get("tasks"), list)]
+    if not usable:
+        return [], []
+    ids, tasks = max(usable, key=lambda review: len(review[0]))
+    named = {t["task"]: t for t in tasks if isinstance(t, dict) and isinstance(t.get("task"), str)}
+    return ids, list(named.values())
+
+
+def _shown_row(rows: list[dict]) -> tuple[dict | None, str | None]:
+    """The stored row the page shows for a failed task (passRun in dashboard/app.js), or why there is none."""
+    if not rows:
+        return None, "not in the stored results"
+    if any(r["outcome"] == "success" for r in rows):
+        return None, "passed"
+    scored = [
+        r for r in rows
+        if not r["result"].get("cut_off") and r["outcome"] != "error"
+        and (r["mode"] != "osworldfull" or is_osworld_full_score(r["result"]))
+    ]
+    return (scored[-1], None) if scored else (None, "no scored result")
+
+
+def link_wrong_steps(
+    conn, run_id: str, folder: Path, uploader: Uploader, work_dir: Path, now: datetime | None = None
+) -> int:
+    """Upload the first wrong step's pictures of each reviewed failed task of workflow run ``run_id``, from its
+    downloaded files in ``folder``, and link them in the task's stored result; returns the picture count."""
+    from psycopg.types.json import Jsonb
+
+    if conn.execute("SELECT to_regclass('run_reviews')").fetchone()[0] is None:
+        raise RuntimeError("the table run_reviews does not exist (dashboard/schema/run_reviews.sql)")
+    ids, reviewed = _reviewed_tasks(conn, run_id)
+    if not ids:
+        conn.rollback()
+        print(f"::warning::No usable review holds run {run_id}, so no picture was saved.")
+        return 0
+    columns = ("run_key", "task", "attempt", "outcome", "result", "started_at", "mode", "model", "model_profile",
+               "harness_profile", "workflow")
+    stored = [
+        dict(zip(columns, row))
+        for row in conn.execute(
+            "SELECT t.run_key, t.task, t.attempt, t.outcome, t.result, r.started_at, r.mode, r.model, r.model_profile, "
+            "r.harness_profile, substring(r.github_run_url from '/actions/runs/([0-9]+)') "
+            "FROM bench_task_results t JOIN bench_runs r ON r.key = t.run_key "
+            "WHERE r.mode IN ('osworld', 'osworldfull') "
+            "AND substring(r.github_run_url from '/actions/runs/([0-9]+)') = ANY(%s) "
+            "ORDER BY r.started_at, r.key, t.position",
+            (ids,),
+        ).fetchall()
+    ]
+    conn.rollback()  # end the read before the upload
+    if len({(r["mode"], r["model"], r["model_profile"], r["harness_profile"]) for r in stored}) > 1:
+        print(f"::warning::The runs reviewed with run {run_id} hold more than one setup, so no picture was saved.")
+        return 0
+    by_task: dict[str, list[dict]] = {}
+    for row in stored:
+        row["result"] = row["result"] if isinstance(row["result"], dict) else {}
+        by_task.setdefault(row["task"], []).append(row)
+
+    run_folders = _run_folders(folder)
+    uploads: list[tuple[Path, str]] = []
+    slots: list[tuple[dict, int, str]] = []  # (row, step, when) for each upload, in order
+    skipped = 0
+    started: list[datetime] = []
+    for told in reviewed:
+        task, step = told["task"], told.get("step")
+        name = task if _LOGGED_TASK_RE.fullmatch(task) else "a task with an odd name"
+        row, why = _shown_row(by_task.get(task, []))
+        shots: list[tuple[str, Path]] = []
+        if row is None:
+            pass
+        elif row["workflow"] != run_id:
+            why = f"in run {row['workflow']}"
+        elif not isinstance(step, int) or isinstance(step, bool) or step < 1:
+            why = "no wrong step"
+        else:
+            key = row["result"].get("run_id")
+            run_dir = run_folders.get(key) if isinstance(key, str) else None
+            shots, why = wrong_step_screens(run_dir, step) if run_dir else ([], "no run folder")
+        if row is None or not shots:
+            skipped += 1
+            print(f"{name}: skipped, {why}")
+            continue
+        safe = _blob_task(task, int(row["attempt"] or 1))
+        for when, path in shots:
+            stem = f"step_{step:03d}" + ("-after" if when == "after" else "")
+            shot = shrink_screen(path, work_dir / f"{row['run_key']}-{safe}-{stem}", STEP_SCREEN_WIDTH, STEP_JPEG_QUALITY)
+            uploads.append((shot, f"bench/{row['run_key']}/{safe}/{stem}{shot.suffix}"))
+            slots.append((row, step, when))
+        if (stamp := _as_utc(row["started_at"])) is not None:
+            started.append(stamp)
+
+    links: dict[tuple[str, str, int], list[dict]] = {}
+    if uploads:
+        urls = uploader(uploads)
+        if len(urls) != len(uploads):
+            raise RuntimeError(f"uploaded {len(urls)} of {len(uploads)} files")
+        for (row, step, when), url in zip(slots, urls):
+            key_of_row = (row["run_key"], row["task"], int(row["attempt"] or 1))
+            links.setdefault(key_of_row, []).append({"step": step, "url": url, "when": when})
+        with conn.transaction():
+            for (run_key_, task, attempt), shown in links.items():
+                conn.execute(
+                    "UPDATE bench_task_results SET result = jsonb_set(result, '{step_screenshots}', %s) "
+                    "WHERE run_key = %s AND task = %s AND attempt = %s",
+                    (Jsonb(shown), run_key_, task, attempt),
+                )
+        conn.commit()
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=BLOB_RETENTION_DAYS)
+    if started and min(started) < cutoff:
+        print(f"::warning::Run {run_id} started more than {BLOB_RETENTION_DAYS} days ago, so the next cleanup "
+              "removes these pictures again.")
+    print(f"run {run_id}: {len(uploads)} pictures for {len(links)} tasks, {skipped} skipped")
+    return len(uploads)
 
 
 # ---------- cleaning up the blob store (KAN-386) ----------
@@ -2392,6 +2581,11 @@ def build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--list-file", type=Path, help="write the full list of files to delete here (tab-separated)")
     clean.add_argument("--delete", action="store_true", help="really delete; needs --expect-sha")
     clean.add_argument("--expect-sha", help="the list sha a dry run printed and a person approved")
+    wrong = commands.add_parser("wrong-step-pictures",
+                                help="save the pictures of each reviewed failed task's first wrong step (KAN-682)")
+    wrong.add_argument("folder", type=Path, help="the downloaded files of one finished OSWorld run")
+    wrong.add_argument("--run-id", required=True, help="that workflow run's id")
+    wrong.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     free = commands.add_parser("import-scorecard", help="write the nightly free scorecard to the dashboard database (KAN-248)")
     free.add_argument("paths", nargs="+", type=Path, help="free-scorecard.json files or folders holding them (and free-score.json)")
     free.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
@@ -2433,6 +2627,21 @@ def main(argv: list[str]) -> int:
             else:
                 for key in write_noted_runs(conn):
                     print(f"stored {key}")
+        return 0
+    if args.command == "wrong-step-pictures":
+        token = os.getenv("BLOB_READ_WRITE_TOKEN")
+        if not token:
+            print("Set BLOB_READ_WRITE_TOKEN to the blob store's token.", file=sys.stderr)
+            return 2
+        if not re.fullmatch(r"[0-9]+", args.run_id):
+            print("--run-id takes a workflow run id: digits only.", file=sys.stderr)
+            return 2
+        with connect(args.database_url) as conn, tempfile.TemporaryDirectory() as work:
+            try:
+                link_wrong_steps(conn, args.run_id, args.folder, blob_uploader(token), Path(work))
+            except RuntimeError as exc:
+                print(f"::error::{exc}", file=sys.stderr)
+                return 1
         return 0
     if args.command == "cleanup-blobs":
         token = os.getenv("BLOB_READ_WRITE_TOKEN")

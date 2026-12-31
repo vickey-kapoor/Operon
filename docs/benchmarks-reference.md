@@ -187,6 +187,7 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 # --blob) runs the dry run at its end, leaving the runs it just wrote alone; the committed-reports backfill, a by-hand import with
 # screens unticked and a local import without --blob-cleanup run none. It deletes only while the repository variable OPERON_BLOB_AUTO_CLEANUP is "on" (then never when over 10%
 # and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
+# Wrong-step pictures (KAN-682; free): the same workflow by hand with wrong_step_run_ids=<reviewed OSWorld run ids>
 ```
 
 ## OSWorld full list (KAN-524)

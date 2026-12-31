@@ -265,3 +265,29 @@ def test_the_openai_computer_use_profile_is_a_gpt_run_and_says_why_it_has_a_plus
                    '{ model: undefined, profile: "openai-computer-use" }'):
         page = _show('opened("osworld/osworld")', SETUP + f'use(ran("g", "osworld", {config}));')
         assert "OpenAI's page showed more than this count" in page and "Total|$1.00+" in page, config
+
+
+# The stored reports of the pass's parts: t8 has pictures of its reviewed step 3 and of step 1.
+SHOTS = """
+const shot = (step, when) => ({ step, when, url: `https://s.private.blob.vercel-storage.com/bench/k/t8/${step}-${when}.jpg` });
+state.reports.b = { results: [{ task: "t8", outcome: "failure",
+  step_screenshots: [shot(1, "before"), shot(3, "before"), shot(3, "after")] }] };
+state.reviews = { "1,2": { ...review, tasks: [told("t8"), told("t9")] } };
+"""
+
+
+@needs_node
+def test_the_pictures_of_the_reviewed_step_show_under_the_reason() -> None:
+    page = _page('openWhy("It clicked the wrong button");' + SHOTS)
+    assert "t8 · Chrome|Note on t8.|Step 3 · Sure|Step 3, before|Step 3, after|t9 · Chrome|Note on t9.|Step 3 · Sure|" in page
+    assert "Step 1" not in page
+
+
+@needs_node
+def test_an_open_run_says_before_or_after_only_when_the_picture_does() -> None:
+    page = _show("runPanel(r, [r])", """
+    const shot = (step, when) => ({ step, when, url: `https://s.private.blob.vercel-storage.com/bench/k/t/${step}.jpg` });
+    const r = run("r", "20261201T000000Z", 0, 1); state.tasks = [];
+    state.reports.r = { results: [{ task: "t1", outcome: "failure",
+      step_screenshots: [shot(1, "<b>"), shot(2), shot(3, "before"), shot(3, "after")] }] };""")
+    assert "Step 1|Step 2|Step 3, before|Step 3, after" in page

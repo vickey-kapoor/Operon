@@ -34,6 +34,7 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    cut_text,
     desktop_env,
     pick_tasks,
     planning_settings,
@@ -118,7 +119,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
             if done.returncode == 0:
                 made += 1
                 continue
-            why = (done.stderr or done.stdout or "").strip()[-200:]
+            why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
         except Exception as exc:
             why = str(exc)
         try:
@@ -154,7 +155,7 @@ def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
                    "--mode", "desktop"]
             done = run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=300)
             if done.returncode != 0:
-                raise RuntimeError((done.stderr or done.stdout or "").strip()[-200:] or f"exit {done.returncode}")
+                raise RuntimeError(cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True) or f"exit {done.returncode}")
             recording = json.loads(done.stdout)
             recording["osworld"] = {"domain": r.get("domain"), "id": r.get("id"), "score": r.get("score"),
                                     "passed": bool(r.get("passed")), "git_sha": git_sha}
@@ -163,7 +164,7 @@ def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
                                                                    encoding="utf-8")
             made += 1
         except Exception as exc:  # a recording is a bonus; the report stands
-            print(f"::warning::no recording for {short}: {str(exc)[:200]}", flush=True)
+            print(f"::warning::no recording for {short}: {cut_text(str(exc), 200)}", flush=True)
     return made
 
 

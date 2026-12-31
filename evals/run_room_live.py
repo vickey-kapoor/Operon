@@ -309,7 +309,8 @@ def drive(task: str, model: str, folder: Path, *, urls: dict[str, str], site: An
                     person.attend()
                     person.judge_the_page()
             except (PlaywrightError, AssertionError) as exc:
-                lines = [line.strip() for line in str(exc).split("\n") if line.strip()]
+                said = bench_runner.cut_text(str(exc), sys.maxsize)  # all of it, before lines are dropped
+                lines = [line.strip() for line in said.split("\n") if line.strip()]
                 person.problem("the page did not do what a person needs: " + " ".join(lines[:3]))
             finally:
                 try:
@@ -437,7 +438,7 @@ def run_turn(out: Path, task: str, model: str, cap: float, *, stub: bool = False
             person = drive(task, model, folder, urls=urls, site=site, app=app,
                            base_urls=stand_in.settings() if stand_in else None)["person"]
         except Exception as exc:  # the server or the browser did not start, or the driver broke off
-            broke = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]
+            broke = " ".join(bench_runner.error_text(exc, sys.maxsize).split())[:200]
         finally:
             if stand_in:
                 stand_in.stop()
@@ -460,7 +461,7 @@ def judge(task: str, model: str, folder: Path, app: Any, person: Any, broke: str
     if person is None:
         down = broke or "the person's browser did not start"
     elif person.start_refused:
-        down = f"Operon did not start the task: {person.start_refused}"[:200]
+        down = bench_runner.cut_text(f"Operon did not start the task: {person.start_refused}", 200)
     elif run_dir is None:
         down = broke or "; ".join(person.problems) or "no run was saved"
     else:

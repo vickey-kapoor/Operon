@@ -78,7 +78,7 @@ def _env_field(env: str, default: Any = None, **kwargs: Any) -> Any:
 class Settings(BaseModel):
     """Operon's effective settings, parsed from the environment."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     # --- API and CLI --------------------------------------------------------------
     api_keys: tuple[str, ...] = _env_field("API_KEYS", ())

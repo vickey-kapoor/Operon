@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 class StrictModel(BaseModel):
     """Base model that forbids undeclared fields across all schemas."""
 
-    model_config = ConfigDict(extra="forbid")
+    # The error text leaves the input out (KAN-504): pydantic shortens it mid-value, so the masker would miss a secret.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class RunStatus(StrEnum):

@@ -44,10 +44,21 @@ Approve), `~/.operon` and a local `.env`.
 - Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
   building it, with a link. Never take a story that is already In Progress.
+- **Skills in the planning project (Vickey, 2026-12-31).** For "Operon planning and research" only: for a new idea, spec, or big or
+  unclear story, use operon-plan-work. After a benchmark or Test Bench run, use benchmark-miss-review. Existing logs only, never a
+  paid run. Never use operon-check-pr or operon-ship-pr.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR that touches paid runs, costs or the merge check also gets Fable and a verifier of any model (`docs/merging.md`, "When the verifier and Fable run"). Never open a PR with failing tests.
 - A story that fixes a failure found in a paid run adds a free check that fails without the fix (a scripted scenario in `evals/scenarios.py`, or for an executor fix the failing task's `evals/recordings/osw_*.json` with `expected_score`), named on the PR's "Free guard:" line (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before it is merged.
+- **Skills used (Vickey, 2026-12-31).** Every pull request has a "Skills used:" line saying what each skill caught. The two-week count
+  for unused skills starts the day this rule is merged. The details below were added by the planning project, not worded by Vickey:
+  - The line goes in the pull request body: `Skills used: <skill> (<what it caught, with a link>)`, separated by ` · `. If a skill
+    caught nothing, write `(nothing found)`. If no skill ran, write `Skills used: none`. Name only skills really loaded in that work.
+  - Work with no pull request (a plan, a benchmark miss review) puts the same line in its "(from Claude)" Jira comment.
+  - Hidden tests are the exception: name the skill only, never what it caught and no link, in a pull request or in Jira
+    (`docs/merging.md`, "Hidden tests before ready").
+  - The session that checks or ships a pull request adds its own skills to the line. The Sunday summary reads these lines.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   merging. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
 - The verifier and Fable run only on a needs-vickey PR that touches paid runs, costs or the merge check (Vickey, 2026-12-26; `docs/merging.md`, "When the verifier and Fable run"); any other needs-vickey PR gets Codex only.

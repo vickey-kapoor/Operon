@@ -192,6 +192,7 @@ def _upload_executor(tmp_path: Path):
     executor = _executor(tmp_path, page)
     executor._run_headless[executor._current_run_id or ""] = False
     executor._headless = False
+    executor._own_browser_pid = AsyncMock(return_value=4321)
     return executor
 
 
@@ -335,7 +336,7 @@ async def test_a_successful_upload_counts_its_click(tmp_path: Path, batched: boo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("batched", [False, True])
-@pytest.mark.parametrize("outcome", [None, "PICKER_NOT_DETECTED", "FILE_NOT_REFLECTED", "UNAVAILABLE"])
+@pytest.mark.parametrize("outcome", [None, "PICKER_NOT_DETECTED", "FILE_NOT_REFLECTED", "NOT_IN_FRONT", "UNAVAILABLE"])
 @pytest.mark.usefixtures("visible_browser")
 async def test_a_native_upload_that_fails_after_its_click_says_so(
     tmp_path: Path, batched: bool, outcome: str | None
@@ -349,7 +350,7 @@ async def test_a_native_upload_that_fails_after_its_click_says_so(
     category = FailureCategory.EXECUTION_ERROR
     if outcome is not None:
         macro = {"return_value": PickerMacroResult(outcome=PickerOutcome[outcome], detail="macro broke")}
-        if outcome != "UNAVAILABLE":
+        if outcome not in ("NOT_IN_FRONT", "UNAVAILABLE"):
             category = FailureCategory[outcome]
     executor = _upload_executor(tmp_path)
     with patch("operon.executor.browser_native.run_os_picker_macro", **macro):

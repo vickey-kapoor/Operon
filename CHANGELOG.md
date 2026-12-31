@@ -25,6 +25,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   chosen Claude model is never swapped for another (KAN-626).
 
 ### Fixed
+- A native file upload types the path only into the run's own browser's file window, and only while it is in front;
+  another program's file window is never used. It works on Windows only (KAN-548).
 - A failed, stopped or timed-out call of a Gemini or open-weight model now leaves a gap mark on the run's cost and
   counts towards the dollar limit, including one cut off by the step's time limit (KAN-637, KAN-596).
 - A second task can no longer start on this PC's desktop while another desktop task has not ended. The Run room

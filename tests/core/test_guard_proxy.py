@@ -291,6 +291,26 @@ async def test_an_address_that_refuses_hands_over_to_the_next_at_once(world, mon
     assert head.startswith(b"HTTP/1.1 200")
 
 
+def test_a_real_connection_opens_on_the_servers_own_event_loop() -> None:
+    """Uvicorn runs Operon on uvloop where it is installed, and uvloop takes fewer arguments than asyncio."""
+    uvloop = pytest.importorskip("uvloop")
+
+    async def main() -> bytes:
+        site = Site()
+        server = await asyncio.start_server(site.serve, "127.0.0.1", 0)
+        try:
+            reader, writer = await guard_proxy._dial(["127.0.0.1"], server.sockets[0].getsockname()[1])
+            writer.write(b"ping")
+            async with asyncio.timeout(5):
+                answer = await reader.readexactly(9)
+            writer.close()
+            return answer
+        finally:
+            server.close()
+
+    assert uvloop.run(main()) == b"echo:ping"
+
+
 async def test_an_address_that_loses_the_race_is_closed(monkeypatch) -> None:
     class Writer:
         closed = False

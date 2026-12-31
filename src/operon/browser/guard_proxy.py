@@ -106,8 +106,7 @@ def _upstream_for(scheme: str, host: str, port: int) -> _Upstream | None:
 async def _open(host: str, port: int, *, tls: bool = False) -> Stream:
     context = ssl.create_default_context() if tls else None
     async with asyncio.timeout(_CONNECT_TIMEOUT_S):
-        # The machine's own proxy is named, not an address: the delay keeps a dead first address of it cheap.
-        return await asyncio.open_connection(host, port, ssl=context, happy_eyeballs_delay=_NEXT_ADDRESS_S)
+        return await asyncio.open_connection(host, port, ssl=context)
 
 
 async def _route(scheme: str, host: str, port: int) -> tuple[list[str], _Upstream | None]:

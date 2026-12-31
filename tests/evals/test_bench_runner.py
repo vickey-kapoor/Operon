@@ -159,3 +159,30 @@ def test_each_runner_keeps_its_own_desktop_size_and_settle_wait(
         env, {"domain": "os", "id": "abc", "instruction": "x"}, {}, **where, max_steps=5, timeout_s=9,
         run=lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
     assert (floors, waits) == ([floor], [settle])
+
+
+@pytest.mark.parametrize("module, name, password", [
+    ("osworld", "SPEC", "password"), ("osworld_full", "SPEC", "password"),
+    ("osworld_v2", "SPEC", "osworld-public-evaluation"), ("waa", "SPEC", ""), ("sanity", "SPEC", ""),
+    ("sanity", "APP_SPEC", ""), ("practice_desktop", "SPEC", "")])
+def test_kan_540_only_osworld_tasks_end_with_the_vm_password(monkeypatch: pytest.MonkeyPatch, module: str, name: str,
+                                                              password: str) -> None:
+    from evals import bench_runner
+
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs) -> SimpleNamespace:
+        commands.append(command)
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    env = SimpleNamespace(reset=lambda task_config: {}, evaluate=lambda: 1.0)
+    bench_runner.run_one(getattr(importlib.import_module(f"evals.{module}"), name), env,
+                         {"domain": "os", "id": "abc", "instruction": "Do the task."}, {}, url=lambda: "http://10.1.1.1:5000",
+                         task_env=lambda url: {}, max_steps=5, timeout_s=9, python=None, runs_root=None, settle_s=0.0,
+                         logs_dir=None, run=run)
+    line = f"My computer's password is '{password}', feel free to use it when you need sudo rights."
+    assert [c[-1] for c in commands] == [f"Do the task.\n{line}" if password else "Do the task."]
+    if not password:
+        assert "password" not in commands[0][-1]

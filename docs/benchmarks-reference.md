@@ -213,6 +213,8 @@ python -m evals.osworld_full split --machines 4 --max-cost-usd 8 [--limit 20] [-
   list and OSWorld commit. A score (`is_score`, also used by `merge` and the dashboard flag) is a passed, failed or
   timed_out row whose task did not break down (`broke_down`, "A run with no score" below; a pass always counts); other
   rows run again. The cost cap covers only the new run's spend.
+- Each task text ends with the VM's public sudo password, as OSWorld's agents are told (KAN-540): a report from before
+  that has no `password_line`, so it cannot be resumed or merged with a newer one.
 - A model's own give-up is passed to OSWorld's evaluator as "FAIL" (an infeasible task scores 1 only then); the 25 do not.
   Full runs set `OPERON_GIVE_UP_LINE=on`; every other benchmark sets it off.
 - Groups: ordinary 270, proxy 49 (run without OSWorld's proxy, so read their line apart), infeasible 26, thunderbird 15.

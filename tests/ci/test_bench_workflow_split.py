@@ -514,7 +514,7 @@ def _earlier(tmp_path: Path, rows: list[int], **changes: object) -> Path:
     canonical = json.dumps(tasks, sort_keys=True).encode("utf-8")
     report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.5-flash-lite", "done_check": False,
               "max_steps": 50, "task_timeout": 1500.0, "task_list_sha256": hashlib.sha256(canonical).hexdigest(),
-              "osworld_commit": FULL_LIST["osworld_commit"], "git_sha": "a" * 40, "summary": {},
+              "osworld_commit": FULL_LIST["osworld_commit"], "password_line": True, "git_sha": "a" * 40, "summary": {},
               "results": [{"id": tasks[i]["id"], "status": "passed", "passed": True, "failure_cause": None,
                            "note": "n" * 300} for i in rows], **changes}
     bench = tmp_path / "artifact" / ".var" / "bench"

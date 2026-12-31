@@ -17,7 +17,8 @@ from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS
 
 PARTS = ("osworld-verified", "osworld-2", "online-mind2web", "webarena-verified", "screenspot-pro")
 _SERVER = ("needs a server started with OPERON_BROWSER_PROFILE=off: "
-           "python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080")
+           "python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080"
+           " (it also needs OPERON_FRESH_LOOK=watch)")
 
 
 @dataclass(frozen=True)

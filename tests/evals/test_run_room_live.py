@@ -269,7 +269,7 @@ def test_the_report_shows_both_verdicts_for_every_model_and_fails_only_on_the_pa
     assert all(live.label(model) in html for model in live.MODELS)
     [path] = tmp_path.glob("runroom-*.json")
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["benchmark"] == "operon-run-room" and data["complete"] is False
+    assert data["benchmark"] == "operon-run-room" and data["complete"] is False and data["fresh_look"] == "off"
     assert data["summary"]["cost_usd"] == 0.002 and data["summary"]["passed"] == 1
     assert "| easy-1 |" in capsys.readouterr().out
 

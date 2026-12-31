@@ -86,6 +86,7 @@ starts with the sign-ins another one left. They stop unless the server reports i
 task learns from another (KAN-572).
 They need `OPERON_WAIT_BEFORE_GIVING_UP=off` too, and stop unless the server reports it off: nobody is there to help a task
 that gave up (KAN-634).
+`evals.live_bench`, `evals.live_smoke`, `evals.live_desktop_bench` and `evals.live_hybrid_bench` also stop unless the server reports `OPERON_FRESH_LOOK=watch` (KAN-537).
 
 | Suite | Command | What it checks |
 |---|---|---|

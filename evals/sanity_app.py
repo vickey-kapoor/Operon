@@ -27,7 +27,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from evals.bench_runner import run_state
+from evals.bench_runner import SHARED_SETTINGS, run_state
 
 # Where the driver finds things on the app's page, all in one place: a stable id first, then what a person reads
 # (role and name), so a new layout does not break it.
@@ -426,7 +426,7 @@ def drive(job: dict[str, Any], *, server_command: list[str] | None = None) -> di
         raise RuntimeError(f"port {CDP_PORT} is in use, so Operon's browser and its live view cannot start")
     key = secrets.token_urlsafe(24)
     env = {**os.environ, "API_KEYS": key, "OPERON_RUNTIME_ROOT": str(work / "runtime"),
-           "OPERON_FRESH_LOOK": "off"}  # KAN-537: the default, never the machine's
+           "OPERON_FRESH_LOOK": SHARED_SETTINGS["OPERON_FRESH_LOOK"]}  # KAN-537: as the report says
     keys = [env.get(name, "") for name in KEY_NAMES]
     port = free_port()
     base = f"http://127.0.0.1:{port}"

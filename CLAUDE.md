@@ -31,7 +31,7 @@ it whole.
 - Work only on Jira stories Vickey approved (her "Approved", or label `spec-approved` or `tech-debt`; her yes on an
   epic or spec covers all its stories, so never ask for each). Never type "Approved" for her. Start every Jira comment with "(from Claude)".
 - Every claim to Vickey names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).
-  Write to her in plain, short, everyday words. Right away, message her only about paid runs or cost.
+  Write to her in plain, short, everyday words. Right away, message her only about paid runs, cost or a leaked secret.
 - All coding runs in Claude Code in the cloud, not on Vickey's PC. Never touch her checkout there.
 
 ## Spend few tokens (Vickey, 2026-12-26: "We are burning tokens like anything")
@@ -39,7 +39,7 @@ it whole.
 Most of the cost is re-reading context, not writing code: every subagent starts from zero, and a long session that has been
 idle for over an hour is sent again in full.
 
-- One story per session. When its PR is merged or parked, stop there; the next story gets a fresh session.
+- One story per session. When its PR is handed over, merged or parked, stop there (a builder comes back only for the reviewer's fixes); the next story gets a fresh session.
 - Keep big output out of the context: pipe tests, logs and API answers through `tail`, `grep` or `--jq`; read the part of a
   file you need, not all of it.
 - Start a subagent only for a pipeline step that calls for one, and give it the exact files, base and head, so it does not

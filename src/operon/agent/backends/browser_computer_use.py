@@ -50,6 +50,7 @@ from operon.agent.running_plan import (
     visible_words,
 )
 from operon.agent.short_context import (
+    ONLY_CLICKED,
     dialog_stop_text,
     gemini_contents_for_model,
     ran_first,
@@ -153,6 +154,7 @@ class _ConversationState:
     turn_ran: int = 0
     # A page dialog stopped the first held or replayed call, which ran at least in part (KAN-472).
     turn_part_ran: bool = False
+    turn_untyped: bool = False  # no run of that call typed; read only with turn_part_ran (KAN-470)
     # Per translated call, the turn's action count after it (``calls_run``).
     action_ends: list[int] = field(default_factory=list)
     # The person confirmed a call of the open turn: its answer says so, also when a later question
@@ -668,6 +670,9 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation = self._conversations.get(run_id)
         return bool(conversation is not None and conversation.held_calls and conversation.turn_part_ran)
 
+    def held_call_untyped(self, run_id: str) -> bool:
+        return self.held_call_part_ran(run_id) and self._conversations[run_id].turn_untyped
+
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         conversation = self._conversations.get(run_id)
         if conversation is None or not conversation.held_calls:
@@ -677,7 +682,9 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation.last_calls = []
         conversation.declined_reason = reason
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
+    def note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
         """An Operon gate paused the run before the model's calls ran. Hold them:
         the person's approval runs exactly these calls, and a correction declines
         them (``discard_held_actions``), so the model never hears them reported as
@@ -689,6 +696,9 @@ class BrowserComputerUseBackend(AgentBackend):
             return  # Already held for the model's own confirmation request.
         if conversation.not_run_reason == CUT_OFF_NOTE:
             return  # Nothing of a cut-off reply could run anyway: the model hears that (KAN-509).
+        # A replay of the same dialog action (nothing ran before the stop): an earlier run of it may have typed.
+        if not ran and conversation.turn_part_ran and not conversation.turn_untyped:
+            untyped = False
         if conversation.last_calls and conversation.not_run_reason is None:
             if ran:
                 # Whatever the person answers, the keys the first actions left held (or let go) stay so (KAN-459).
@@ -697,10 +707,12 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             conversation.turn_part_ran |= part_ran  # a later gate pause on the replay leaves it set
+            if part_ran:
+                conversation.turn_untyped = untyped
             return
         ran = conversation.turn_ran + calls_run(conversation.action_ends, ran)
         conversation.not_run_reason = (
-            dialog_stop_text(ran, reason) if part_ran else ran_first(ran, f"Not executed: {reason}")
+            dialog_stop_text(ran, reason, untyped=untyped) if part_ran else ran_first(ran, f"Not executed: {reason}")
         )
 
     def _reset_advisory_hints_for_test(self, hints: list[str]) -> None:
@@ -948,13 +960,14 @@ class BrowserComputerUseBackend(AgentBackend):
                 if not calls_ran and conversation.turn_part_ran:
                     # The replay of the dialog's action failed at once: what it did the first time still stands.
                     already = (
-                        "before its dialog was cancelled, so text may already be there. "
-                        f"Running it again failed: {failed}"
-                    )
+                        f"{ONLY_CLICKED} before its dialog was cancelled. "
+                        if conversation.turn_untyped
+                        else "ran at least in part before its dialog was cancelled, so text may already be there. "
+                    ) + f"Running it again failed: {failed}"
                     failed = (
-                        f"The next one already ran at least in part {already}"
+                        f"The next one already {already}"
                         if conversation.turn_ran
-                        else f"Partly executed: this action already ran at least in part {already}"
+                        else f"Partly executed: this action already {already}"
                     )
                 error = ran_first(conversation.turn_ran + calls_ran, failed)
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success

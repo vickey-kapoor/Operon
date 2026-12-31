@@ -1184,3 +1184,77 @@ def test_the_marks_guard_detects_violations(tmp_path: Path) -> None:
     (tmp_path / "view.py").write_text("line = shown_answer(text)\n", encoding="utf-8")
     (tmp_path / "other.py").write_text("from operon.core.answer_text import shown_answer as s\n", encoding="utf-8")
     assert _bare_shown_answer(tmp_path) == ["other.py", "view.py"]
+
+
+def _hides_input(call: ast.AST | None) -> bool:
+    return (
+        isinstance(call, ast.Call)
+        and _call_name(call) == "ConfigDict"
+        and any(
+            kw.arg == "hide_input_in_errors" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+            for kw in call.keywords
+        )
+    )
+
+
+def _error_is_dropped(handler: ast.ExceptHandler) -> bool:
+    """``except ValidationError:`` with no name and no bare ``raise``: the error text cannot be read."""
+    return (
+        handler.name is None
+        and isinstance(handler.type, ast.Name)
+        and handler.type.id == "ValidationError"
+        and not any(isinstance(n, ast.Raise) and n.exc is None for n in ast.walk(handler))
+    )
+
+
+def _shown_input_violations(source: str, rel: str) -> list[str]:
+    """Pydantic models and type adapters whose error text would hold a shortened copy of the input (KAN-504)."""
+    tree = ast.parse(source)
+    silent = {
+        id(node)
+        for attempt in ast.walk(tree)
+        if isinstance(attempt, ast.Try) and attempt.handlers and all(map(_error_is_dropped, attempt.handlers))
+        for statement in attempt.body
+        for node in ast.walk(statement)
+    }
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and any(_dotted(base).split(".")[-1] == "BaseModel" for base in node.bases):
+            configured = any(
+                isinstance(item, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "model_config" for t in item.targets)
+                and _hides_input(item.value)
+                for item in node.body
+            )
+            if not configured:
+                found.append(f"{rel}:{node.lineno} class {node.name}")
+        elif isinstance(node, ast.Call) and _call_name(node) == "TypeAdapter" and id(node) not in silent:
+            if not any(kw.arg == "config" and _hides_input(kw.value) for kw in node.keywords):
+                found.append(f"{rel}:{node.lineno} TypeAdapter")
+    return found
+
+
+def test_pydantic_error_texts_leave_the_input_out() -> None:
+    found = [
+        violation
+        for path in sorted(SRC.rglob("*.py"))
+        for violation in _shown_input_violations(_read(path), path.relative_to(REPO).as_posix())
+    ]
+    assert not found, "set hide_input_in_errors=True in ConfigDict (KAN-504): " + ", ".join(found)
+
+
+def test_the_hidden_input_guard_detects_violations() -> None:
+    bad = (
+        "class A(BaseModel):\n    x: int\n"
+        "class B(pydantic.BaseModel):\n    model_config = ConfigDict(extra='forbid')\n"
+        "C = TypeAdapter(list[A])\n"
+        "try:\n    TypeAdapter(int).validate_python(v)\nexcept ValidationError as exc:\n    print(exc)\n"
+        "try:\n    TypeAdapter(int).validate_python(v)\nexcept ValidationError:\n    raise\n"
+    )
+    assert len(_shown_input_violations(bad, "x.py")) == 5
+    good = (
+        "class A(BaseModel):\n    model_config = ConfigDict(hide_input_in_errors=True)\n"
+        "C = TypeAdapter(list[A], config=ConfigDict(hide_input_in_errors=True))\n"
+        "try:\n    TypeAdapter(int).validate_python(v)\nexcept ValidationError:\n    return 'no'\n"
+    )
+    assert _shown_input_violations(good, "x.py") == []

@@ -603,3 +603,39 @@ def test_padded_entity_zeros_are_shortened_in_linear_time() -> None:
         started = time.process_time()
         secret_text.collapse_padded_entities(text)
         assert time.process_time() - started < 1
+
+
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+@pytest.mark.parametrize("levels", [1, 2, 3])
+@pytest.mark.parametrize("value", [QUOTED, UNICODE, "first-line\nsecond-line"], ids=["quoted", "unicode", "newline"])
+def test_json_inside_json_is_masked(value: str, levels: int, ensure_ascii: bool) -> None:
+    def nested(inner: str) -> str:
+        for _ in range(levels):
+            inner = json.dumps({"p": inner}, ensure_ascii=ensure_ascii)
+        return inner
+
+    out = secret_text.build_needles([value]).mask(nested(value))
+
+    assert out == nested("[secret]")
+
+
+def test_json_levels_with_different_ensure_ascii_are_masked() -> None:
+    needles = secret_text.build_needles([UNICODE + QUOTED])
+    for inner, outer in ((False, True), (True, False)):
+        def nested(value: str, inner: bool = inner, outer: bool = outer) -> str:
+            return json.dumps({"o": json.dumps({"i": value}, ensure_ascii=inner)}, ensure_ascii=outer)
+
+        assert needles.mask(nested(UNICODE + QUOTED)) == nested("[secret]")
+
+
+@pytest.mark.parametrize("value", ['a"b', "a\\7"], ids=["quote", "backslash"])
+def test_a_short_typed_value_in_json_inside_json_is_masked(value: str) -> None:
+    needles = secret_text.Needles()
+    needles.set_short([value])
+    for levels in (1, 2, 3):
+        def nested(inner: str, levels: int = levels) -> str:
+            for _ in range(levels):
+                inner = json.dumps({"p": inner})
+            return inner
+
+        assert needles.mask_short(nested(value)) == nested("[secret]"), levels

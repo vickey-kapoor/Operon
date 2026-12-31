@@ -219,6 +219,52 @@ async def test_the_lines_that_explain_a_crash_land_in_the_runs_operon_log(tmp_pa
     assert "run %s crashed" % crashed.run_id in _text(tmp_path / crashed.run_id)
 
 
+async def test_a_validation_error_mid_step_saves_no_part_of_a_long_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Pydantic shortens ``input_value`` in the middle, so half a secret stayed where the masker missed it (KAN-504)."""
+    from unittest.mock import AsyncMock
+
+    from operon.api.dependencies import step_or_fail
+    from operon.core import vault
+    from operon.models.policy import AgentAction
+    from operon.store.run_store import FileBackedRunStore
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    long_value = "plum-orchard-violet-harbor-quartz-meadow-walnut-abcdef"
+    vault.set_secret("long", long_value)
+    try:
+        AgentAction(action_type="click", text=long_value)
+    except ValueError as exc:
+        error = exc
+    store = FileBackedRunStore(tmp_path / "runs")
+    loop = SimpleNamespace(run_store=store, _run_log_path=lambda run_id: str(store.run_log_path(run_id)))
+    run = store.create_run("task")
+
+    response = await step_or_fail(loop, run.run_id, AsyncMock(side_effect=error), route="browser")
+
+    folder = tmp_path / "runs" / run.run_id
+    saved = {name: (folder / name).read_text(encoding="utf-8") for name in ("state.json", "run.jsonl", "operon.log")}
+    saved["response"] = response.model_dump_json()
+    saved["console"] = caplog.text  # the logged traceback
+    windows = {long_value[i : i + 6] for i in range(len(long_value) - 5)}
+    for name, text in saved.items():
+        assert not [part for part in windows if part in text], name
+    for name in ("state.json", "operon.log", "console"):  # the error still says what was wrong
+        assert "validation error for AgentAction" in saved[name], name
+        assert "click requires" in saved[name], name
+
+
+def test_a_guest_cut_that_cannot_be_read_does_not_echo_it() -> None:
+    from operon.environments.guest_cuts import resolve_cuts
+
+    sent = "plum-orchard-violet-harbor"
+    with pytest.raises(ValueError) as caught:
+        resolve_cuts("", [{"kind": "text", "text": sent, "limit": sent, "total": 1}], "t", str)
+
+    assert "limit" in str(caught.value) and "plum" not in str(caught.value)
+
+
 def test_console_tag_is_installed_once_when_the_root_has_no_handler(capsys) -> None:
     """Plain ``python -m uvicorn operon.api.server:app`` leaves the root logger bare (KAN-257)."""
     import logging

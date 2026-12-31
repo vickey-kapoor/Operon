@@ -442,8 +442,8 @@ class OpenAIComputerUseBackend(AgentBackend):
                     indent=2))
             return ModelDebugArtifacts(
                 prompt_artifact_path=str(prompt_path),
-                raw_response_artifact_path=str(raw_path),
-                parsed_artifact_path=str(parsed_path),
+                raw_response_artifact_path=None,  # only a good reply writes these two (KAN-677)
+                parsed_artifact_path=None,
                 usage_artifact_path=str(usage_path),
                 usage=usage,
                 model_retries=retries,
@@ -624,7 +624,9 @@ class OpenAIComputerUseBackend(AgentBackend):
             "screen": [screenshot.width, screenshot.height],
             "decision": decision.model_dump(mode="json"),
         }))
-        self._last_debug = called
+        self._last_debug = called.model_copy(
+            update={"raw_response_artifact_path": str(raw_path), "parsed_artifact_path": str(parsed_path)}
+        )
         return perception
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:

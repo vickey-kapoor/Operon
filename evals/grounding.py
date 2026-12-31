@@ -1,4 +1,4 @@
-"""Grounding eval: does the agent click the right spot? (ScreenSpot-v2 and ScreenSpot-Pro)
+"""Grounding eval: does the agent click the right spot? (ScreenSpot-v2, ScreenSpot-Pro, OSWorld-G)
 
 Each sample is one screenshot, one instruction ("close this window") and the
 target's box. The sample goes through the backend Operon actually runs, with the
@@ -7,6 +7,7 @@ first click it proposes is scored as a hit when it lands inside the box. One mod
 call per sample: no browser, no API server, no desktop.
 
     .venv/bin/python -m evals.grounding [--per-set 100] [--set v2-web]
+    .venv/bin/python -m evals.grounding --set osworld-g --per-set 564
 
 Sets (a fixed, stratified sample of each, the same on every run):
 
@@ -14,6 +15,11 @@ Sets (a fixed, stratified sample of each, the same on every run):
   targets and half icons.
 - ``pro``: ScreenSpot-Pro (likaixin/ScreenSpot-Pro), high-resolution screens of
   professional apps (CAD, IDEs, Office, creative tools), spread across its groups.
+- ``osworld-g``, only when named with ``--set``: OSWorld-G (github.com/xlang-ai/OSWorld-G, Apache 2.0), 564 samples on
+  OSWorld screenshots with the release's original instructions; the second command above runs all of them. A target is a
+  box or a polygon, and 54 samples are refusals: the target is not on the screen, so the right answer is not to click.
+  The prompt is the same as for the other sets and does not say the model may decline (the release's "implicit" setting).
+  Its report also gives accuracy per official category; a sample counts in each of its categories.
 
 Every sample goes through Gemini's browser computer use backend. The datasets are pinned to a revision and their files cached under
 ``.var/grounding/cache``; ScreenSpot-v2's images come out of its 1.3 GB zip by
@@ -23,8 +29,19 @@ HTTP range requests, so only the sampled screenshots are downloaded.
 second request per zoomed sample, on a crop around the first click; the report
 records the zoom setting and its cost.
 
-Outcomes per sample: ``hit``, ``miss`` (clicked outside the box), ``no_click``
-(the first turn proposed no click) and ``error``. The report (``.var/bench/grounding-<stamp>.json``)
+Outcomes per sample are for what Operon would do with the first turn: ``hit``, ``miss`` (pointed outside the target, or
+pointed at anything on a refusal: click, type, hover, scroll, drag), ``no_click`` (the turn gave no point Operon would
+act on) and ``error``. A refusal is a ``hit`` when the turn declines by a call:
+
+- give_up, or ask_user (``OPERON_ASK_USER`` on, which the paid workflow does not set), whatever else is in the turn,
+  since Operon then runs none of its other calls;
+- or only wait calls.
+
+Any other turn with a call Gemini wants confirmed (a click or a wait) is ``no_click``. So is a reply in words only or one
+cut off at its length limit: our choice, following the release's Jedi script
+(evaluation/qwen25_vllm_osworld_g_jedi.py), where a wait call declines and a reply without a usable call is wrong.
+
+The report (``.var/bench/grounding-<stamp>.json``)
 gives accuracy per set and target type, and the cost. Spend is capped like the
 live benchmark (``--max-cost-usd`` / ``MAX_RUN_COST_USD``, default $5).
 
@@ -39,11 +56,13 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
+import threading
 import time
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
@@ -68,10 +87,11 @@ from evals.bench_runner import (
 )
 from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
+from operon.agent.ask_user import ASK_USER
 from operon.core.run_logging import ensure_console_tag, run_log_scope
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
-from operon.models.policy import AgentAction
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 
 HF = "https://huggingface.co"
@@ -79,6 +99,11 @@ V2_REPO, V2_REVISION = "OS-Copilot/ScreenSpot-v2", "5efbb1f1b5463a575f2eb7bc30fe
 PRO_REPO, PRO_REVISION = "likaixin/ScreenSpot-Pro", "210e78d3844251110bff86c95835ebd37a6930fa"
 V2_ZIP = "screenspotv2_image.zip"
 SETS = ("v2-desktop", "v2-web", "pro")
+OSWORLD_G_REPO, OSWORLD_G_REVISION = "xlang-ai/OSWorld-G", "daa6bd8e0e629f0917ad2984df930bf0bd967540"
+OSWORLD_G = "osworld-g"
+ALL_SETS = (*SETS, OSWORLD_G)  # SETS stays the default: a run without --set must not cost more
+_WAIT_CALLS = ("wait", "wait_5_seconds")
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")  # no slashes, no leading dot
 OUTCOMES = ("hit", "miss", "no_click", "error")
 BACKEND = "computer_use"
 DEFAULT_PER_SET = 100
@@ -99,9 +124,12 @@ class Sample:
     instruction: str
     image: str  # path inside the dataset
     bbox: tuple[float, float, float, float]  # x1, y1, x2, y2 in screenshot pixels
-    data_type: str  # text or icon
+    data_type: str  # text or icon; OSWorld-G: target or refusal
     source: str  # app or platform
     group: str = ""
+    shape: str = "bbox"  # bbox, polygon or refusal
+    polygon: tuple[float, ...] = ()  # x1, y1, x2, y2, ... ; bbox is then its bounding box
+    categories: tuple[str, ...] = ()  # OSWorld-G's official ones
 
 
 @dataclass
@@ -130,6 +158,10 @@ class SampleResult:
     thoughts_tokens: int | None = None
     usage: dict | None = None  # the call as the task benchmarks save it (KAN-521)
     lost_call_max_usd: float = 0.0  # KAN-543: the most its lost calls can have cost; for the cap only
+    # What the score needs beyond bbox, so a report can be re-scored.
+    shape: str = "bbox"
+    polygon: list[float] = field(default_factory=list)
+    categories: list[str] = field(default_factory=list)
 
 
 # ---------- dataset ----------
@@ -195,6 +227,54 @@ def pro_samples(rows: list[dict]) -> list[Sample]:
     ]
 
 
+def osworld_g_samples(rows: list[dict], classified: dict[str, list[dict]]) -> list[Sample]:
+    """OSWorld-G rows (a bbox is x, y, width, height; a polygon is flat x, y pairs).
+
+    Ids become folder names and image names go into URLs, so anything but a plain name is refused.
+    """
+    categories: dict[str, list[str]] = {}
+    for category, members in classified.items():
+        for member in members:
+            categories.setdefault(member["id"], []).append(category)
+    out = []
+    for row in rows:
+        sample_id, image, shape = row.get("id"), row.get("image_path"), row.get("box_type")
+        where = f"OSWorld-G row {sample_id!r}"
+        if not (isinstance(sample_id, str) and _PLAIN_NAME.fullmatch(sample_id)):
+            raise ValueError(f"{where}: the id is not a plain name")
+        if not (isinstance(image, str) and _PLAIN_NAME.fullmatch(image) and image.endswith(".png")):
+            raise ValueError(f"{where}: image_path {image!r} is not a plain .png name")
+        points = row.get("box_coordinates")
+        if not (isinstance(points, list) and all(isinstance(v, (int, float)) for v in points)):
+            raise ValueError(f"{where}: box_coordinates is not a list of numbers")
+        bbox, polygon = (0.0, 0.0, 0.0, 0.0), ()
+        if shape == "bbox":
+            if len(points) != 4:
+                raise ValueError(f"{where}: a bbox needs 4 numbers")
+            x, y, w, h = points
+            bbox = (x, y, x + w, y + h)
+        elif shape == "polygon":
+            if len(points) % 2 or len(points) < 6:
+                raise ValueError(f"{where}: a polygon needs x, y pairs for at least 3 points")
+            bbox = (min(points[::2]), min(points[1::2]), max(points[::2]), max(points[1::2]))
+            polygon = tuple(points)
+        elif shape != "refusal":
+            raise ValueError(f"{where}: unknown box_type {shape!r}")
+        out.append(Sample(
+            id=sample_id,
+            set=OSWORLD_G,
+            instruction=row["instruction"],
+            image=image,
+            bbox=bbox,
+            data_type="refusal" if shape == "refusal" else "target",
+            source="osworld",
+            shape=shape,
+            polygon=polygon,
+            categories=tuple(categories.get(sample_id, ())),
+        ))
+    return out
+
+
 class Dataset:
     """Fetches the pinned annotations and only the screenshots a run needs, with a disk cache."""
 
@@ -253,6 +333,35 @@ class Dataset:
         return self._zip
 
 
+class GroundingDataset(Dataset):
+    """``Dataset`` plus OSWorld-G. Kept apart so a frozen season's hash of ``Dataset`` still holds."""
+
+    def __init__(self, cache_dir: Path = CACHE_DIR, http: httpx.Client | None = None) -> None:
+        super().__init__(cache_dir, http)
+        self._locks: dict[str, threading.Lock] = {}
+
+    def _cached(self, name: str, fetch) -> bytes:
+        # Samples share screenshots and workers fetch at once: two writers of one ``.part`` file would lose a sample.
+        with self._locks.setdefault(name, threading.Lock()):
+            return super()._cached(name, fetch)
+
+    def samples(self, set_name: str) -> list[Sample]:
+        if set_name != OSWORLD_G:
+            return super().samples(set_name)
+        rows = json.loads(self._osworld_g("benchmark/OSWorld-G.json"))
+        classified = json.loads(self._osworld_g("benchmark/classification_result.json"))["classified"]
+        return osworld_g_samples(rows, classified)
+
+    def image(self, sample: Sample) -> bytes:
+        if sample.set != OSWORLD_G:
+            return super().image(sample)
+        return self._osworld_g(f"benchmark/images/{sample.image}")
+
+    def _osworld_g(self, path: str) -> bytes:
+        url = f"https://raw.githubusercontent.com/{OSWORLD_G_REPO}/{OSWORLD_G_REVISION}/{path}"
+        return self._cached(f"OSWorld-G-{OSWORLD_G_REVISION[:12]}/{path}", lambda: self._get(url))
+
+
 class RangeReader(io.RawIOBase):
     """A seekable read-only file over HTTP range requests, so ``zipfile`` can pick out one member."""
 
@@ -298,6 +407,18 @@ def select_samples(dataset: Dataset, sets: list[str], per_set: int) -> list[Samp
     return picked
 
 
+def pick_samples(dataset: Dataset, sets: list[str], per_set: int) -> list[Sample]:
+    """``select_samples`` for the ScreenSpot sets; OSWorld-G is one stable pick over the whole set."""
+    picked: list[Sample] = []
+    for set_name in sets:
+        if set_name == OSWORLD_G:
+            # One stratum: taking turns by type would make refusals half of a small sample; they are 54 of 564.
+            picked.extend(stratified(dataset.samples(set_name), per_set, lambda s: ""))
+        else:
+            picked.extend(select_samples(dataset, [set_name], per_set))
+    return picked
+
+
 # ---------- scoring ----------
 
 
@@ -316,6 +437,54 @@ def score(point: tuple[int, int] | None, bbox: tuple[float, float, float, float]
     x1, y1, x2, y2 = bbox
     distance = ((x - (x1 + x2) / 2) ** 2 + (y - (y1 + y2) / 2) ** 2) ** 0.5
     return ("hit" if x1 <= x <= x2 and y1 <= y <= y2 else "miss"), round(distance, 1)
+
+
+def _in_polygon(point: tuple[int, int], polygon: tuple[float, ...]) -> bool:
+    """OSWorld-G's official ray casting (evaluation/eval.py)."""
+    x, y = point
+    n = len(polygon) // 2
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = polygon[i * 2], polygon[i * 2 + 1]
+        xj, yj = polygon[j * 2], polygon[j * 2 + 1]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _declined(decision: PolicyDecision) -> bool:
+    """Whether the model declined by a call: give up, wait, or, only with ``OPERON_ASK_USER`` on, ask.
+
+    Operon runs only the give_up or ask_user call of a turn, so the turn's other calls do not count.
+
+    The action type alone cannot say: a reply in words only, a cut-off one and a screenshot request all come out as a
+    wait, and a click Gemini wants confirmed comes out as a wait for the user.
+    """
+    action = decision.action
+    if action.action_type == ActionType.STOP:  # gave up
+        return True
+    if decision.cut_off:
+        return False
+    if action.action_type == ActionType.WAIT_FOR_USER:
+        return action.tool == ASK_USER  # only the model's own question names it
+    # Only wait calls: the calls have intents (even ""), and the step names each call.
+    return (action.action_type in (ActionType.WAIT, ActionType.BATCH) and bool(decision.call_intents)
+            and all(part.split(" ")[0] in _WAIT_CALLS for part in decision.active_subgoal.split("; ")))
+
+
+def score_sample(sample: Sample, decision: PolicyDecision) -> tuple[str, float | None]:
+    """``score`` of the first click, by the sample's shape."""
+    point = first_point(decision.action)
+    if sample.shape == "refusal":
+        if point is not None:
+            return "miss", None
+        return ("hit" if _declined(decision) else "no_click"), None
+    outcome, distance = score(point, sample.bbox)
+    if sample.shape == "polygon" and point is not None:
+        outcome = "hit" if _in_polygon(point, sample.polygon) else "miss"
+    return outcome, distance
 
 
 # ---------- running ----------
@@ -379,7 +548,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         usage = getattr(artifacts, "usage", None)
         point = first_point(decision.action)
         detail = f"{decision.action.action_type.value}: {(decision.rationale or '')[:160]}"
-        outcome, distance = score(point, sample.bbox)
+        outcome, distance = score_sample(sample, decision)
     except Exception as exc:  # one broken sample must not end the run
         outcome, distance, detail = "error", None, error_text(exc)
         if usage is None and backend is not None:  # a failed call may still have spent (KAN-543)
@@ -409,6 +578,9 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         detail=detail,
         unpriced_model=_unpriced_model(usage),
         lost_call_max_usd=getattr(usage, "lost_call_max_usd", None) or 0.0,
+        shape=sample.shape,
+        polygon=list(sample.polygon),
+        categories=list(sample.categories),
     )
 
 
@@ -483,7 +655,9 @@ def _rate(results: list[SampleResult]) -> dict:
 
 
 def summarize(results: list[SampleResult]) -> dict:
-    """Accuracy over all samples, per set, and per set and target type. Errors are left out of accuracy."""
+    """Accuracy over all samples, per set, per set and target type, and per category where there are any.
+
+    Errors are left out of accuracy."""
     by_set: dict[str, dict] = {}
     for set_name in dict.fromkeys(r.set for r in results):
         in_set = [r for r in results if r.set == set_name]
@@ -491,6 +665,8 @@ def summarize(results: list[SampleResult]) -> dict:
             **_rate(in_set),
             "by_type": {t: _rate([r for r in in_set if r.data_type == t]) for t in sorted({r.data_type for r in in_set})},
         }
+        if categories := sorted({c for r in in_set for c in r.categories}):
+            by_set[set_name]["by_category"] = {c: _rate([r for r in in_set if c in r.categories]) for c in categories}
     cost = round(sum(r.cost_usd for r in results), 6)
     total = len(results)
     misses = [r.distance_px for r in results if r.outcome == "miss" and r.distance_px is not None]
@@ -511,14 +687,17 @@ def summarize(results: list[SampleResult]) -> dict:
 
 
 def format_report(summary: dict) -> str:
-    lines = [f"{'set':12} {'type':6} {'n':>4} {'hit':>4} {'miss':>4} {'none':>4} {'err':>4} {'accuracy':>8}"]
+    width = max([6, *(len(name) for s in summary["by_set"].values() for name in [*s["by_type"], *s.get("by_category", {})])])
+    lines = [f"{'set':12} {'type':{width}} {'n':>4} {'hit':>4} {'miss':>4} {'none':>4} {'err':>4} {'accuracy':>8}"]
 
     def row(name: str, kind: str, s: dict) -> str:
-        return (f"{name:12} {kind:6} {s['samples']:>4} {s['hit']:>4} {s['miss']:>4} {s['no_click']:>4} "
+        return (f"{name:12} {kind:{width}} {s['samples']:>4} {s['hit']:>4} {s['miss']:>4} {s['no_click']:>4} "
                 f"{s['error']:>4} {s['accuracy']:>8.1%}")
 
     for set_name, s in summary["by_set"].items():
-        for kind, t in s["by_type"].items():
+        # The refusal category is the refusal type's row again.
+        categories = [(c, t) for c, t in s.get("by_category", {}).items() if c != "refusal"]
+        for kind, t in [*s["by_type"].items(), *categories]:
             lines.append(row(set_name, kind, t))
         lines.append(row(set_name, "all", s))
     lines.append(row("all", "", summary))
@@ -546,7 +725,10 @@ def _max_cost_default() -> float:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--set", action="append", choices=SETS, help="sets to run (default: all)")
+    parser.add_argument(
+        "--set", action="append", choices=ALL_SETS,
+        help="sets to run (default: the three ScreenSpot sets; osworld-g runs only when named)",
+    )
     parser.add_argument("--per-set", type=int, default=DEFAULT_PER_SET, help="samples per set")
     parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.5-flash-lite)")
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
@@ -596,9 +778,9 @@ def season_for(args: argparse.Namespace):
 
 async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | None = None) -> int:
     season_run = season_for(args)
-    dataset = dataset or Dataset(Path(args.cache_dir))
+    dataset = dataset or GroundingDataset(Path(args.cache_dir))
     sets = args.set or list(SETS)
-    samples = select_samples(dataset, sets, args.per_set)
+    samples = pick_samples(dataset, sets, args.per_set)
     if args.list:
         for s in samples:
             print(f"{s.id:24} {s.set:10} {s.data_type:5} {s.source:28} {s.instruction}")
@@ -637,7 +819,8 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
             "effort": effort,
             "zoom": {"mode": zoom.mode, "min_side": zoom.min_side, "factor": zoom.factor},
             "per_set": args.per_set,
-            "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION},
+            "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION,
+                         **({OSWORLD_G_REPO: OSWORLD_G_REVISION} if OSWORLD_G in sets else {})},
             "budget_stop": stopped,
             # KAN-543: saved as it goes, so a killed run keeps what it spent. Only a complete report has a score.
             "complete": complete,

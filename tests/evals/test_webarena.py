@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -500,6 +501,28 @@ def test_a_checker_failure_leaves_the_task_ungraded(tmp_path: Path, private_tmp:
     assert_nothing_left(tmp_path, private_tmp)
 
 
+@pytest.mark.parametrize("checker", ["ok", "nothing"])
+def test_kan_673_a_failed_copy_of_the_checkers_files_keeps_the_verdict(tmp_path: Path, private_tmp: Path, monkeypatch,
+                                                                       capsys, checker: str) -> None:
+    real = Path.write_text
+
+    def write(self, text, *args, **kwargs):
+        if self.name == "eval_result.json" or self.name == "agent_response.json":
+            if self.parent.parent.name == "eval":  # only the kept copy, on a full disk
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    _, report, _ = run_main(tmp_path, FakeRun(checker=checker))
+    row = report["results"][0]
+    if checker == "ok":
+        assert row["passed"] is True and row["score"] == 1.0 and row["ungraded"] is False
+    else:
+        assert row["ungraded"] is True and row["grade_note"].startswith("the checker wrote no readable result")
+    assert f"::warning::task {row['task_id']}: the checker's files were not copied (OSError)" in capsys.readouterr().out
+    assert_nothing_left(tmp_path, private_tmp)
+
+
 def test_words_without_json_reach_the_checker_unchanged(tmp_path: Path, private_tmp: Path) -> None:
     fake = FakeRun(answer="I am done.", status="failure")
     run_main(tmp_path, fake)
@@ -542,6 +565,15 @@ def test_a_stop_answer_wins_over_later_words(tmp_path: Path) -> None:
              "policy_decision": {"words_only": json.dumps(ANSWER)}}]
     (tmp_path / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     assert w.final_words(tmp_path) == "kept"
+
+
+def test_an_answer_that_was_sent_back_is_not_the_runs_answer(tmp_path: Path) -> None:
+    """KAN-491: the reader is shared with Mind2Web."""
+    rows = [{"step_index": 1, "executed_action": {"success": True, "action": {"action_type": "stop", "text": "rejected"}},
+             "verification_result": {"status": "uncertain", "stop_condition_met": False}},
+            {"step_index": 2, "executed_action": {"success": True, "action": {"action_type": "wait"}}}]
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert w.final_words(tmp_path) is None
 
 
 def test_two_site_errors_in_a_row_stop_the_run_without_a_model_call(tmp_path: Path, private_tmp: Path) -> None:

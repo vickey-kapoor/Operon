@@ -1,0 +1,429 @@
+{
+ "source": "https://github.com/xlang-ai/OSWorld-G (benchmark/OSWorld-G.json and classification_result.json, 5 rows)",
+ "commit": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+ "license": "Apache-2.0",
+ "rows": [
+  {
+   "id": "0FOB4CLBT2-0",
+   "image_path": "0FOB4CLBT2.png",
+   "image_size": [
+    1920,
+    1080
+   ],
+   "instruction": "Open the filter function for search settings.",
+   "box_type": "bbox",
+   "box_coordinates": [
+    1422.9,
+    326.4,
+    26.679999999999836,
+    28.400000000000034
+   ],
+   "GUI_types": [
+    "Label",
+    "Button",
+    "Icon"
+   ]
+  },
+  {
+   "id": "0FOB4CLBT2-1",
+   "image_path": "0FOB4CLBT2.png",
+   "image_size": [
+    1920,
+    1080
+   ],
+   "instruction": "Unfold the drop-down bar of Auto Save settings.",
+   "box_type": "bbox",
+   "box_coordinates": [
+    989.18,
+    518.28,
+    321.95000000000016,
+    25.019999999999982
+   ],
+   "GUI_types": [
+    "Dropdown Menu",
+    "Label"
+   ]
+  },
+  {
+   "id": "2ENZHM7E2X-0",
+   "image_path": "2ENZHM7E2X.png",
+   "image_size": [
+    1920,
+    1080
+   ],
+   "instruction": "Close the \"Indexed Color Conversion\" dialog",
+   "box_type": "polygon",
+   "box_coordinates": [
+    1197.26,
+    350.44,
+    1192.98,
+    357.56,
+    1192.98,
+    363.26,
+    1197.3,
+    369,
+    1208.7,
+    369,
+    1212.94,
+    363.26,
+    1212.94,
+    356.14,
+    1207.2,
+    350.4
+   ],
+   "GUI_types": [
+    "Dialog/Modal",
+    "Icon",
+    "Label"
+   ]
+  },
+  {
+   "id": "F2qP3vDPSp-1",
+   "image_path": "F2qP3vDPSp.png",
+   "image_size": [
+    1920,
+    1080
+   ],
+   "instruction": "Bookmark the opened web page on chrome",
+   "box_type": "polygon",
+   "box_coordinates": [
+    1172,
+    236.3,
+    1170.52,
+    241.06,
+    1164.62,
+    240.96,
+    1168.9,
+    245,
+    1168.3,
+    248.7,
+    1172.1,
+    246,
+    1175.92,
+    249.16,
+    1175.52,
+    244.06,
+    1179.1,
+    240.8,
+    1174.2,
+    240.8
+   ],
+   "GUI_types": [
+    "Icon",
+    "Button"
+   ]
+  },
+  {
+   "id": "DF6iNtXc3T-3",
+   "image_path": "DF6iNtXc3T.png",
+   "image_size": [
+    1280,
+    720
+   ],
+   "instruction": "Click on the email address of Cindy Williams.",
+   "box_type": "refusal",
+   "box_coordinates": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "GUI_types": [
+    "Label",
+    "Dropdown Menu",
+    "List"
+   ]
+  }
+ ],
+ "classified": {
+  "text_matching": [
+   {
+    "id": "0FOB4CLBT2-0",
+    "image_path": "0FOB4CLBT2.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Open the filter function for search settings.",
+    "box_type": "bbox",
+    "box_coordinates": [
+     1422.9,
+     326.4,
+     26.679999999999836,
+     28.400000000000034
+    ],
+    "GUI_types": [
+     "Label",
+     "Button",
+     "Icon"
+    ]
+   },
+   {
+    "id": "0FOB4CLBT2-1",
+    "image_path": "0FOB4CLBT2.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Unfold the drop-down bar of Auto Save settings.",
+    "box_type": "bbox",
+    "box_coordinates": [
+     989.18,
+     518.28,
+     321.95000000000016,
+     25.019999999999982
+    ],
+    "GUI_types": [
+     "Dropdown Menu",
+     "Label"
+    ]
+   },
+   {
+    "id": "2ENZHM7E2X-0",
+    "image_path": "2ENZHM7E2X.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Close the \"Indexed Color Conversion\" dialog",
+    "box_type": "polygon",
+    "box_coordinates": [
+     1197.26,
+     350.44,
+     1192.98,
+     357.56,
+     1192.98,
+     363.26,
+     1197.3,
+     369,
+     1208.7,
+     369,
+     1212.94,
+     363.26,
+     1212.94,
+     356.14,
+     1207.2,
+     350.4
+    ],
+    "GUI_types": [
+     "Dialog/Modal",
+     "Icon",
+     "Label"
+    ]
+   },
+   {
+    "id": "DF6iNtXc3T-3",
+    "image_path": "DF6iNtXc3T.png",
+    "image_size": [
+     1280,
+     720
+    ],
+    "instruction": "Click to the email address of Cindy Williams.",
+    "box_type": "refusal",
+    "box_coordinates": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "GUI_types": [
+     "Label",
+     "Dropdown Menu",
+     "List"
+    ]
+   }
+  ],
+  "element_recognition": [
+   {
+    "id": "0FOB4CLBT2-0",
+    "image_path": "0FOB4CLBT2.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Open the filter function for search settings.",
+    "box_type": "bbox",
+    "box_coordinates": [
+     1422.9,
+     326.4,
+     26.679999999999836,
+     28.400000000000034
+    ],
+    "GUI_types": [
+     "Label",
+     "Button",
+     "Icon"
+    ]
+   },
+   {
+    "id": "2ENZHM7E2X-0",
+    "image_path": "2ENZHM7E2X.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Close the \"Indexed Color Conversion\" dialog",
+    "box_type": "polygon",
+    "box_coordinates": [
+     1197.26,
+     350.44,
+     1192.98,
+     357.56,
+     1192.98,
+     363.26,
+     1197.3,
+     369,
+     1208.7,
+     369,
+     1212.94,
+     363.26,
+     1212.94,
+     356.14,
+     1207.2,
+     350.4
+    ],
+    "GUI_types": [
+     "Dialog/Modal",
+     "Icon",
+     "Label"
+    ]
+   },
+   {
+    "id": "F2qP3vDPSp-1",
+    "image_path": "F2qP3vDPSp.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Bookmark the opened web page on chrome",
+    "box_type": "polygon",
+    "box_coordinates": [
+     1172,
+     236.3,
+     1170.52,
+     241.06,
+     1164.62,
+     240.96,
+     1168.9,
+     245,
+     1168.3,
+     248.7,
+     1172.1,
+     246,
+     1175.92,
+     249.16,
+     1175.52,
+     244.06,
+     1179.1,
+     240.8,
+     1174.2,
+     240.8
+    ],
+    "GUI_types": [
+     "Icon",
+     "Button"
+    ]
+   }
+  ],
+  "layout_understanding": [
+   {
+    "id": "0FOB4CLBT2-1",
+    "image_path": "0FOB4CLBT2.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Unfold the drop-down bar of Auto Save settings.",
+    "box_type": "bbox",
+    "box_coordinates": [
+     989.18,
+     518.28,
+     321.95000000000016,
+     25.019999999999982
+    ],
+    "GUI_types": [
+     "Dropdown Menu",
+     "Label"
+    ]
+   },
+   {
+    "id": "2ENZHM7E2X-0",
+    "image_path": "2ENZHM7E2X.png",
+    "image_size": [
+     1920,
+     1080
+    ],
+    "instruction": "Close the \"Indexed Color Conversion\" dialog",
+    "box_type": "polygon",
+    "box_coordinates": [
+     1197.26,
+     350.44,
+     1192.98,
+     357.56,
+     1192.98,
+     363.26,
+     1197.3,
+     369,
+     1208.7,
+     369,
+     1212.94,
+     363.26,
+     1212.94,
+     356.14,
+     1207.2,
+     350.4
+    ],
+    "GUI_types": [
+     "Dialog/Modal",
+     "Icon",
+     "Label"
+    ]
+   },
+   {
+    "id": "DF6iNtXc3T-3",
+    "image_path": "DF6iNtXc3T.png",
+    "image_size": [
+     1280,
+     720
+    ],
+    "instruction": "Click to the email address of Cindy Williams.",
+    "box_type": "refusal",
+    "box_coordinates": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "GUI_types": [
+     "Label",
+     "Dropdown Menu",
+     "List"
+    ]
+   }
+  ],
+  "fine_grained_manipulation": [],
+  "refusal": [
+   {
+    "id": "DF6iNtXc3T-3",
+    "image_path": "DF6iNtXc3T.png",
+    "image_size": [
+     1280,
+     720
+    ],
+    "instruction": "Click to the email address of Cindy Williams.",
+    "box_type": "refusal",
+    "box_coordinates": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "GUI_types": [
+     "Label",
+     "Dropdown Menu",
+     "List"
+    ]
+   }
+  ]
+ }
+}

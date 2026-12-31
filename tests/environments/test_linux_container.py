@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
 
-from operon.environments import base, get_provider
+from operon.environments import base, docker_guest, get_provider
 from operon.environments import linux_container as lc
 from operon.environments.linux_container import LinuxContainerProvider, image_tag
 from operon.environments.remote import RemoteDesktopExecutor
@@ -221,3 +222,220 @@ def test_stop_removes_the_container_once(monkeypatch, repo):
 def test_build_executor_before_start_is_an_error(repo):
     with pytest.raises(RuntimeError, match="start"):
         LinuxContainerProvider(runner=FakeDocker(), root=repo).build_executor()
+
+
+# ── no internet (KAN-484) ───────────────────────────────────────
+
+
+class InternalDocker(FakeDocker):
+    """A FakeDocker that also answers the network calls of ``no_internet``."""
+
+    def __init__(self, *, internal=True, address="172.30.0.2", attached=None, gateway="172.30.0.1",
+                 create_rc=0, rm_rcs=(), interrupt=None, **kwargs):
+        super().__init__(**kwargs)
+        self.internal, self.address, self.attached, self.gateway = internal, address, attached, gateway
+        self.create_rc, self.rm_rcs, self.interrupt = create_rc, list(rm_rcs), interrupt
+        self.network = ""
+
+    def __call__(self, argv, **kwargs):
+        args = argv[1:]
+        if args[0] not in ("network", "inspect"):
+            if args[0] == self.interrupt:
+                self.calls.append(args)
+                raise KeyboardInterrupt
+            return super().__call__(argv, **kwargs)
+        self.calls.append(args)
+        self.envs.append(kwargs.get("env"))
+        if args[0] == "inspect":
+            names = self.attached if self.attached is not None else [self.network]
+            return _done(0, json.dumps({name: {"IPAddress": self.address} for name in names}))
+        if args[1] == "create":
+            self.network = args[-1]
+            if self.interrupt == "network create":
+                raise KeyboardInterrupt
+            return _done(self.create_rc, "id", "" if self.create_rc == 0 else "no free address pool")
+        if args[1] == "inspect":
+            config = {"Subnet": "172.30.0.0/16"}
+            if self.gateway:
+                config["Gateway"] = self.gateway
+            return _done(0, json.dumps([{"Internal": self.internal, "IPAM": {"Config": [config]}}]))
+        rc = self.rm_rcs.pop(0) if self.rm_rcs else 0
+        return _done(rc, "", "" if rc == 0 else "has active endpoints")
+
+
+@pytest.fixture
+def linux_host(monkeypatch):
+    monkeypatch.setattr(LinuxContainerProvider, "_host_system", lambda self: "Linux")
+
+
+@pytest.fixture
+def pauses(monkeypatch):
+    seen = []
+    monkeypatch.setattr(docker_guest.time, "sleep", seen.append)
+    return seen
+
+
+def _isolated(docker, repo):
+    return LinuxContainerProvider(runner=docker, root=repo, no_internet=True)
+
+
+def _assert_cleaned(docker, provider, name):
+    """The container was removed, then its network."""
+    assert docker.calls[-2:] == [["rm", "-f", name], ["network", "rm", f"{name}-net"]]
+    assert provider.container is None and provider.network is None
+    assert provider.gateway is None and provider._endpoint is None
+
+
+def test_no_internet_runs_on_its_own_internal_network(monkeypatch, repo, linux_host):
+    docker = InternalDocker()
+    seen = {}
+    _healthy(monkeypatch, seen)
+    p = _isolated(docker, repo)
+    assert p.gateway is None
+    p.start()
+    name = p.container
+    assert docker.calls[1] == ["network", "create", "--internal", f"{name}-net"]
+    run = docker.calls[2]
+    assert run[run.index("--network") + 1] == f"{name}-net" and "-p" not in run
+    assert [c[:2] for c in docker.calls[3:]] == [["network", "inspect"], ["inspect", "--format"]]
+    assert "port" not in docker.verbs()
+    assert seen["endpoint"] == "http://172.30.0.2:8765"
+    assert p.gateway == "172.30.0.1"
+    assert p.guest_trusted_host() is None and p.build_executor()._trusted_host is None
+    p.stop()
+    _assert_cleaned(docker, p, name)
+    count = len(docker.calls)
+    p.stop()
+    assert len(docker.calls) == count
+
+
+@pytest.mark.parametrize("fake, why", [
+    ({"address": "10.0.0.5"}, "not a guest address"),
+    ({"address": "172.30.0.1"}, "not a guest address"),
+    ({"address": ""}, "no usable address"),
+    ({"attached": []}, "on no network"),
+    ({"attached": ["bridge"]}, "not only"),
+    ({"internal": False}, "is not internal"),
+    ({"gateway": ""}, "no gateway"),
+])
+def test_no_internet_refuses_an_unsafe_network(monkeypatch, repo, linux_host, fake, why):
+    docker = InternalDocker(**fake)
+    _healthy(monkeypatch)
+    p = _isolated(docker, repo)
+    with pytest.raises(RuntimeError, match=why):
+        p.start()
+    _assert_cleaned(docker, p, docker.network.removesuffix("-net"))
+
+
+def test_no_internet_refuses_a_second_network(monkeypatch, repo, linux_host):
+    class Two(InternalDocker):
+        def __call__(self, argv, **kwargs):
+            if argv[1] == "inspect":
+                self.attached = [self.network, "bridge"]
+            return super().__call__(argv, **kwargs)
+
+    docker = Two()
+    _healthy(monkeypatch)
+    p = _isolated(docker, repo)
+    with pytest.raises(RuntimeError, match="not only"):
+        p.start()
+    _assert_cleaned(docker, p, docker.network.removesuffix("-net"))
+
+
+def test_no_internet_cleans_up_a_failed_docker_run(repo, linux_host):
+    docker = InternalDocker(run_rc=125)
+    p = _isolated(docker, repo)
+    with pytest.raises(RuntimeError, match="port is already allocated"):
+        p.start()
+    _assert_cleaned(docker, p, docker.network.removesuffix("-net"))
+
+
+def test_no_internet_cleans_up_a_failed_network_create(repo, linux_host):
+    docker = InternalDocker(create_rc=1)
+    p = _isolated(docker, repo)
+    with pytest.raises(RuntimeError, match="linux-container: docker network create failed: no free address pool"):
+        p.start()
+    assert "run" not in docker.verbs()
+    _assert_cleaned(docker, p, docker.network.removesuffix("-net"))
+
+
+@pytest.mark.parametrize("interrupt", ["run", "network create"])
+def test_no_internet_cleans_up_an_interrupt(repo, linux_host, interrupt):
+    docker = InternalDocker(interrupt=interrupt)
+    p = _isolated(docker, repo)
+    with pytest.raises(KeyboardInterrupt):
+        p.start()
+    _assert_cleaned(docker, p, docker.network.removesuffix("-net"))
+
+
+def test_no_internet_cleans_up_a_guest_that_never_answers(monkeypatch, repo, linux_host):
+    def never(endpoint, token, *, timeout_s):
+        raise RuntimeError("did not start within 120s")
+
+    monkeypatch.setattr("operon.environments.remote.wait_for_guest", never)
+    docker = InternalDocker()
+    p = _isolated(docker, repo)
+    with pytest.raises(RuntimeError, match="ImportError: no display"):
+        p.start()
+    _assert_cleaned(docker, p, docker.network.removesuffix("-net"))
+
+
+def test_the_network_goes_even_when_removing_the_container_raises(monkeypatch, repo, linux_host):
+    docker = InternalDocker()
+    _healthy(monkeypatch)
+    p = _isolated(docker, repo)
+    p.start()
+    docker.interrupt = "rm"
+    with pytest.raises(KeyboardInterrupt):
+        p.stop()
+    assert docker.calls[-1] == ["network", "rm", docker.network] and p.network is None
+
+
+@pytest.mark.parametrize("rm_rcs, warned", [((1,), False), ((1, 1), True)])
+def test_a_failed_network_rm_is_retried_once(monkeypatch, repo, linux_host, pauses, caplog, rm_rcs, warned):
+    docker = InternalDocker(rm_rcs=rm_rcs)
+    _healthy(monkeypatch)
+    p = _isolated(docker, repo)
+    p.start()
+    p.stop()
+    assert docker.calls[-2:] == [["network", "rm", docker.network]] * 2
+    assert pauses == [docker_guest.NETWORK_RM_PAUSE_S]
+    assert (docker.network in caplog.text) is warned
+
+
+@pytest.mark.parametrize("system", ["Windows", "Darwin"])
+def test_no_internet_is_refused_off_linux_before_any_docker_call(monkeypatch, repo, system):
+    monkeypatch.setattr(LinuxContainerProvider, "_host_system", lambda self: system)
+    docker = InternalDocker()
+    p = _isolated(docker, repo)
+    check = p.check()
+    assert not check.ok and "needs a Linux host" in check.problems[0]
+    with pytest.raises(RuntimeError, match="needs a Linux host"):
+        p.start()
+    assert docker.calls == [] and p.container is None
+
+
+def test_no_internet_without_a_network_never_publishes_a_port(repo):
+    docker = InternalDocker()
+    p = _isolated(docker, repo)
+    p.container = "operon-desktop-x"
+    with pytest.raises(RuntimeError, match="no internal network"):
+        p.run_args()
+    assert docker.calls == []
+    p.network = "operon-desktop-x-net"
+    assert "-p" not in p.run_args()
+
+
+def test_without_the_option_the_docker_calls_are_unchanged(monkeypatch, repo):
+    docker = FakeDocker()
+    _healthy(monkeypatch)
+    p = LinuxContainerProvider(runner=docker, root=repo)
+    p.start()
+    name, image = p.container, p.image
+    assert p.gateway is None
+    p.stop()
+    assert docker.verbs() == ["image", "run", "port", "rm"]
+    assert docker.calls[1] == [
+        "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::8765", "--shm-size", "1g",
+        "-e", "OPERON_GUEST_TOKEN", "-v", f"{repo / 'src'}:/opt/operon-src:ro", image,
+    ]

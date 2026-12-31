@@ -432,7 +432,7 @@ function passRun({ parts, rows, brokeDown, cut }) {
     const have = best.get(t.task);
     if (isScored(t) && (!have || have.outcome !== "success")) best.set(t.task, t);
   }
-  const merged = [...best.values()].map((t) => ({ ...t, run_key: key }));
+  const merged = [...best.values()].map((t) => ({ ...t, part_key: t.run_key, run_key: key }));
   const listed = parts.map((r) => listCount(r).listed).find((n) => n !== null) ?? null;
   const summary = { tasks: listed, success: merged.filter((t) => t.outcome === "success").length };
   for (const field of ["cost_usd", "judge_cost_usd", "gpu_cost_usd"]) {
@@ -1180,12 +1180,20 @@ function failedByApp(rows) {
     [...apps].sort((a, b) => b[1].length - a[1].length || appName(a[0]).localeCompare(appName(b[0])))
       .map(([name, ids]) => [appName(name), String(ids.length), el("span", { class: "soft small" }, ids.join(", "))]), null, "ids");
 }
-// One failed task under its reason.
+// One failed task under its reason, with the pictures of the step where it went wrong once its part's report is in.
 function reasonTask({ row, found }) {
-  return el("div", { class: "task" },
+  const node = el("div", { class: "task" },
     el("span", { class: "name" }, `${shortId(row.task)} · ${appName(row.category)}`, found ? under(found.note) : null),
     found ? el("span", { class: "pill" }, [found.step ? `Step ${found.step}` : null, found.sure ? "Sure" : "Not sure"]
       .filter(Boolean).join(" · ")) : null);
+  if (found && found.step && row.part_key) {
+    loadReport({ key: row.part_key }).then((report) => {
+      const result = report.results.find((r) => r.task === row.task && (r.attempt || 1) === (row.attempt || 1));
+      const shots = result ? stepShots(result).filter((s) => s.step === found.step) : [];
+      if (shots.length) node.append(el("div", { class: "filmstrip" }, shots.map((s) => stepFigure(row.task, s))));
+    }, () => {});
+  }
+  return node;
 }
 // A pass's failed tasks by why they failed, each reason a closed section.
 function reasons(pass, failed) {
@@ -1296,15 +1304,19 @@ const GROUNDING_SETS = [["pro", "Pro"], ["v2-web", "v2, web"], ["v2-desktop", "v
 function groundingTable(runs) {
   const sets = (r) => (r.summary.grounding && r.summary.grounding.by_set) || {};
   const scored = (set) => set.samples - (set.error || 0);
-  const all = runs.every((r) => GROUNDING_SETS.every(([id]) => sets(r)[id] && scored(sets(r)[id]) === GROUNDING_PER_SET));
+  // OSWorld-G is opt-in: its column is there only when some listed run has it.
+  const columns = runs.some((r) => sets(r)["osworld-g"]) ? [...GROUNDING_SETS, ["osworld-g", "OSWorld-G"]] : GROUNDING_SETS;
+  // A ScreenSpot run is held to all three sets; one with OSWorld-G (maybe alone) to the sets it has.
+  const all = runs.every((r) => (sets(r)["osworld-g"] ? columns.filter(([id]) => sets(r)[id]) : GROUNDING_SETS)
+    .every(([id]) => sets(r)[id] && scored(sets(r)[id]) === GROUNDING_PER_SET));
   const cell = (set) => (!set ? "–" : all ? String(set.hit) : `${set.hit} of ${scored(set)}`);
   const rows = runs.map((r) => {
     const why = counts(r) ? "" : scoreOf(r).why || (scoreOf(r).odd === "zoom" ? "had zoom on" : "small run");
     return [opener(r, setupText(r), [dayText(r), why].filter(Boolean).join(", ")),
-      ...GROUNDING_SETS.map(([id]) => cell(sets(r)[id])), totalText(r)];
+      ...columns.map(([id]) => cell(sets(r)[id])), totalText(r)];
   });
   const said = [all ? `Each score is out of ${GROUNDING_PER_SET} pictures.` : "", repriced(runs)].filter(Boolean).join(" ");
-  return [table("ScreenSpot runs", ["Model", ...GROUNDING_SETS.map(([, name]) => name), "Run cost"], rows, null, "grounding"),
+  return [table("ScreenSpot runs", ["Model", ...columns.map(([, name]) => name), "Run cost"], rows, null, "grounding"),
     said ? note(said) : null, openPanel(runs, runs)];
 }
 function everyTask(run) {
@@ -1574,10 +1586,20 @@ function thumb(url, label) {
     el("img", { src: url, alt: label, loading: "lazy" }));
 }
 
+// The step screens of a task result that may be shown; `when` only for a before or after picture.
+function stepShots(r) {
+  return (Array.isArray(r.step_screenshots) ? r.step_screenshots : [])
+    .map((s) => ({ step: s.step, when: s.when === "before" || s.when === "after" ? s.when : null, url: safeUrl(s.url) }))
+    .filter((s) => s.url);
+}
+function stepFigure(task, s) {
+  const when = s.when ? `, ${s.when}` : "";
+  return el("figure", {}, thumb(s.url, `${task}, step ${s.step}${when}`), el("figcaption", {}, `Step ${s.step}${when}`));
+}
+
 // One task of a run: a line, opening to its step screens and trace when it has them.
 function taskRow(r) {
-  const steps = (Array.isArray(r.step_screenshots) ? r.step_screenshots : [])
-    .map((s) => ({ step: s.step, url: safeUrl(s.url) })).filter((s) => s.url);
+  const steps = stepShots(r);
   const trace = safeUrl(r.trace_url);
   const screen = safeUrl(r.screenshot_url);
   const facts = [r.category, r.steps == null ? null : `${r.steps} steps`, r.seconds == null ? null : `${r.seconds} s`, r.stop_reason]
@@ -1587,7 +1609,7 @@ function taskRow(r) {
   if (!steps.length && !trace && !screen) return el("div", { class: "task" }, ...main);
   return el("details", { class: "task-fold" }, el("summary", { class: "task" }, ...main),
     el("div", { class: "filmstrip" },
-      steps.map((s) => el("figure", {}, thumb(s.url, `${r.task}, step ${s.step}`), el("figcaption", {}, `Step ${s.step}`))),
+      steps.map((s) => stepFigure(r.task, s)),
       screen ? el("figure", {}, thumb(screen, `${r.task}, final screen`), el("figcaption", {}, "Final")) : null),
     trace ? el("a", { href: trace, class: "small" }, "Download the full trace (.zip)") : null);
 }

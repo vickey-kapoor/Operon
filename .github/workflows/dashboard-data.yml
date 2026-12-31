@@ -36,6 +36,9 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # OPERON_BLOB_AUTO_CLEANUP is "on" (set once the first list was approved).
 # fill_history (KAN-543, by hand, free): stores the OSWorld runs kept only in notes (evals/osworld_from_notes.json) and
 # makes the run_costs row of every stored run that has none, from GitHub's record of the run and its jobs.
+# wrong_step_run_ids (KAN-682, by hand, free): downloads a reviewed OSWorld run's files and saves, for each failed task,
+# the before and after picture of the step where it first went wrong (table run_reviews) to Vercel Blob, linked in the
+# task's stored result. Steps that may show a secret are left out.
 
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
@@ -63,6 +66,10 @@ on:
         description: "Fill in the VM cost of past runs and the results kept only in notes (KAN-543; free, starts no test run)"
         type: boolean
         default: false
+      wrong_step_run_ids:
+        description: "Run ids of reviewed OSWorld runs: save the pictures of each failed task's first wrong step (KAN-682; free, starts no test run)"
+        required: false
+        default: ""
       blob_cleanup:
         description: "Check the blob store for files nothing needs (KAN-386): none, dry-run, or delete (needs the approved list sha)"
         type: choice
@@ -336,11 +343,72 @@ jobs:
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name free-score --dir "$dir" || echo "No better-or-worse line in this run."
           python3 -m evals.dashboard import-scorecard "$dir" --run-url "$RUN_URL"
 
+  wrong-step-pictures:
+    name: Save the pictures of the wrong steps
+    # KAN-682: started by hand only, on the default branch's code like the import.
+    needs: import
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.wrong_step_run_ids != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read  # the checkout
+      actions: read   # gh run download
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      # Operon itself is needed here: its rule says which pictures may show a secret.
+      - name: Install Operon, the Postgres driver and the Vercel Blob client
+        run: |
+          uv sync --locked --extra dashboard
+          npm ci --prefix dashboard --ignore-scripts --no-audit --no-fund
+
+      - name: Save the pictures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          RUN_IDS: ${{ inputs.wrong_step_run_ids }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -f
+          if [ -z "$DATABASE_URL" ] || [ -z "$BLOB_READ_WRITE_TOKEN" ]; then
+            echo "::error::Add DATABASE_URL and BLOB_READ_WRITE_TOKEN, each as a repository secret."
+            exit 1
+          fi
+          failed=0
+          for run_id in $RUN_IDS; do
+            if ! [[ $run_id =~ ^[0-9]+$ ]]; then echo "::warning::Not a run id, skipped."; failed=1; continue; fi
+            # Only the default branch's runs of this repository (KAN-408): a branch's code wrote its own files.
+            head_branch=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.head_branch') || head_branch=""
+            head_repo=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.head_repository.full_name') || head_repo=""
+            if [ "$head_branch" != "$DEFAULT_BRANCH" ] || [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+              echo "::warning::Run $run_id is not a run of this repository's default branch, so it is skipped."
+              failed=1
+              continue
+            fi
+            # Outside the workspace, so nothing in the artifacts can shadow the checked-out code.
+            dir="$RUNNER_TEMP/wrong-step/$run_id"
+            if ! { gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'osworld-report*' --dir "$dir" \
+              && .venv/bin/python -m evals.dashboard wrong-step-pictures "$dir" --run-id "$run_id"; }; then
+              echo "::warning::Could not save the pictures of run $run_id."
+              failed=1
+            fi
+            rm -rf "$dir"  # each run's files are over 1 GB
+          done
+          exit "$failed"
+
   blob-cleanup:
     name: Clean up the blob store
-    # KAN-386: started by hand only, on the default branch's code like the import. It waits for the import job of
-    # the same run (a dispatch can ask for both), so a cleanup never plans while that import uploads.
-    needs: import
+    # KAN-386: started by hand only, on the default branch's code like the import. It waits for the import and picture
+    # jobs of the same run (a dispatch can ask for all), so a cleanup never plans while they upload.
+    needs: [import, wrong-step-pictures]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.blob_cleanup != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 15

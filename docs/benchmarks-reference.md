@@ -111,6 +111,8 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
+# OSWorld-G runs only when named (564 samples from OSWorld screenshots, Apache 2.0, original instructions; see docs/evaluation.md):
+.venv\Scripts\python -m evals.grounding --set osworld-g --per-set 564
 
 # Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
 # or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
@@ -152,7 +154,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Paid runs start by hand in Actions, never from a PR comment or on push: Run Operon on test tasks (paid) > Run workflow
 #   with cells: the day's approved queue in one run, caps summed up front (KAN-105, benchmark.yml, evals/bench_batch.py).
 #   zoom on a grounding cell is OPERON_ZOOM=dense (KAN-82). Cells:
-#       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
+#       grounding [zoom|zoom=always] [per_set=<1..500>] [set=<v2-desktop|v2-web|pro|osworld-g>] [pr=<n>|ref=<ref>] [cap=<USD>]   (no set=: the three ScreenSpot sets; set=osworld-g allows per_set up to 564)
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [doneproof] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4; only= is 1 to 32 hex characters starting an id in evals/mind2web_tasks.json)
@@ -187,6 +189,7 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 # --blob) runs the dry run at its end, leaving the runs it just wrote alone; the committed-reports backfill, a by-hand import with
 # screens unticked and a local import without --blob-cleanup run none. It deletes only while the repository variable OPERON_BLOB_AUTO_CLEANUP is "on" (then never when over 10%
 # and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
+# Wrong-step pictures (KAN-682; free): the same workflow by hand with wrong_step_run_ids=<reviewed OSWorld run ids>
 ```
 
 ## OSWorld full list (KAN-524)
@@ -298,7 +301,10 @@ hex characters that start a task id in `evals/mind2web_tasks.json`; anything els
 `evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
 made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL
 WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
-(a mismatch aborts before grading). It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
+(a mismatch aborts before grading). With `--saved-dir <folder>`, a saved copy that matches its pin is used instead of the
+download, and downloaded files are saved there (KAN-542). In `mind2web.yml` only `grader-files`, a job with no key, reads that folder
+from GitHub's cache and hands the checked files to the grader jobs as an artifact; CI's nightly run on main writes the cache.
+Only the nine files that match their pins are copied into the grader folder. It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
 Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
 GPT-6 refuses two settings the official code sends, so for a `gpt-6*` grader the launcher changes them in memory: `max_completion_tokens`
 25,000 (thinking counts against it) in place of `max_tokens` 512, and no `temperature`. An empty, cut-off or filtered answer to any of its calls leaves the task without a label (upstream would score such a
@@ -315,8 +321,9 @@ then sends again), a request has no recorded outcome (its process was killed, or
 
 ```
 python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--gemini-base-url URL] [--max-cost-usd X] [--list]
-python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY [--grader-base-url URL] --fetch
-python -m evals.mind2web check-grader --grader-dir G --grader-python PY [--grader-base-url URL] --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
+python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY [--grader-base-url URL] --fetch [--saved-dir S]
+python -m evals.mind2web check-grader --grader-dir G --grader-python PY [--grader-base-url URL] --fetch [--saved-dir S]   # one tiny trajectory, about $0.002: proves the grader model and key work first
+python -m evals.mind2web fetch-grader --grader-dir G [--saved-dir S]        # free, no key: gets and checks the grader files
 python -m evals.mind2web freeze --dataset Online_Mind2Web.json                    # free; only to remake the list
 ```
 

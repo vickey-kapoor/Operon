@@ -747,6 +747,39 @@ def _start_setup(tmp: Path) -> Path:
     return data
 
 
+def test_a_checkout_left_without_files_is_filled_before_a_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run 53007019224: a --no-checkout clone whose HEAD already was the pinned commit was taken as ready, so
+    WAA's desktop_env was missing. Real git here, on a made-up WAA repo."""
+    git = shutil.which("git")
+    if sys.platform != "linux" or git is None:
+        pytest.skip("waa.sh runs only on our Ubuntu VM; needs git")
+
+    def run_git(*args: str) -> str:
+        return subprocess.run([git, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    upstream = tmp_path / "upstream"
+    module = Path("src/win-arena-container/client/desktop_env/__init__.py")
+    (upstream / module).parent.mkdir(parents=True)
+    (upstream / module).write_text("x = 1\n", encoding="utf-8")
+    run_git("init", "-q", str(upstream))
+    run_git("-C", str(upstream), "add", ".")
+    run_git("-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x")
+    commit = run_git("-C", str(upstream), "rev-parse", "HEAD")
+    repo = tmp_path / "home" / "WindowsAgentArena"
+    run_git("clone", "-q", "--no-checkout", str(upstream), str(repo))
+    assert not (repo / module).exists() and run_git("-C", str(repo), "rev-parse", "HEAD") == commit
+    script = tmp_path / "waa.sh"
+    script.write_text(SCRIPT.read_text(encoding="utf-8").replace(_const("WAA_COMMIT"), commit), encoding="utf-8")
+    _start_setup(tmp_path)
+    fake_git = _fake_bin(tmp_path) / "git"
+    fake_git.unlink()
+    fake_git.symlink_to(git)
+    monkeypatch.setattr(sys.modules[__name__], "SCRIPT", script)
+    done = _waa_sh(tmp_path, "start", FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0", START_WAIT="5", START_POLL="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (repo / module).read_text(encoding="utf-8") == "x = 1\n"
+
+
 @pytest.mark.parametrize(("free_gb", "ok"), [(30, True), (20, False)])
 def test_start_fits_next_to_the_golden_image_but_refuses_a_disk_too_full_for_its_copy(tmp_path: Path, free_gb: int,
                                                                                      ok: bool) -> None:

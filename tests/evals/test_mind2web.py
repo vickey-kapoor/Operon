@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import hashlib
 import http.client
 import json
@@ -339,6 +340,28 @@ def test_the_trajectory_is_schema_v2_with_one_screenshot_per_step(tmp_path: Path
     assert [s["screenshot"] for s in result["action_history"]] == ["1.png", "2.png", "3.png"]
     assert result["agent_final_answer"] == "all good" and result["reference_length"] == 4
     assert (tmp_path / "t1" / "trajectory" / "3.png").read_bytes() == m.tiny_png(9)  # after.png wins
+
+
+SENT_BACK = {"status": "uncertain", "stop_condition_met": False}
+STOOD = {"status": "success", "stop_condition_met": True}
+
+
+def stop_row(i: int, text: str, verification: dict) -> dict:
+    return {**step(i, {"action_type": "stop", "text": text}), "verification_result": verification}
+
+
+@pytest.mark.parametrize("rows, answer", [
+    ([stop_row(1, "rejected", SENT_BACK), step(2, {"action_type": "click", "x": 1, "y": 2})], None),
+    ([stop_row(1, "rejected", SENT_BACK), stop_row(2, "final", STOOD)], "final"),
+    ([stop_row(1, "final", STOOD)], "final"),
+])
+def test_the_grader_never_gets_an_answer_that_was_sent_back(tmp_path: Path, rows: list[dict], answer: str | None) -> None:
+    write_run(tmp_path / "runs", "r1", rows)
+    task = {"task_id": "t1", "confirmed_task": "Do X", "website": "https://a.test/"}
+    counts = m.write_trajectory(task, tmp_path / "runs" / "r1", tmp_path / "t1")
+    result = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))
+    assert result["agent_final_answer"] == answer
+    assert counts["steps"] == len(result["action_history"]) == len(rows)  # the step itself stays
 
 
 def test_a_missing_run_writes_an_empty_trajectory(tmp_path: Path) -> None:
@@ -719,6 +742,119 @@ def test_a_wrong_file_is_refused_and_not_downloaded_again(tmp_path: Path, monkey
     assert len(calls) == 1 and waits == []
 
 
+def saved_copy(tmp_path: Path, body: bytes = b"grader") -> Path:
+    """A saved folder holding ``body`` as the one pinned file of ``one_grader_file``."""
+    saved = tmp_path / "saved"
+    (saved / "src").mkdir(parents=True)
+    (saved / "src" / "run.py").write_bytes(body)
+    return saved
+
+
+def test_a_saved_copy_is_used_while_every_download_is_busy(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(*[http_error(503) for _ in range(4)])
+    m.fetch_grader(tmp_path / "g", opener, saved_copy(tmp_path))
+    m.verify_grader(tmp_path / "g")
+    assert calls == [] and waits == []
+
+
+@pytest.mark.parametrize("cmd", ["grade", "check-grader"])
+def test_the_command_line_uses_the_saved_copy_while_github_is_busy(tmp_path: Path, monkeypatch, capsys, cmd) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    saved = saved_copy(tmp_path, (grader / "src" / "run.py").read_bytes())
+    (grader / "src" / "run.py").unlink()
+    asked: list[str] = []
+    waits: list[float] = []
+
+    def busy(url: str, timeout: float):
+        asked.append(url)
+        raise http_error(503)
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", busy)
+    sleep = m.time.sleep  # the process runner sleeps too: only the download's retry waits count
+    monkeypatch.setattr(m.time, "sleep", lambda s: waits.append(s) if s in m.GRADER_RETRY_WAITS else sleep(s))
+    argv = [cmd, "--fetch", "--saved-dir", str(saved), "--grader-dir", str(grader), "--grader-python", sys.executable,
+            "--grader-model", "gpt-test"]
+    if cmd == "grade":
+        report, traj = report_for(tmp_path, ["pass1"])
+        argv += ["--report", str(report), "--trajectories", str(traj)]
+    assert m.main(argv) == 0
+    assert asked == [] and waits == []
+
+
+def test_a_wrong_saved_copy_is_downloaded_instead_and_repaired(tmp_path: Path, monkeypatch, capsys) -> None:
+    one_grader_file(monkeypatch)
+    saved = saved_copy(tmp_path, b"tampered")
+    opener, calls = answering(b"grader")
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: _Reply(opener(url)))
+    m.prepare_grader(tmp_path / "g", True, saved)
+    assert len(calls) == 1 and (tmp_path / "g" / "src" / "run.py").read_bytes() == b"grader"
+    assert [p.name for p in (saved / "src").iterdir()] == ["run.py"]
+    assert (saved / "src" / "run.py").read_bytes() == b"grader"
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "src/run.py" in lines[0] and "does not match its pin" in lines[0]
+
+
+def test_a_wrong_saved_copy_never_reaches_the_grader_folder(tmp_path: Path, monkeypatch) -> None:
+    one_grader_file(monkeypatch)
+    saved = saved_copy(tmp_path, b"tampered")
+    opener, _ = answering(http_error(404))
+    with pytest.raises(urllib.error.HTTPError):
+        m.fetch_grader(tmp_path / "g", opener, saved)
+    assert not (tmp_path / "g" / "src" / "run.py").exists()
+
+
+def test_only_the_files_missing_from_the_saved_folder_are_downloaded(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(m, "GRADER_SHA256", {rel: hashlib.sha256(b"grader").hexdigest() for rel in ("src/run.py", "b.py")})
+    opener, calls = answering(b"grader")
+    m.fetch_grader(tmp_path / "g", opener, saved_copy(tmp_path))
+    m.verify_grader(tmp_path / "g")
+    assert len(calls) == 1 and calls[0].endswith("/b.py")
+
+
+def test_an_extra_file_in_the_saved_folder_never_reaches_the_grader_folder(tmp_path: Path, monkeypatch) -> None:
+    one_grader_file(monkeypatch)
+    saved = saved_copy(tmp_path)
+    (saved / "src" / "json.py").write_text("raise SystemExit", encoding="utf-8")
+    m.fetch_grader(tmp_path / "g", answering()[0], saved)
+    assert [p.name for p in (tmp_path / "g").rglob("*") if p.is_file()] == ["run.py"]
+
+
+def test_nothing_is_saved_when_a_download_fails_its_pin(tmp_path: Path, monkeypatch) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: _Reply(b"tampered"))
+    with pytest.raises(m.GraderError, match="sha256"):
+        m.prepare_grader(tmp_path / "g", True, tmp_path / "saved")
+    assert not (tmp_path / "saved").exists()
+
+
+def test_a_saved_folder_that_cannot_be_written_only_warns(tmp_path: Path, monkeypatch, capsys) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: _Reply(b"grader"))
+    (tmp_path / "saved").write_text("a file, not a folder", encoding="utf-8")
+    m.prepare_grader(tmp_path / "g", True, tmp_path / "saved")
+    m.verify_grader(tmp_path / "g")
+    assert "were not saved" in capsys.readouterr().err
+
+
+def test_fetch_grader_needs_no_key_and_uses_the_saved_copy_while_github_is_busy(tmp_path: Path, monkeypatch,
+                                                                               capsys) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def busy(url: str, timeout: float):
+        raise http_error(503)
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", busy)
+    argv = ["fetch-grader", "--grader-dir", str(tmp_path / "g"), "--saved-dir", str(saved_copy(tmp_path))]
+    assert m.main(argv) == 0
+    assert (tmp_path / "g" / "src" / "run.py").read_bytes() == b"grader"
+    assert capsys.readouterr().out.startswith("grader files ok:")
+    assert m.main(["fetch-grader", "--grader-dir", str(tmp_path / "none"), "--saved-dir", str(tmp_path / "empty")]) == 2
+    assert "error: " in capsys.readouterr().err
+
+
 def test_the_pinned_table_names_the_expected_files() -> None:
     assert m.GRADER_COMMIT == "1a8db93168d5d7870402b7f453160e1c557153c8"
     assert {"src/run.py", "src/utils.py", "src/methods/webjudge_online_mind2web.py", "requirements.txt", "LICENSE"} <= set(m.GRADER_SHA256)
@@ -868,6 +1004,104 @@ def test_a_failed_grading_keeps_what_it_spent(tmp_path: Path, monkeypatch, capsy
     data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)
     assert data["graded"] is False and data["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
     assert data["grader_cost_usd"] == pytest.approx(2 * m.GRADER_ATTEMPTS * ONE_CALL_USD)
+
+
+def full_disk(monkeypatch, hit) -> None:
+    """Every write that ``hit(path, text)`` picks leaves half the text behind and raises, as on a full disk."""
+    real = Path.write_text
+
+    def write(self, text, *args, **kwargs):
+        if hit(self, text):
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+
+
+def test_kan_673_grades_are_printed_when_the_graded_report_cannot_be_saved(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1", "nolabel1"])
+    full_disk(monkeypatch, lambda path, text: path.parent == report.parent and '"graded": true' in text)
+    assert grade(tmp_path, report, traj, grader, capsys) == 3
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["graded"] is False and "score" not in data["results"][0]
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the graded report could not be saved; the grades follow")
+    kept = json.loads(lines[at + 1])
+    assert kept["grades"] == {"pass1": 1, "fail1": 0, "nolabel1": None}
+    assert "grader_usage" in kept and "grader_cost_usd" in kept
+    assert "error: " in seen.err and "No space left" in seen.err
+    assert KEY not in seen.out + seen.err
+
+
+def test_kan_673_spend_is_printed_when_a_failed_grading_cannot_save_it(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("FAKE_CRASH", "1")
+    full_disk(monkeypatch, lambda path, text: path.parent == tmp_path and '"grader_usage"' in text)
+    data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)  # reads the report as JSON
+    assert data["graded"] is False and "grader_usage" not in data
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the report could not be saved; the grader's spend follows")
+    assert json.loads(lines[at + 1])["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
+    assert KEY not in seen.out + seen.err
+
+
+def grade_with_a_broken_second_try(tmp_path, monkeypatch, ids, how: str) -> tuple[int, Path]:
+    """Grade with the disk or the process start failing for every task that is asked again."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ids)
+    error = OSError(errno.ENOSPC, f"No space left on device {KEY}")
+    real_stage = m.stage_trajectory
+
+    def stage(source, dest, task_text):
+        if how == "copy" and dest.parent.parent.name.startswith("retry"):
+            raise error
+        real_stage(source, dest, task_text)
+
+    def run(cmd, **kwargs):
+        if how == "start" and Path(cmd[cmd.index("--trajectories_dir") + 1]).parent.name.startswith("retry"):
+            raise error
+        return subprocess.run(cmd, **kwargs)
+
+    monkeypatch.setattr(m, "stage_trajectory", stage)
+    code = m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=run)
+    return code, report
+
+
+@pytest.mark.parametrize("how", ["copy", "start"])
+def test_kan_673_a_failed_second_try_keeps_the_grades_already_given(tmp_path: Path, monkeypatch, capsys, how) -> None:
+    code, report = grade_with_a_broken_second_try(tmp_path, monkeypatch, ["pass1", "fail1", "nolabel1"], how)
+    assert code == 0
+    data = json.loads(report.read_text(encoding="utf-8"))
+    by = {r["task_id"]: r for r in data["results"]}
+    assert data["graded"] is True and by["pass1"]["score"] == 1 and by["fail1"]["score"] == 0
+    assert by["nolabel1"]["ungraded"] is True
+    seen = capsys.readouterr()
+    assert "warning: " in seen.err and "No space left" in seen.err
+    assert KEY not in seen.out + seen.err + report.read_text(encoding="utf-8")
+
+
+def test_kan_673_grades_are_printed_when_the_second_try_and_the_save_fail(tmp_path: Path, monkeypatch, capsys) -> None:
+    full_disk(monkeypatch, lambda path, text: path.parent == tmp_path and '"graded": true' in text)
+    code, report = grade_with_a_broken_second_try(tmp_path, monkeypatch, ["pass1", "fail1", "nolabel1"], "copy")
+    assert code == 3 and json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the graded report could not be saved; the grades follow")
+    assert json.loads(lines[at + 1])["grades"] == {"pass1": 1, "fail1": 0, "nolabel1": None}
+    assert KEY not in seen.out + seen.err
+
+
+def test_kan_673_a_failed_second_try_with_no_grade_at_all_fails_the_grading(tmp_path: Path, monkeypatch, capsys) -> None:
+    code, report = grade_with_a_broken_second_try(tmp_path, monkeypatch, ["nolabel1"], "copy")
+    assert code == 3 and json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+    seen = capsys.readouterr()
+    assert KEY not in seen.out + seen.err
 
 
 @pytest.mark.parametrize(("first", "complete"), [("timeout", False), ("drop", False), ("500", True),

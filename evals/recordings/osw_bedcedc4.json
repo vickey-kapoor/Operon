@@ -1,0 +1,556 @@
+{
+  "format": 2,
+  "answer_format": "gemini",
+  "model_profile": null,
+  "task": "osw_bedcedc4",
+  "mode": "desktop",
+  "intent": "Could you set the 'Dim screen when inactive' to off in setting?",
+  "outcome": null,
+  "status": "failed",
+  "stop_reason": "completion_unverified",
+  "max_steps": 50,
+  "permission_mode": "auto",
+  "screen": {
+    "width": 1920,
+    "height": 1080
+  },
+  "settings": {
+    "BROWSER_HEADLESS": "false",
+    "BROWSER_HEIGHT": "1080",
+    "BROWSER_WIDTH": "1920",
+    "GEMINI_MODEL": "gemini-3.5-flash",
+    "OPERON_ALLOWED_FILE_ROOTS": "",
+    "OPERON_AUTO_CONFIRM": "true",
+    "OPERON_BROWSER_BACKEND": "computer_use",
+    "OPERON_BROWSER_MODEL": "gemini-3.5-flash",
+    "OPERON_BROWSER_THINKING": "low",
+    "OPERON_CHANGE_NOTE": "false",
+    "OPERON_CHECKPOINTS": "false",
+    "OPERON_CLAUDE_ZOOM": "false",
+    "OPERON_CLICK_TEXT": "false",
+    "OPERON_DESKTOP_BACKEND": "computer_use",
+    "OPERON_DESKTOP_MODEL": "gemini-3.5-flash",
+    "OPERON_DESKTOP_PLATFORM": "linux",
+    "OPERON_DESKTOP_THINKING": "low",
+    "OPERON_DONE_CHECK": "false",
+    "OPERON_DONE_CHECK_MODEL": "gemini-3.5-flash",
+    "OPERON_DONE_PROOF": "false",
+    "OPERON_DPI_AWARE": "false",
+    "OPERON_EXPECT_CHECK": "false",
+    "OPERON_FOCUS_GUARD": "false",
+    "OPERON_FRESH_LOOK": "false",
+    "OPERON_GEMINI_SAFETY": "default",
+    "OPERON_KEYRING": "auto",
+    "OPERON_MODEL_PROFILE": "",
+    "OPERON_MODEL_REGISTRY": "",
+    "OPERON_OSWORLD_POST_ACTION_WAIT_S": "2.0",
+    "OPERON_PARALLEL_RUNS": "1",
+    "OPERON_PERMISSION_MODE": "",
+    "OPERON_PLANNER": "false",
+    "OPERON_PLANNER_MODEL": "gemini-3.5-flash-lite",
+    "OPERON_PROGRESS_REVISIT": "false",
+    "OPERON_SANDBOX_MEMORY_MB": "4096",
+    "OPERON_SECRETS": "false",
+    "OPERON_SETTLE_DETECT": "false",
+    "OPERON_SETTLE_MAX_S": "3.0",
+    "OPERON_STRUCTURE": "false",
+    "OPERON_TASK_NOTE": "false",
+    "OPERON_TASK_NOTE_MAX_ITEMS": "8",
+    "OPERON_TOOLS": "off",
+    "OPERON_TRUST_ALLOW_DOMAINS": "",
+    "OPERON_TRUST_CATEGORIES": "false",
+    "OPERON_TRUST_CATEGORY_LIST": "",
+    "OPERON_TRUST_CONFIRM": "",
+    "OPERON_TRUST_DENY": "",
+    "OPERON_TRUST_GATE": "true",
+    "OPERON_ZOOM": "dense",
+    "OPERON_ZOOM_FACTOR": "2.0",
+    "OPERON_ZOOM_MIN_SIDE": "2000"
+  },
+  "host": {
+    "os": "posix",
+    "home": "/home/runner",
+    "cwd": "/home/runner/actions-runner/_work/Operon/Operon"
+  },
+  "gate_urls": [],
+  "turns": [
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: launch_app.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "launch_app",
+        "args": {
+          "app": "settings"
+        },
+        "id": "call_1215998806261922045"
+      },
+      "function_calls": [
+        {
+          "name": "launch_app",
+          "args": {
+            "app": "settings"
+          },
+          "id": "call_1215998806261922045"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "launch_app",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "launch_app",
+              "args": {
+                "app": "settings"
+              },
+              "id": "call_1215998806261922045"
+            },
+            "thoughtSignature": "ErMCCrACAVjVB3tdCS+ARnt4uQ7RAwjJBusOItKB7c1RSUA4ofFehywm+i2JRyglvFGr1mIEmwLOO7O+VMtr02BH8sxtTD/s2gqdkJyfkRL5UBxg+igNhlu6/zx6PymBOhUD6ONBv8eK6J502VZmi57UrcAJvxhyl4uqrdgfqHWRXe7G4iHsRrEZR2GXympBiUHQTDfjvUZn8HNWiEg3SmKm9inzFziwhCqnYMHM8WMAEe5JdR59k0g5CYA9MjBE1hkPboVP7/bz67gnT+TW1TfZURdUWoHAqxYuNf2ILFqisINZx3tjESFcH3kzwfOtaF2cTGBxegcjCShXsiUrpbh/5X+woT0R43SRFsG73uOvaXVloYBMcMEvM39V3q066FwfTawy9hrfa6ysCu0AZD7/SMHTBA=="
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "launch_app",
+        "function_names": [
+          "launch_app"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: click.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "click",
+        "args": {
+          "intent": "Click on Displays setting panel",
+          "y": 700,
+          "x": 311
+        },
+        "id": "call_8940532631968461145"
+      },
+      "function_calls": [
+        {
+          "name": "click",
+          "args": {
+            "intent": "Click on Displays setting panel",
+            "y": 700,
+            "x": 311
+          },
+          "id": "call_8940532631968461145"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "click",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "click",
+              "args": {
+                "intent": "Click on Displays setting panel",
+                "y": 700,
+                "x": 311
+              },
+              "id": "call_8940532631968461145"
+            },
+            "thoughtSignature": "EpoFCpcFAVjVB3u0OPXWdDvEM3h0B/oHMW2ok0Eodi6kFwu3AFRh3gVwilgRxyXYZ4fz5n23ZD42Mnq1Vibn9/SYuQwXQvxli1dqrQ4UAWRBAZ0YLjQjzbflKzU991qNKLIh3+kEqUtho/qtJvVaSI60aYJf8f4VTs8AQ7+S8mcYtP8huff4r38p/r19fxckYi3zsd7x9N9nyvLZ08sPM3vVQmbMLXoz8n+cryUhifsEV/4Kpx6h+4d0F627AkPCveBtvp9kWIcO7n1KMDJdLxp5ubBYiQ2F7tgkse7qYhMXLUZl23QpjeKk1KeXuzm14PeGJHeT/GEaA/OvoWd3/HeoGbwyBLwuVRjDEit/vIjWf74w8MouG+5YKdEnte3Pkhvonut32xpq7IuxgHJ5DGIdQkqpvy+QMfZtHoYh2cTh+xKRB6sbdF/vLaaN3NmxlU/s5wtBQlQQBKfzkxI5mKoLU7Jzm4kTdJ8/N9uWLPSqDakzY7OG7unhxrPtJAlwvywEYd96g5HzF3OrFS1I/yDwMClV4rZd/9ESBbdM9TObwfQIuOL4/cJhEXpXJYuzzFcSi28IFjvTgRk6LvmRRcbIMO1wa5ypbqSjnjFrDT6xK69tetLlncz1D/5DRW6O5NTiuM57apxgHK+DXYGCuQezSvlz0Zcetzf6Q50fCc7HjN2xKIlULIlVCnu4FF3smcwcbLkcRCtw2pGhfpYzFfLoSuRGosC5gQc7/yPLQGNyrrFc4ciV6LIMXui9Drdut/2Ldmpf8PBZbrDJh9Tok1IYIgnkiNuwvBsAv9rCZfYaf+DmlQZba2zu7IvtbIBSKq44IDk4terceRqLCoVQNsJCKv9UHtSPOF4lfGD5RY5F0D8mISVkq2yRSVx6"
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "click",
+        "function_names": [
+          "click"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: click.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "click",
+        "args": {
+          "y": 153,
+          "x": 275,
+          "intent": "Click on search button in Settings"
+        },
+        "id": "call_218459947494546246"
+      },
+      "function_calls": [
+        {
+          "name": "click",
+          "args": {
+            "y": 153,
+            "x": 275,
+            "intent": "Click on search button in Settings"
+          },
+          "id": "call_218459947494546246"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "click",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "click",
+              "args": {
+                "y": 153,
+                "x": 275,
+                "intent": "Click on search button in Settings"
+              },
+              "id": "call_218459947494546246"
+            },
+            "thoughtSignature": "EsQCCsECAVjVB3ukYoAM05hziXzuYTqKkEZHpy11BJ8ZLdD/oQNLfhnyCEpTB8QARIOsImIQ/lPIsYoAX/2zDWOzCIrnZCyxoFSlH3SQIEpGpgbbAAFKLftL3mgOqhIfqB237gX15OgY+mJSW2xHC2Ahrw8dnXnmZF35VooELKZJSykEp0LOyqaPLfHbb1PTsLX3R4NLnl+Gajk9jrogjGc4jYWZ9yEtwVZHQIjrJx0F4kjYFKDVkOXMXos5Ukh5yVv6lrQi+OvaQ0NkxvZ8DoMuy1x3ZEqAgNecSvyhJ0uMOJ3g1UY2wbJl28QAVCvCVziPxumLr0eiIuDji3r0NBErGMteAoBPXRzhS6JyePlKfXvL21/vuIhj4ShrZbklIzOHubdJ4m5Q+4ztdPC7kpdGbi4/BAn0QaA3L3/EzHRoIxFDElcS"
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "click",
+        "function_names": [
+          "click"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: type.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "type",
+        "args": {
+          "intent": "Search for dim screen setting",
+          "text": "dim"
+        },
+        "id": "call_14406886724428836266"
+      },
+      "function_calls": [
+        {
+          "name": "type",
+          "args": {
+            "intent": "Search for dim screen setting",
+            "text": "dim"
+          },
+          "id": "call_14406886724428836266"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "type",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "type",
+              "args": {
+                "intent": "Search for dim screen setting",
+                "text": "dim"
+              },
+              "id": "call_14406886724428836266"
+            },
+            "thoughtSignature": "EtgBCtUBAVjVB3vdAQj6XG0Eaip7P4VpwF7PXpjYBHAvd6VP6nuQenfZ/e3d9/Jci+f68qyFSmEVx2nDJ1gpQ629YLvFFNATvHWgYlYkS+br+5VzE7JsK4X4yc52rLgkDdagHZV49OFMHHo165R2uunu0vx9j6y5m4+lwUMJpPBnAWwChkjIOLcZ92OXrjYcRB+bWaa7Q18ScSzkqi7EG5w6ugu2xVvISQxIwka0soS0dRxFSLx3rC4qaTdyFukmg77BLGNgOv3EOwBn7yx20kW3ZllMib7eoQG9"
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "type",
+        "function_names": [
+          "type"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: click.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "click",
+        "args": {
+          "y": 260,
+          "x": 311,
+          "intent": "Click on Power search result"
+        },
+        "id": "call_12359310706601948424"
+      },
+      "function_calls": [
+        {
+          "name": "click",
+          "args": {
+            "y": 260,
+            "x": 311,
+            "intent": "Click on Power search result"
+          },
+          "id": "call_12359310706601948424"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "click",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "click",
+              "args": {
+                "y": 260,
+                "x": 311,
+                "intent": "Click on Power search result"
+              },
+              "id": "call_12359310706601948424"
+            },
+            "thoughtSignature": "Er8CCrwCAVjVB3twPf1Hp9NFKUVbmBn+DDS6N2Cze6klplca9r4UCPiP/NQ1gQYqOq+z9NNCTRc31LNQ/UzmB7tuYnDJuOrQdHrV8evDc9hmZYwz8nalR5xB9bADPgqwS4BrEKelvpiQcU5a2O4UxyCUSYEK2KmlIBeu1w51roGZOBiK5r/0SPhWG9MYfOsKCEHJRv8qNnStpKMLN/xhts2lLp0SAjxy2Mkrplk5fZGYzPhKpo2D4rj1fKELJNeee+sxfo6CJspyiB1RtyJL0Lj2ueuWHamUCMd7gFhQ2AN8dwis+8V/en35QoM2s3EljshsI6y7MXtB6mWO+gf8dq09N2QVgZNMcYooA2t+Ttlq+2PblrBGopVj+DGx7xRSctXx9sxZRdAWOVtxhjYf/ISnuajDF905rlllaoMflKLoeA=="
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "click",
+        "function_names": [
+          "click"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: give_up.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "give_up",
+        "args": {
+          "reason": "The 'Dim screen when inactive' option is not present in Settings on this system."
+        },
+        "id": "call_13556512743937688455"
+      },
+      "function_calls": [
+        {
+          "name": "give_up",
+          "args": {
+            "reason": "The 'Dim screen when inactive' option is not present in Settings on this system."
+          },
+          "id": "call_13556512743937688455"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "give_up",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "give_up",
+              "args": {
+                "reason": "The 'Dim screen when inactive' option is not present in Settings on this system."
+              },
+              "id": "call_13556512743937688455"
+            },
+            "thoughtSignature": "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"
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "give_up",
+        "function_names": [
+          "give_up"
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "action": {
+        "action_type": "launch_app",
+        "text": "settings"
+      },
+      "success": true,
+      "detail": "Launched settings",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 2,
+      "action": {
+        "action_type": "click",
+        "x": 597,
+        "y": 756
+      },
+      "success": true,
+      "detail": "Executed click on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 3,
+      "action": {
+        "action_type": "click",
+        "x": 528,
+        "y": 165
+      },
+      "success": true,
+      "detail": "Executed click on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 4,
+      "action": {
+        "action_type": "type",
+        "text": "dim",
+        "press_enter": false,
+        "clear_before_typing": false
+      },
+      "success": true,
+      "detail": "Executed type on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 5,
+      "action": {
+        "action_type": "click",
+        "x": 597,
+        "y": 281
+      },
+      "success": true,
+      "detail": "Executed click on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 6,
+      "action": {
+        "action_type": "stop"
+      },
+      "success": true,
+      "detail": "stop: nothing to do",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    }
+  ],
+  "model_view": {
+    "screen": [
+      1920,
+      1080
+    ],
+    "sent": [
+      1920,
+      1080
+    ],
+    "prompt": {
+      "file": "desktop_computer_use_prompt_linux.txt",
+      "sha256": "9098069fcac9152ceff07534948baf569cac3352230821cd85ed43c9641f5fa3",
+      "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "tools": {
+      "names": [
+        "launch_app",
+        "give_up"
+      ],
+      "sha256": "2a46033b80eda37970ba4e3663ad54207e95d1cf677b8301b374c2dcf47d4162"
+    },
+    "keep_screenshots": 0,
+    "computed_at": "c3661af28c9fd1a5e0c574010827a90dd7797ed8"
+  },
+  "osworld": {
+    "domain": "os",
+    "id": "bedcedc4-4d72-425e-ad62-21960b11fe0d",
+    "score": 0.0,
+    "passed": false,
+    "git_sha": "1ea9433b716da5cb16c3565509c78af1836023dc"
+  }
+}

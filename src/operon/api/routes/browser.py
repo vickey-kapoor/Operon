@@ -88,8 +88,9 @@ async def step_run(request: StepRequest) -> RunResponse:
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
+    start = StepStart()
+
     async def _step() -> RunResponse:
-        start = StepStart()
         response = await loop.step_run(request, on_begin=start.note)
         await publish_step_outcome(loop, response, start)
         return response
@@ -97,7 +98,7 @@ async def step_run(request: StepRequest) -> RunResponse:
     async def _release() -> None:
         await _loops.release_parallel_run(loop, request.run_id)
 
-    return await step_or_fail(loop, request.run_id, _step, route="browser", on_fail=_release)
+    return await step_or_fail(loop, request.run_id, _step, route="browser", on_fail=_release, start=start)
 
 
 @router.post("/resume", response_model=RunResponse)

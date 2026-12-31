@@ -4,13 +4,15 @@
     python -m evals.mind2web run [--limit 5] [--only <task id prefix>] [--max-cost-usd 4]
     python -m evals.mind2web grade --report <report> --trajectories <dir> --fetch
     python -m evals.mind2web check-grader --grader-dir <dir> --fetch
+    python -m evals.mind2web fetch-grader --grader-dir <dir> [--saved-dir <dir>]     # free, no key
 
 Online-Mind2Web (OSU NLP Group, arXiv:2504.01382, CC-BY-4.0 data, MIT code) has 300 tasks on live sites. We run a
 FIXED list of 25 (``evals/mind2web_tasks.json``, 7 easy, 12 medium, 6 hard; none needing a login, payment or CAPTCHA),
 each in a fresh headless Chromium through Operon's real loop (``operon run --url``, thin harness, auto mode), then write
 the official "online-mind2web-v2" trajectory (``result.json`` plus one screenshot per step) and let the OFFICIAL grader
 (WebJudge, upstream code unchanged, pinned to one commit and checked by sha256) decide. Operon's own done is not the score.
-The grader is not vendored: ``--fetch`` downloads it at run time and any hash mismatch aborts before grading.
+The grader is not vendored: ``--fetch`` takes a saved copy from ``--saved-dir`` when it matches the pin, else downloads
+it at run time (KAN-542), and any hash mismatch aborts before grading.
 Running costs real credits (agent model plus the grader model): it is started by hand and needs Vickey's OK.
 """
 
@@ -336,9 +338,13 @@ def step_actions(row: dict[str, Any]) -> list[str]:
 
 
 def final_answer(row: dict[str, Any]) -> str | None:
-    """``bench_runner.final_answer``, with older runs' stand-in rationales blanked."""
+    """``bench_runner.final_answer``, with older runs' stand-in rationales blanked. A done that a check sent back is no
+    answer: the run went on (KAN-491)."""
+    from operon.agent.done_proof import sent_back
     from operon.api.legacy_rationale import shown_rationale
 
+    if sent_back(row.get("verification_result")):
+        return None
     return bench_runner.final_answer(row, shown_rationale)
 
 
@@ -636,8 +642,23 @@ def _worth_retrying(error: Exception) -> bool:
                               http.client.IncompleteRead, http.client.BadStatusLine))
 
 
-def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None) -> None:
-    """Download the pinned grader files (raw.githubusercontent.com at one commit) into ``grader_dir``."""
+def _saved_copy(saved_dir: Path, rel: str) -> bytes | None:
+    """The saved copy of one pinned file, read once, or None when it cannot be used (KAN-542)."""
+    try:
+        data = (saved_dir / rel).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != GRADER_SHA256[rel]:
+        print(f"saved copy of {rel} does not match its pin; downloading it instead", file=sys.stderr)
+        return None
+    return data
+
+
+def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None,
+                 saved_dir: Path | None = None) -> None:
+    """Put the pinned grader files into ``grader_dir``: each from ``saved_dir`` when its saved copy matches the pin,
+    else downloaded (raw.githubusercontent.com at one commit). Only the files named in GRADER_SHA256 are read, never
+    the folder: an extra file there could shadow a module in a job that holds an API key (KAN-542)."""
     def get(url: str) -> bytes:
         with urllib.request.urlopen(url, timeout=60) as response:
             return response.read()
@@ -646,6 +667,10 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None)
     for rel in GRADER_SHA256:
         dest = grader_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
+        saved = _saved_copy(saved_dir, rel) if saved_dir else None
+        if saved is not None:
+            dest.write_bytes(saved)  # the very bytes that were checked
+            continue
         url = FETCH_URL.format(commit=GRADER_COMMIT, path=rel)
         for wait in (*GRADER_RETRY_WAITS, None):
             try:
@@ -669,10 +694,31 @@ def verify_grader(grader_dir: Path) -> None:
             raise GraderError(f"grader file {rel} does not match its pinned sha256: the grader changed. Nothing was graded.")
 
 
-def prepare_grader(grader_dir: Path, fetch: bool) -> None:
+def save_grader(grader_dir: Path, saved_dir: Path) -> None:
+    """Keep a copy of each pinned file whose saved copy is missing or wrong. Failing to save never ends a run."""
+    try:
+        for rel, want in GRADER_SHA256.items():
+            dest = saved_dir / rel
+            if dest.is_file() and sha256_file(dest) == want:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp = tempfile.mkstemp(dir=dest.parent)
+            try:
+                with os.fdopen(handle, "wb") as out:
+                    out.write((grader_dir / rel).read_bytes())
+                os.replace(temp, dest)  # whole or not at all
+            finally:
+                Path(temp).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"warning: the grader files were not saved to {saved_dir} ({error})", file=sys.stderr)
+
+
+def prepare_grader(grader_dir: Path, fetch: bool, saved_dir: Path | None = None) -> None:
     if fetch:
-        fetch_grader(grader_dir)
+        fetch_grader(grader_dir, saved_dir=saved_dir)
     verify_grader(grader_dir)
+    if fetch and saved_dir:
+        save_grader(grader_dir, saved_dir)  # only files that passed the check
 
 
 def grader_output_path(output_dir: Path, model: str) -> Path:
@@ -1095,6 +1141,19 @@ def drop_grades(report: dict[str, Any]) -> None:
     report["summary"] = summarize(results)
 
 
+def save_graded(report_path: Path, report: dict[str, Any], lost: str, keep: dict[str, Any]) -> bool:
+    """Save ``report`` whole. If that fails (a full disk), the old one stays and ``keep``, which was paid for, is
+    printed to the log instead (KAN-673)."""
+    try:
+        write_atomically(report_path, json.dumps(report, indent=1))
+        return True
+    except OSError as exc:
+        print(lost)
+        print(json.dumps(keep, separators=(",", ":")))
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+
+
 def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
               run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     report_path = Path(args.report)
@@ -1107,7 +1166,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         if not isinstance(report, dict) or report.get("benchmark") != BENCHMARK:
             raise ValueError("it is not an Online-Mind2Web report")
         drop_grades(report)
-        report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        write_atomically(report_path, json.dumps(report, indent=1))
     except Exception as exc:
         report_path.unlink(missing_ok=True)
         print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
@@ -1122,7 +1181,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     trajectories = Path(args.trajectories)
     grader_dir = Path(args.grader_dir)
     try:
-        prepare_grader(grader_dir, args.fetch)
+        prepare_grader(grader_dir, args.fetch, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1150,7 +1209,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
                 stage_trajectory(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], texts[r["task_id"]])
             deadline = time.monotonic() + GRADE_BUDGET_S
-            first_error: GraderError | None = None
+            first_error: Exception | None = None
             try:
                 labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
                                     python=args.grader_python, api_key=api_key, run=run,
@@ -1170,14 +1229,17 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     if left <= 0:
                         break
                     alone = stage / f"retry{attempt}" / r["task_id"]
-                    stage_trajectory(trajectories / r["task_id"], alone / r["task_id"], texts[r["task_id"]])
                     try:
+                        stage_trajectory(trajectories / r["task_id"], alone / r["task_id"], texts[r["task_id"]])
                         labels.update(run_grader(grader_dir, alone, stage / "out", model=args.grader_model,
                                                  python=args.grader_python, api_key=api_key, run=run,
                                                  base_url=args.grader_base_url, gaps=gaps,
                                                  timeout=min(GRADER_TIMEOUT_S, left)))
                     except GraderError as exc:  # this task stays without a label; the others still get asked
                         print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:  # the same, e.g. a full disk
+                        print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                        first_error = first_error or exc  # with no label at all, the grading still fails (KAN-673)
             if first_error is not None and not labels:  # the grader itself does not work: fail loudly
                 raise first_error
             spend = grader_spend(grader_usage_path(stage / "out"), gaps)
@@ -1188,7 +1250,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             spend = grader_spend(grader_usage_path(stage / "out"), gaps)
             if spend["grader_usage"]["calls"]:  # a failed grading still spent money
                 report.update(spend)
-                report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+                save_graded(report_path, report, "the report could not be saved; the grader's spend follows", spend)
             return 3
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -1208,7 +1270,10 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         report["grader"]["call_change"] = GPT_6_CALL_CHANGE
     report.update(spend)
     report["summary"] = summarize(results, graded=True)
-    report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    grades = {str(r.get("task_id")): None if r.get("ungraded") else r.get("score") for r in results}
+    if not save_graded(report_path, report, "the graded report could not be saved; the grades follow",
+                       {"grades": grades, **spend}):
+        return 3
     s = report["summary"]
     rate = "no score" if s["success_rate"] is None else f"{s['success_rate']:.1%}"
     print(f"graded {s['tasks']} tasks: {s['passed']} passed ({rate}), ungraded {len(s['ungraded'])}")
@@ -1226,6 +1291,17 @@ def tiny_png(size: int = 64) -> bytes:
             + chunk(b"IDAT", zlib.compress(row * size)) + chunk(b"IEND", b""))
 
 
+def cmd_fetch_grader(args: argparse.Namespace) -> int:
+    """Get the pinned grader files and check them: free, and needs no key (KAN-542)."""
+    try:
+        prepare_grader(Path(args.grader_dir), True, Path(args.saved_dir) if args.saved_dir else None)
+    except (GraderError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"grader files ok: {len(GRADER_SHA256)} files in {args.grader_dir} match their pins")
+    return 0
+
+
 def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
                      run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     """Run the official grader on one tiny bundled one-step trajectory: proves the grader model and key work
@@ -1235,7 +1311,7 @@ def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
         parser.error("check-grader needs OPENAI_API_KEY in the environment. Nothing was graded.")
     grader_dir = Path(args.grader_dir)
     try:
-        prepare_grader(grader_dir, args.fetch)
+        prepare_grader(grader_dir, args.fetch, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1287,6 +1363,9 @@ def build_parser() -> argparse.ArgumentParser:
     freeze = sub.add_parser("freeze", help="pick the fixed task list from the official dataset (free)")
     freeze.add_argument("--dataset", required=True)
     freeze.add_argument("--out", default=str(TASKS_FILE))
+    fetchp = sub.add_parser("fetch-grader", help="get the pinned grader files and check them (free, no key)")
+    fetchp.add_argument("--grader-dir", default=".var/mind2web-grader")
+    fetchp.add_argument("--saved-dir", default="", help="folder of saved copies of the grader files (KAN-542)")
     runp = sub.add_parser("run", help="run the tasks through Operon and write trajectories (paid: agent model)")
     runp.add_argument("--tasks-file", default=str(TASKS_FILE))
     runp.add_argument("--limit", type=int, default=0)
@@ -1314,6 +1393,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help=grader_help + ("; recorded in the report (KAN-401)" if name == "grade"
                                            else "; this check writes no report (KAN-401)"))
         p.add_argument("--fetch", action="store_true", help="download the pinned grader files first")
+        p.add_argument("--saved-dir", default="",
+                       help="folder of saved copies of the grader files, used with --fetch (KAN-542)")
         if name == "grade":
             p.add_argument("--report", required=True)
             p.add_argument("--trajectories", required=True)
@@ -1330,6 +1411,8 @@ def main(argv: list[str] | None = None, *,
     args = parser.parse_args(argv)
     if args.cmd == "freeze":
         return cmd_freeze(args, parser)
+    if args.cmd == "fetch-grader":
+        return cmd_fetch_grader(args)
     if args.cmd == "run":
         return cmd_run(args, parser, run or subprocess.run)
     if args.cmd == "grade":

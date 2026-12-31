@@ -12,7 +12,7 @@ import pytest
 
 AGENTS = Path(__file__).resolve().parents[2] / ".claude" / "agents"
 
-OLD = {"scanner": "Finn", "coder": "Cody", "lookalike": "Mira", "verifier": "Vera", "reviewer": "Rhea"}
+AGENT_NAMES = {"scanner": "Finn", "coder": "Cody", "lookalike": "Mira", "verifier": "Vera", "reviewer": "Rhea"}
 
 
 def _frontmatter(name: str) -> dict[str, str]:
@@ -23,8 +23,8 @@ def _frontmatter(name: str) -> dict[str, str]:
     return {k: v.strip() for k, v in fm.items()}
 
 
-@pytest.mark.parametrize("name", OLD)
+@pytest.mark.parametrize("name", AGENT_NAMES)
 def test_agent_carries_its_first_name(name: str) -> None:
     fm = _frontmatter(name)
     assert fm["name"] == name
-    assert fm["description"].startswith(f"{OLD[name]}, ")
+    assert fm["description"].startswith(f"{AGENT_NAMES[name]}, ")

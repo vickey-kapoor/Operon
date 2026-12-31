@@ -1163,9 +1163,11 @@ def test_kan_507_a_batch_cap_that_would_not_cap_is_refused(monkeypatch, capsys, 
 def test_the_grounding_workflow_passes_the_set_to_the_command() -> None:
     wf = _workflow("grounding.yml")
     inputs = wf[True]["workflow_dispatch"]["inputs"]["set"]
-    assert (inputs["type"], inputs["default"], inputs["options"]) == ("choice", "", ["", *bench_batch.GROUNDING_SETS])
+    assert (inputs["type"], inputs["default"], inputs["options"]) == (
+        "choice", "screenspot", ["screenspot", *bench_batch.GROUNDING_SETS])
+    assert "" not in inputs["options"]  # actionlint refuses an empty choice option
     assert wf[True]["workflow_call"]["inputs"]["set"] == {"type": "string", "default": ""}
     step = next(s for s in wf["jobs"]["grounding"]["steps"] if s.get("name") == "Run the click-accuracy test")
-    assert step["env"]["SET"] == "${{ inputs.set }}"
+    assert step["env"]["SET"] == "${{ inputs.set != 'screenspot' && inputs.set || '' }}"
     assert '${SET:+--set "$SET"}' in step["run"] and "inputs." not in step["run"]
     assert _workflow("benchmark.yml")["jobs"]["batch-grounding"]["with"]["set"] == "${{ matrix.set }}"

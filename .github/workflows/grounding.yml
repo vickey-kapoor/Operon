@@ -16,10 +16,10 @@ on:
         description: "Samples per set (of v2-desktop, v2-web, pro, or of the one set picked)"
         default: "100"
       set:
-        description: "One set only (empty: the three ScreenSpot sets; OSWorld-G runs only when picked)"
+        description: "screenspot: the three ScreenSpot sets; or one set"
         type: choice
-        options: ["", "v2-desktop", "v2-web", "pro", "osworld-g"]
-        default: ""
+        options: ["screenspot", "v2-desktop", "v2-web", "pro", "osworld-g"]
+        default: "screenspot"
       max_cost_usd:
         description: "Stop once the run has spent this many USD (above 0)"
         default: "5"
@@ -143,7 +143,8 @@ jobs:
         env:
           MODEL: ${{ inputs.model }}
           PER_SET: ${{ inputs.per_set }}
-          SET: ${{ inputs.set }}
+          # "screenspot" (by hand) and "" (from benchmark.yml) both mean the default sets: no --set.
+          SET: ${{ inputs.set != 'screenspot' && inputs.set || '' }}
           ZOOM: ${{ inputs.zoom || 'off' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |

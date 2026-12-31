@@ -1163,7 +1163,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
                 stage_trajectory(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], texts[r["task_id"]])
             deadline = time.monotonic() + GRADE_BUDGET_S
-            first_error: GraderError | None = None
+            first_error: Exception | None = None
             try:
                 labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
                                     python=args.grader_python, api_key=api_key, run=run,
@@ -1183,14 +1183,17 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     if left <= 0:
                         break
                     alone = stage / f"retry{attempt}" / r["task_id"]
-                    stage_trajectory(trajectories / r["task_id"], alone / r["task_id"], texts[r["task_id"]])
                     try:
+                        stage_trajectory(trajectories / r["task_id"], alone / r["task_id"], texts[r["task_id"]])
                         labels.update(run_grader(grader_dir, alone, stage / "out", model=args.grader_model,
                                                  python=args.grader_python, api_key=api_key, run=run,
                                                  base_url=args.grader_base_url, gaps=gaps,
                                                  timeout=min(GRADER_TIMEOUT_S, left)))
                     except GraderError as exc:  # this task stays without a label; the others still get asked
                         print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:  # the same, e.g. a full disk
+                        print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                        first_error = first_error or exc  # with no label at all, the grading still fails (KAN-673)
             if first_error is not None and not labels:  # the grader itself does not work: fail loudly
                 raise first_error
             spend = grader_spend(grader_usage_path(stage / "out"), gaps)

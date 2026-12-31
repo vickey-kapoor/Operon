@@ -23,6 +23,16 @@ Rules are case-insensitive substrings matched against a description built from
 the action's ``text``, target ``url``, and resolved target-element name. Deny
 takes precedence over confirm.
 
+With the built-in confirm list (KAN-662), a bare payment button ("Pay", "Pay $20.00",
+"Subscribe", "Buy with Apple Pay", "Send $50") also needs approval. These are too short
+for substrings ("Unsubscribe", "Payment history"), so the WHOLE button label must match:
+the clicked element's name, the label or option of a structure control, or, when the
+action names no target, the text read under the click or a button the model's stated
+reason names (quoted, or "... button"). Typed values are never judged by this rule. A
+custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule. Under
+computer use a click has no name, so by default this depends on the model's stated
+reason unless ``OPERON_CLICK_TEXT`` is on.
+
 Config:
     OPERON_TRUST_CATEGORIES     on | off        named risk categories (payment, send, delete,
                                                  account, install, login, irreversible_submit) matched on word boundaries
@@ -264,7 +274,61 @@ _DEFAULT_CONFIRM: tuple[str, ...] = (
     "send money",
     "transfer funds",
     "uninstall",
+    "pay now",
+    "place your order",
+    "buy it now",
+    "confirm and pay",
+    "confirm & pay",
+    "submit payment",
+    "make payment",
+    "send payment",
+    "confirm purchase",
+    "submit order",
+    "wire transfer",
+    "subscribe now",
+    "start subscription",
+    "confirm subscription",
 )
+
+
+# Bare payment buttons (KAN-662), judged against a WHOLE label. An amount needs a currency
+# symbol or a 3-letter code, so "Send 2" is not one.
+_CURRENCY = r"(?:[$\u20ac\u00a3\u20b9\u00a5]|[a-z]{3})"
+_NUMBER = r"\d[\d,.]*"
+_AMOUNT = (
+    rf"(?:{_CURRENCY} ?{_NUMBER}|{_NUMBER} ?{_CURRENCY})"
+    r"(?: ?/ ?(?:month|mo|year|yr|week|wk)| (?:per|a|an|each) (?:month|year|week))?"
+)
+_PAYMENT_BUTTON = re.compile(
+    rf"(?:pay|buy|purchase|subscribe|donate)"
+    rf"(?: (?:now|today)|(?: for)? {_AMOUNT}(?: (?:now|today))?| (?:with|by|using)(?: [^ ]+){{1,3}})?"
+    rf"|(?:send|transfer) {_AMOUNT}(?: (?:now|today))?"
+)
+# Labels are page-controlled: a longer one is not a button, and is never handed to the regex.
+_MAX_BUTTON_LABEL = 80
+# An unquoted button the model names: "click the Subscribe button", "the Pay $20 button".
+# The label starts after a verb, an article or punctuation, so "buy again button" is judged
+# whole. The lookahead lets every such start be tried.
+_NAMED_BUTTON = re.compile(
+    r"(?:(?:^|[.,;:!?(]) ?|(?<!\w)(?:click|press|tap|hit|select|on|the|a|this|that) )"
+    r"(?=([^\n]{1,60}?) button(?!\w))"
+)
+
+
+def match_payment_button(label: str) -> str:
+    """The label (lower-cased, whitespace collapsed) when all of it is a payment button, else ""."""
+    squeezed = " ".join(label.split()).lower()
+    if len(squeezed) > _MAX_BUTTON_LABEL or not _PAYMENT_BUTTON.fullmatch(squeezed):
+        return ""
+    return squeezed
+
+
+def match_reason_payment_button(reason: str) -> str:
+    """The payment button the model's stated reason names (quoted, or "... button"), else ""."""
+    lowered = " ".join(reason.split()).lower()
+    named = [next(g for g in quoted.groups() if g) for quoted in _QUOTED.finditer(lowered)]
+    named += [found.group(1) for found in _NAMED_BUTTON.finditer(lowered)]
+    return next((label for name in named if (label := match_payment_button(name))), "")
 
 
 @dataclass
@@ -275,6 +339,8 @@ class TrustGate:
     allow_domains: tuple[str, ...] = ()
     # Enabled risk categories (KAN-103); empty = the feature is off.
     categories: tuple[str, ...] = ()
+    # Ask before a bare payment button (KAN-662); goes with the built-in confirm list.
+    payment_buttons: bool = False
 
     def describe(self, action: object) -> str:
         """Human-meaningful text for an action: its typed value, URL, and the
@@ -289,11 +355,9 @@ class TrustGate:
         key = getattr(action, "key", None)
         if key:
             parts.append(str(key))
-        ctx = getattr(action, "target_context", None)
-        original = getattr(ctx, "original_target", None) if ctx is not None else None
-        name = getattr(original, "primary_name", None) if original is not None else None
+        name = _target_name(action)
         if name:
-            parts.append(str(name))
+            parts.append(name)
         return " ".join(parts).lower()
 
     def _domain_blocked(self, action: object) -> str | None:
@@ -399,6 +463,10 @@ class TrustGate:
             found = self._category_result(action, stated_reason, click_text)
             if found is not None:
                 return found
+        if self.payment_buttons:
+            found = self._payment_button_result(action, stated_reason, click_text)
+            if found is not None:
+                return found
         if is_tool and getattr(action, "tool", None) == "run_shell":
             # No path or domain rule can judge what a command does: a person approves
             # it (``auto`` mode skips this, deny rules above still block; with
@@ -431,14 +499,12 @@ class TrustGate:
             return self._control_category_result(action)
         if action_type not in _POINTER_ACTIONS:
             return None
-        ctx = getattr(action, "target_context", None)
-        original = getattr(ctx, "original_target", None) if ctx is not None else None
-        name = getattr(original, "primary_name", None)
+        name = _target_name(action)
         if name:
-            category, phrase = match_risk_category(str(name), self.categories)
+            category, phrase = match_risk_category(name, self.categories)
         else:
-            if action_type in _KEY_ACTIONS and str(getattr(action, "key", "") or "").strip().lower() not in _ENTER_KEYS:
-                return None  # only Enter / Return can submit; other keys never take the reason's word
+            if _key_that_cannot_submit(action):
+                return None
             category, phrase = match_risk_category(click_text or "", self.categories) if click_text else ("", "")
             if not category:
                 category, phrase = match_reason_category(stated_reason or "", self.categories)
@@ -449,21 +515,48 @@ class TrustGate:
     def _control_category_result(self, action: object) -> TrustResult | None:
         """A structure control (KAN-270) is judged by its label like a pixel click. Only click
         and select ops are judged; typed text never is."""
-        from operon.agent.structure.runner import is_control_action
-
-        if not is_control_action(action):
-            return None
-        args = getattr(action, "tool_args", None) or {}
-        if args.get("op") not in ("click", "select"):
-            return None
-        # A select is judged by the option it picks as well as by the control's label.
-        for label in (args.get("name"), args.get("option")):
-            category, phrase = match_risk_category(str(label or ""), self.categories)
+        for label in _control_labels(action):
+            category, phrase = match_risk_category(label, self.categories)
             if category:
                 break
         else:
             return None
         return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)
+
+
+    def _payment_button_result(
+        self, action: object, stated_reason: str | None, click_text: str | None
+    ) -> TrustResult | None:
+        """CONFIRM when what the action presses is, as a whole label, a payment button."""
+        action_type = getattr(getattr(action, "action_type", None), "value", None)
+        reason = "matched high-risk rule"
+        matched = ""
+        if action_type == "tool":
+            matched = next((found for label in _control_labels(action) if (found := match_payment_button(label))), "")
+        elif action_type in _POINTER_ACTIONS:
+            name = _target_name(action)
+            if name:
+                matched = match_payment_button(name)
+            elif not _key_that_cannot_submit(action):
+                reason = "the screen under the click reads a high-risk action"
+                matched = match_payment_button(click_text or "")
+                if not matched:
+                    reason = "the model says this step does a high-risk action"
+                    matched = match_reason_payment_button(stated_reason or "")
+        return TrustResult(TrustVerdict.CONFIRM, reason, matched) if matched else None
+
+
+def _control_labels(action: object) -> tuple[str, ...]:
+    """What a structure control click or select presses: its label and, for a select, the
+    option it picks. Empty for any other tool call or op, so typed values are never judged."""
+    from operon.agent.structure.runner import is_control_action
+
+    if not is_control_action(action):
+        return ()
+    args = getattr(action, "tool_args", None) or {}
+    if args.get("op") not in ("click", "select"):
+        return ()
+    return str(args.get("name") or ""), str(args.get("option") or "")
 
 
 def _is_structure_control(action: object) -> bool:
@@ -484,9 +577,20 @@ def names_no_target(action: object) -> bool:
     action_type = getattr(getattr(action, "action_type", None), "value", None)
     if action_type not in _POINTER_ACTIONS:
         return False
+    return not _target_name(action)
+
+
+def _target_name(action: object) -> str:
+    """The resolved target element's name, else ""."""
     ctx = getattr(action, "target_context", None)
     original = getattr(ctx, "original_target", None) if ctx is not None else None
-    return not getattr(original, "primary_name", None)
+    return str(getattr(original, "primary_name", None) or "")
+
+
+def _key_that_cannot_submit(action: object) -> bool:
+    """A key press other than Enter / Return: it never takes the screen's or the reason's word."""
+    action_type = getattr(getattr(action, "action_type", None), "value", None)
+    return action_type in _KEY_ACTIONS and str(getattr(action, "key", "") or "").strip().lower() not in _ENTER_KEYS
 
 
 def make_trust_gate() -> TrustGate:
@@ -499,6 +603,8 @@ def make_trust_gate() -> TrustGate:
         confirm=settings.trust_confirm or _DEFAULT_CONFIRM,
         allow_domains=settings.trust_allow_domains,
         categories=_enabled_categories(settings.trust_category_list) if settings.trust_categories else (),
+        # An operator's own list replaces every built-in rule, this one included.
+        payment_buttons=not settings.trust_confirm,
     )
 
 

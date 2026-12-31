@@ -67,6 +67,9 @@ class StepContext:
 
     # Capture and the user's correction (consumed before perceive).
     frame: CaptureFrame = field(init=False)
+    # KAN-538: where the screenshot was taken: a digest of the page address, and the window in front.
+    address: str | None = None
+    window: tuple[str, tuple[int, int, int, int]] | None = None
     override_text: str | None = None
     override_sent: bool = False
 

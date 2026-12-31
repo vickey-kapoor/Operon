@@ -23,6 +23,18 @@ from operon.models.progress import ProgressState
 from operon.models.verification import VerificationResult
 
 
+class ShownScreen(StrictModel):
+    """The screen an approval question was asked about (KAN-538), so a yes can be checked against it."""
+
+    picture: str | None = None  # the screenshot's path
+    address: str | None = None  # a digest of the full page address, never the address: it can hold tokens
+    window: str | None = None  # the window in front (desktop on Windows)
+    area: tuple[int, int, int, int] | None = None  # its rect in picture pixels: left, top, width, height
+    origin: tuple[int, int] = (0, 0)  # the captured monitor's left and top
+    gates: list[str] = Field(default_factory=list)  # gates already approved for this action
+    asks: int = 0  # how many times it was asked again because the screen changed
+
+
 class PendingApproval(StrictModel):
     """What a paused run waits on from the person (KAN-226), saved so a restart keeps it.
     Gate fields are None for a model-confirmation pause, which has an audit event and no gate."""
@@ -43,6 +55,10 @@ class PendingApproval(StrictModel):
     dialog_untyped: bool = False
     # KAN-557: a yes would type a saved secret (or might: the held call cannot be read). The phone cannot give it.
     uses_secret: bool = False
+    # KAN-538: the screen the question was asked about, and the digest of the action it was about (None: the
+    # calls a backend holds, which name no single action).
+    screen: ShownScreen | None = None
+    screen_fingerprint: str | None = None
 
 
 class PauseAction(StrictModel):

@@ -23,6 +23,7 @@ from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
 from operon.models.usage import ModelUsage
 from tests.agent.test_trust_gate_resume import PURCHASE, _executed_types, _loop
+from tests.fixtures.screens import png, screen
 
 FITS = json.dumps({"fits": True, "reason": "buying is what was asked"})
 NO_FIT = json.dumps({"fits": False, "reason": "the task never asked to buy anything"})
@@ -59,7 +60,7 @@ def _setup(monkeypatch, tmp_path: Path, actions, checker, *, mode="auto", flag="
     loop, execute, state = _loop(monkeypatch, actions)
     state.permission_mode = mode
     shot = tmp_path / "screen.png"
-    shot.write_bytes(b"png")
+    shot.write_bytes(png(screen()))  # readable: an approved action is compared with it (KAN-538)
     loop.capture_service.capture = AsyncMock(
         return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png")
     )
@@ -681,7 +682,7 @@ def _structure_loop(monkeypatch, tmp_path: Path, actions, checker):
     loop, state, run_root = structure_loop(monkeypatch, actions, backend, mode="auto")
     loop._trust_gate = TrustGate(enabled=True, confirm=("transfer funds",))
     shot = tmp_path / "screen.png"
-    shot.write_bytes(b"png")
+    shot.write_bytes(png(screen()))  # readable: an approved action is compared with it (KAN-538)
     loop.capture_service.capture = AsyncMock(
         return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png")
     )

@@ -331,6 +331,7 @@ async def test_a_desktop_stop_of_a_saved_run_returns_once_its_save_is_on_disk(mo
     monkeypatch.setattr(bg_writer, "_sync", False)
     release = threading.Event()
     busy = asyncio.ensure_future(bg_writer.run(lambda: release.wait(10)))
+    await asyncio.sleep(0)  # the writer takes the wait before the stop queues its save
     try:
         asyncio.get_running_loop().call_later(0.2, release.set)
         await asyncio.wait_for(STOPS["desktop"](run_id), 10)

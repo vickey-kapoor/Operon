@@ -61,6 +61,7 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    clean_fresh_look,
     clean_lost,
     clean_timing,
     clean_usage,
@@ -845,6 +846,8 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
     safe.update(clean_lost(row))
     if timing := clean_timing(row.get("timing")):  # KAN-544: times and numbers only
         safe["timing"] = timing
+    if fresh_look := clean_fresh_look(row.get("fresh_look")):  # KAN-537: counts and times only
+        safe["fresh_look"] = fresh_look
     return safe
 
 

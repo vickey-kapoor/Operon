@@ -254,6 +254,10 @@ and say whether the spot really changed (a popup, a moved page) or not (an anima
 Suggested rule: turn the check on if most would-be skips were real changes, fewer than 1 in 100 good actions would be
 skipped, and the typical added time is under half a second.
 
+Which pictures outlive the job (the upload steps in `.github/workflows`): OSWorld, OSWorld full, WAA, sanity, Mind2Web
+and WebGames upload their run folders. WebArena and OSWorld 2.0 upload only their reports, so their would-be skips
+cannot be looked at by hand and their actions do not count towards the 200 checked actions the decision needs.
+
 ## Failure causes (KAN-175)
 
 Every non-passing live-bench and OSWorld result carries `failure_cause` (one of `RunFailureCause`: the loop causes plus bench-only `timeout`, `bench_error`, `wrong_result`) and `error` (the text behind it); summaries add `by_cause`, and the live-bench report prints `failures by cause`. Old reports lack these keys: read with `.get`. The grader screenshot is the highest `step_N` `after.png` (else `before.png`), never picked by mtime (`evals/failure_cause.py`).

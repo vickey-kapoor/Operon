@@ -1034,6 +1034,7 @@ def test_the_demo_goes_through_the_same_path(world: World, capfd: pytest.Capture
     assert report["benchmark"] == "osworld-v2.1-demo" and report["label"] == "Demo · OSWorld 2.0"
     assert not world.private.exists() and not world.hub.calls
     assert report["max_steps"] == 150 and report["max_task_cost_usd"] == 2.0
+    assert report["fresh_look"] == "watch"
     assert report["summary"]["mean_steps"] == 4.0
 
 
@@ -1048,6 +1049,24 @@ def test_kan_515_the_public_row_keeps_a_wait_for_a_person() -> None:
            "failure_cause": cause}
     public = runner.public_row(row, ["001"])
     assert public is not None and public["failure_cause"] == "needs_user" and not no_score([public])
+
+
+def test_kan_537_the_public_row_keeps_clean_fresh_look_counts() -> None:
+    counts = {"mode": "watch", "checked": 2, "would_skip": 1, "no_answer": 0, "typical_ms": 210.15, "slowest_ms": 640}
+    public = runner.public_row({"id": "001", "status": "passed", "score": 1.0, "fresh_look": counts}, ["001"])
+    assert public is not None
+    assert public["fresh_look"] == {**counts, "typical_ms": round(210.15, 1), "slowest_ms": 640.0}
+    assert runner.public_row(public, ["001"]) == public  # the dashboard's second pass
+
+    dirty = {"mode": "watch", "checked": MARKER, "would_skip": True, "no_answer": -3, "typical_ms": float("nan"),
+             "slowest_ms": 1e300, "extra": MARKER, MARKER: MARKER}
+    public = runner.public_row({"id": "001", "fresh_look": dirty}, ["001"])
+    assert public is not None and MARKER not in json.dumps(public)
+    assert public["fresh_look"] == {"mode": "watch", "checked": 0, "would_skip": 0, "no_answer": 0,
+                                    "typical_ms": None, "slowest_ms": None}
+    for other in (MARKER, {"mode": MARKER}, None, [counts]):
+        public = runner.public_row({"id": "001", "fresh_look": other}, ["001"])
+        assert public is not None and "fresh_look" not in public and MARKER not in json.dumps(public)
 
 
 def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:

@@ -651,6 +651,19 @@ def clean_timing(value: Any) -> dict[str, Any] | None:
     return clean
 
 
+def clean_fresh_look(value: Any) -> dict[str, Any] | None:
+    """A ``fresh_look`` (KAN-537) rebuilt from known keys, the fixed mode and numbers; None when ``value`` is not one."""
+    if not isinstance(value, dict) or value.get("mode") != "watch":
+        return None
+    clean: dict[str, Any] = {"mode": "watch"}
+    for key in ("checked", "would_skip", "no_answer"):
+        clean[key] = int(_amount(value.get(key)) or 0)
+    for key in ("typical_ms", "slowest_ms"):
+        number = _amount(value.get(key))
+        clean[key] = None if number is None else round(float(number), 1)
+    return clean
+
+
 def _count_calls(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
     calls: list[dict[str, Any]] = []
     recorded = False

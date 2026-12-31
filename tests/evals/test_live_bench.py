@@ -22,6 +22,7 @@ from evals.live_bench import (
     summarize,
 )
 from evals.live_tasks import TASKS
+from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
 
 def test_live_tasks_are_well_formed() -> None:
@@ -74,6 +75,7 @@ async def test_run_task_approves_a_pause_and_grades_from_the_final_screen(tmp_pa
     (run_dir / "step_1" / "before.png").write_bytes(b"png")
     (run_dir / "step_1" / "computer_use_raw.json").write_text("{}")
     (run_dir / "state.json").write_text(json.dumps({"stop_reason": "stop_after_success"}))
+    write_fresh_look(run_dir)
     monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
     monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
 
@@ -101,6 +103,7 @@ async def test_run_task_approves_a_pause_and_grades_from_the_final_screen(tmp_pa
     assert result.pauses == 1
     assert result.outcome == "false_success"
     assert result.cu_steps == 1 and result.other_steps == 0
+    assert result.fresh_look == COUNTS
     assert seen == [str(run_dir / "step_1" / "before.png")]
     assert summarize([result])["false_success"] == 1
 
@@ -396,7 +399,7 @@ async def test_a_finished_run_marks_its_report_complete(tmp_path, monkeypatch) -
     assert await live_bench.run_bench(args, judge=None) == 0
     (saved,) = tmp_path.glob("smoke-*.json")
     report = json.loads(saved.read_text())
-    assert report["complete"] is True and report["partial"] is False
+    assert report["complete"] is True and report["partial"] is False and report["fresh_look"] == "watch"
     assert live_bench._previous_report(tmp_path, "smoke")["started_at"] == report["started_at"]
 
 

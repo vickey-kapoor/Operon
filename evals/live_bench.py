@@ -6,10 +6,8 @@ real agent on real pages and grades each run the same way: a run's own claim
 It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks, with
 ``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573)::
 
-    OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BROWSER_PROFILE=off OPERON_FRESH_LOOK=watch .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
-
-The server also needs ``OPERON_FRESH_LOOK=watch``, or the run does not start (KAN-537).
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:
 about 10 tasks, all graded from the apps' or the machine's state, one cell of the

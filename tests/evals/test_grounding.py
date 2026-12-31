@@ -435,8 +435,12 @@ def _osworld() -> dict[str, Sample]:
     return {s.id: s for s in osworld_g_samples(OSWORLD_G["rows"], OSWORLD_G["classified"])}
 
 
-def _click(x: int, y: int) -> AgentAction:
-    return AgentAction(action_type=ActionType.CLICK, x=x, y=y)
+def _decision(action: AgentAction, **fields) -> PolicyDecision:
+    return PolicyDecision(action=action, rationale="r", confidence=0.5, **{"active_subgoal": "g", **fields})
+
+
+def _click(x: int, y: int) -> PolicyDecision:
+    return _decision(AgentAction(action_type=ActionType.CLICK, x=x, y=y))
 
 
 def test_osworld_g_rows_become_samples() -> None:
@@ -490,18 +494,82 @@ def test_score_sample_boxes_and_polygons() -> None:
     outcome, distance = score_sample(star, _click(1166, 248))  # in the bounding box, between two points of the star
     assert (outcome, distance) == ("miss", score((1166, 248), star.bbox)[1]) and score((1166, 248), star.bbox)[0] == "hit"
     assert score_sample(samples[OCTAGON], _click(1203, 360))[0] == "hit"
-    assert score_sample(star, AgentAction(action_type=ActionType.WAIT, wait_ms=100)) == ("no_click", None)
+    assert score_sample(star, _decision(AgentAction(action_type=ActionType.WAIT, wait_ms=100))) == ("no_click", None)
 
 
-def test_score_sample_refusals() -> None:
+WAIT = AgentAction(action_type=ActionType.WAIT, wait_ms=1000)
+STOP = AgentAction(action_type=ActionType.STOP)
+ASK = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="which one?")
+WAIT_CALL = {"call_intents": ("",), "active_subgoal": "wait seconds=1"}
+
+
+@pytest.mark.parametrize(("action", "fields", "outcome"), [
+    (STOP, {}, "hit"),
+    (ASK, {}, "hit"),
+    (ASK, {"cut_off": True}, "no_click"),  # the pause after repeated cut-off replies
+    (WAIT, WAIT_CALL, "hit"),
+    (WAIT, {"call_intents": ("",), "active_subgoal": "wait_5_seconds"}, "hit"),
+    (WAIT, {**WAIT_CALL, "cut_off": True}, "no_click"),
+    (WAIT, {}, "no_click"),  # words only, or a malformed finish
+    (WAIT, {"call_intents": ("",), "active_subgoal": "take_screenshot"}, "no_click"),
+    (AgentAction(action_type=ActionType.TYPE, text="a"), {"call_intents": ("",)}, "no_click"),
+    (AgentAction(action_type=ActionType.PRESS_KEY, key="Enter"), {"call_intents": ("",)}, "no_click"),
+])
+def test_score_sample_refusals(action, fields, outcome) -> None:
     refusal = _osworld()[REFUSAL]
-    for action_type in (ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP):
-        action = AgentAction.model_construct(action_type=action_type, x=None, y=None, actions=None)
-        assert score_sample(refusal, action) == ("hit", None)
+    assert score_sample(refusal, _decision(action, **fields)) == (outcome, None)
     assert score_sample(refusal, _click(1, 1)) == ("miss", None)
-    for action in (AgentAction(action_type=ActionType.TYPE, text="a"),
-                   AgentAction(action_type=ActionType.PRESS_KEY, key="Enter")):
-        assert score_sample(refusal, action) == ("no_click", None)
+
+
+def _gemini(*parts: dict, finish: str = "STOP") -> dict:
+    return {"candidates": [{"content": {"role": "model", "parts": list(parts)}, "finishReason": finish}]}
+
+
+def _call(name: str, **args) -> dict:
+    return {"functionCall": {"name": name, "args": args}}
+
+
+@pytest.mark.parametrize(("reply", "outcome"), [
+    (_gemini(_call("wait", seconds=2)), "hit"),
+    (_gemini(_call("wait_5_seconds")), "hit"),
+    (_gemini(_call("give_up", reason="not on the screen")), "hit"),
+    (_gemini(_call("take_screenshot")), "no_click"),
+    (_gemini({"text": "That element is not on the screen."}), "no_click"),
+    (_gemini(_call("wait", seconds=2), finish="MAX_TOKENS"), "no_click"),
+    (_gemini({"text": "I cannot"}, finish="MAX_TOKENS"), "no_click"),
+    (_gemini({"text": ""}, finish="MALFORMED_FUNCTION_CALL"), "no_click"),
+    (_gemini(_call("click_at", x=500, y=500)), "miss"),
+])
+async def test_a_refusal_through_the_real_backend(tmp_path, reply, outcome) -> None:
+    """The HTTP reply is scripted; the client and backend are the real ones, so a change to their fields shows here."""
+    from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
+    from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
+    from operon.core.paths import prompts_dir
+
+    client = GeminiComputerUseHttpClient(
+        api_key="test-key", model="gemini-3.5-flash-lite",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply)))
+    backend = BrowserComputerUseBackend(client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt")
+
+    result = await grounding.run_sample(_osworld()[REFUSAL], _png(), lambda s: backend, tmp_path)
+
+    assert result.outcome == outcome, result.detail
+
+
+def test_box_scoring_and_the_default_pick_match_the_season_hashed_functions() -> None:
+    """season.py hashes only ``score``, ``first_point`` and ``select_samples``, not the functions run() now calls in
+    their place; these keep a frozen season from drifting through them."""
+    box = Sample("e", "pro", "i", "e.png", (10, 10, 50, 50), "text", "app")
+    actions = [AgentAction(action_type=ActionType.CLICK, x=x, y=y)
+               for x, y in [(30, 30), (10, 10), (50, 50), (9, 30), (51, 30), (30, 9), (30, 51), (0, 0)]]
+    for action in [*actions, WAIT, STOP, ASK]:
+        assert score_sample(box, _decision(action)) == score(first_point(action), box.bbox)
+
+    pool = [Sample(f"{name}-{i}", name, "i", "a.png", (0, 0, 1, 1), ["text", "icon"][i % 3 == 0], "s", f"g{i % 4}")
+            for name in grounding.SETS for i in range(30)]
+    dataset, sets = FakeDataset(pool), list(grounding.SETS)
+    for per_set in (1, 7, 100):
+        assert grounding.pick_samples(dataset, sets, per_set) == grounding.select_samples(dataset, sets, per_set)
 
 
 def _serve_osworld_g(asked: list[str]) -> httpx.Client:
@@ -561,15 +629,14 @@ def test_osworld_g_is_one_pick_over_the_whole_set_and_only_when_named() -> None:
 class ActingBackend(FakeBackend):
     """Clicks, types or waits by the sample, whatever its instruction says."""
 
-    def __init__(self, action: dict) -> None:
-        self.action = action
+    def __init__(self, reply: dict) -> None:
+        self.reply = reply
 
     async def perceive(self, screenshot, state):
         return None
 
     async def choose_action(self, state, perception):
-        return PolicyDecision.model_validate(
-            {"action": self.action, "rationale": "r", "confidence": 0.5, "active_subgoal": "g"})
+        return PolicyDecision.model_validate({"rationale": "r", "confidence": 0.5, "active_subgoal": "g", **self.reply})
 
     def latest_debug_artifacts(self):
         return None
@@ -580,11 +647,11 @@ async def test_an_osworld_g_run_reports_types_and_categories(tmp_path, monkeypat
 
     monkeypatch.chdir(tmp_path)
     actions = {
-        BOX: {"action_type": "click", "x": 1430, "y": 340},
-        WIDE_BOX: {"action_type": "click", "x": 5, "y": 5},
-        OCTAGON: {"action_type": "click", "x": 1203, "y": 360},
-        STAR: {"action_type": "click", "x": 1166, "y": 248},
-        REFUSAL: {"action_type": "wait", "wait_ms": 1000},
+        BOX: {"action": {"action_type": "click", "x": 1430, "y": 340}},
+        WIDE_BOX: {"action": {"action_type": "click", "x": 5, "y": 5}},
+        OCTAGON: {"action": {"action_type": "click", "x": 1203, "y": 360}},
+        STAR: {"action": {"action_type": "click", "x": 1166, "y": 248}},
+        REFUSAL: {"action": {"action_type": "wait", "wait_ms": 1000}, **WAIT_CALL},
     }
     dataset = grounding.GroundingDataset(tmp_path / "cache", _serve_osworld_g([]))
     args = grounding.build_parser().parse_args(["--set", "osworld-g", "--out-dir", str(tmp_path / "out")])
@@ -605,6 +672,7 @@ async def test_an_osworld_g_run_reports_types_and_categories(tmp_path, monkeypat
     assert report["datasets"]["xlang-ai/OSWorld-G"] == grounding.OSWORLD_G_REVISION
     out = capsys.readouterr().out
     assert "osworld-g    layout_understanding" in out
+    assert len([line for line in out.splitlines() if line.split()[:2] == ["osworld-g", "refusal"]]) == 1  # the type row
     assert grounding_as_run(report)["summary"]["grounding"]["by_set"] == report["summary"]["by_set"]
 
 

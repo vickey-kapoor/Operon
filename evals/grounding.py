@@ -30,8 +30,9 @@ second request per zoomed sample, on a crop around the first click; the report
 records the zoom setting and its cost.
 
 Outcomes per sample: ``hit``, ``miss`` (clicked outside the target, or clicked on a refusal), ``no_click``
-(the first turn proposed no click) and ``error``. A refusal is a ``hit`` when there is no click and the action waits,
-asks or stops; any other action without a click is ``no_click``. The report (``.var/bench/grounding-<stamp>.json``)
+(the first turn proposed no click) and ``error``. A refusal is a ``hit`` only when there is no click and the model
+declined by a call: it gave up, asked the user, or called wait. A reply in words only or one cut off at its length
+limit declined nothing and is ``no_click``, as the release's Operator script scores a text reply wrong. The report (``.var/bench/grounding-<stamp>.json``)
 gives accuracy per set and target type, and the cost. Spend is capped like the
 live benchmark (``--max-cost-usd`` / ``MAX_RUN_COST_USD``, default $5).
 
@@ -78,7 +79,7 @@ from operon.agent.actions.zoom import zoom_settings
 from operon.core.run_logging import ensure_console_tag, run_log_scope
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
-from operon.models.policy import ActionType, AgentAction
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 
 HF = "https://huggingface.co"
@@ -431,14 +432,28 @@ def _in_polygon(point: tuple[int, int], polygon: tuple[float, ...]) -> bool:
     return inside
 
 
-def score_sample(sample: Sample, action: AgentAction) -> tuple[str, float | None]:
+def _declined(decision: PolicyDecision) -> bool:
+    """Whether the model declined by a call. The backend's action alone cannot say: a reply in words only, a cut-off
+    one and a screenshot request all come out as a wait."""
+    action_type = decision.action.action_type
+    if action_type == ActionType.STOP:  # gave up
+        return True
+    if decision.cut_off:
+        return False
+    if action_type == ActionType.WAIT_FOR_USER:  # asked
+        return True
+    # A wait call: the calls have intents (even ""), and the step is named after the wait.
+    return (action_type == ActionType.WAIT and bool(decision.call_intents)
+            and decision.active_subgoal.split(" ")[0] in ("wait", "wait_5_seconds"))
+
+
+def score_sample(sample: Sample, decision: PolicyDecision) -> tuple[str, float | None]:
     """``score`` of the first click, by the sample's shape."""
-    point = first_point(action)
+    point = first_point(decision.action)
     if sample.shape == "refusal":
         if point is not None:
             return "miss", None
-        declined = action.action_type in (ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP)
-        return ("hit" if declined else "no_click"), None
+        return ("hit" if _declined(decision) else "no_click"), None
     outcome, distance = score(point, sample.bbox)
     if sample.shape == "polygon" and point is not None:
         outcome = "hit" if _in_polygon(point, sample.polygon) else "miss"
@@ -506,7 +521,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         usage = getattr(artifacts, "usage", None)
         point = first_point(decision.action)
         detail = f"{decision.action.action_type.value}: {(decision.rationale or '')[:160]}"
-        outcome, distance = score_sample(sample, decision.action)
+        outcome, distance = score_sample(sample, decision)
     except Exception as exc:  # one broken sample must not end the run
         outcome, distance, detail = "error", None, f"{type(exc).__name__}: {exc}"[:300]
         if usage is None and backend is not None:  # a failed call may still have spent (KAN-543)
@@ -653,7 +668,9 @@ def format_report(summary: dict) -> str:
                 f"{s['error']:>4} {s['accuracy']:>8.1%}")
 
     for set_name, s in summary["by_set"].items():
-        for kind, t in [*s["by_type"].items(), *s.get("by_category", {}).items()]:
+        # The refusal category is the refusal type's row again.
+        categories = [(c, t) for c, t in s.get("by_category", {}).items() if c != "refusal"]
+        for kind, t in [*s["by_type"].items(), *categories]:
             lines.append(row(set_name, kind, t))
         lines.append(row(set_name, "all", s))
     lines.append(row("all", "", summary))

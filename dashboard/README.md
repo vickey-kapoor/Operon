@@ -32,7 +32,8 @@ All dates and times are Chicago time, and a month is a Chicago month.
 A benchmark row opens its page on its main run: **What this run cost** (total, cost per passed task, then the model,
 the grader where there is one, the Google VM, its network and disk, the GitHub machine), then **Score**, then the
 rest, closed: failed tasks, tasks with no score, the parts of a full-list pass and the smaller or earlier runs. A small
-sample has a table of every task, and ScreenSpot-Pro a table of every run. A run in a table opens to its own panel
+sample has a table of every task, and ScreenSpot-Pro a table of every run (with an OSWorld-G
+column only when a listed run has that set). A run in a table opens to its own panel
 (cost first, then its tasks, screenshots and traces). A part that was not saved reads "Not logged", never $0, and the
 total then ends in "+" ("$0.12+"), as does a run with lost calls and a GPT run that did not record lost calls
 (its cost count was too low), unless the run is in the table `lost_calls` (see [Lost model calls](#lost-model-calls)). What

@@ -175,7 +175,7 @@ jobs:
           name: mind2web-grader${{ inputs.artifact_suffix }}
           path: grader-files
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 14
 
   check-grader:
     name: Check the grader works

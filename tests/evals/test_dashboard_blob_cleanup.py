@@ -450,7 +450,7 @@ def test_the_cleanup_job_waits_for_the_import_and_keeps_its_secrets_on_one_step(
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load((root / ".github/workflows/dashboard-data.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"]["blob-cleanup"]
-    assert job["needs"] == "import" and job["if"].startswith("always() && ")
+    assert job["needs"] == ["import", "wrong-step-pictures"] and job["if"].startswith("always() && ")
     assert "env" not in job
     holders = [step for step in job["steps"] if "secrets." in str(step.get("env", {}))]
     assert [step["name"] for step in holders] == ["List (and, only with an approved sha, delete) what nothing needs"]

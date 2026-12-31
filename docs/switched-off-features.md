@@ -71,6 +71,7 @@ Basis: Gemini's 15 tasks cost $0.18 on 2026-12-28 (run 52356994653, switches off
 | `SUBTASK_PLANNER` | A Claude model hands the screen model one subtask at a time. Needs an Anthropic key | KAN-398, or 15 tasks with `sanity.yml`'s planner box ($4 to $7 for all three models, over its $2 cap) | 25 | **Keep until KAN-398** |
 | `BATCH_HINT` | Tells the model it may send several actions at once | 15 tasks; compare steps and cost | 15 | **Keep, test** |
 | `GIVE_UP_LINE` | Tells Claude and GPT how to say "this can't be done" | 15 tasks with Claude or GPT | 15 | **Keep, test** |
+| `EXACT_TASK` | Tells the model to do exactly what the task asks, and nothing more | The 14 OSWorld tasks it is meant to fix plus about 10 that passed, GPT-6.3 Astra, switch on, once. No workflow can run a chosen list of tasks yet, so a small free change is needed first. Needs your OK for that run and its cost | About 24 OSWorld tasks on a top-tier model; about $4 (estimate from KAN-671: about 24 tasks at $0.15 each, that run's average) | **Keep, test.** Keep it on only if more of the 14 pass and none of the 10 breaks for this reason |
 
 ## Cheaper long runs
 

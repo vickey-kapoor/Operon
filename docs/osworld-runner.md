@@ -119,6 +119,11 @@ its done back, at most twice a run. The check makes no model call of its own, bu
 steps, which cost money. It works with Gemini or `--model`, and with hybrid, the done check, the running plan and a
 planner. Cell and label: `· done proof`. A run with it saves no replay recordings.
 
+Exact task (KAN-671): off by default. `--exact-task on` (workflow input `exact_task`, no batch word) sets
+`OPERON_EXACT_TASK=on`: one line in the model's instructions says to do what the task asks and nothing more. It works
+with Gemini or `--model`, also on the full list (`evals.osworld_full`), where runs with and without it are never
+joined; an older report counts as off. Label: `· exact task`. A run with it saves no replay recordings.
+
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
 both run the same commit; a repeated cell is refused, so each pair is its own batch and that day's one paid run. The
 pair's caps add up to $16, above the $10 default batch cap, so start it by hand with the

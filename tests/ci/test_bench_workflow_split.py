@@ -40,7 +40,7 @@ INPUTS = {
     "waa-bench.yml": {"task", "limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps", "model", "gemini_model", "done_check",
                       "dry_run"},
     "osworld-full-bench.yml": {"part", "resume_run_ids", "limit", "max_cost_usd", "max_minutes", "max_steps", "model",
-                               "gemini_model", "done_check", "dry_run", "machines"},
+                               "gemini_model", "done_check", "exact_task", "dry_run", "machines"},
 }
 FULL = "osworld-full-bench.yml"
 NAMES = {"osworld-v2-bench.yml": "Run OSWorld 2.0 test tasks (own VM)",
@@ -91,7 +91,7 @@ def test_osworld_bench_holds_only_osworld() -> None:
     assert wf["name"] == "Run OSWorld test tasks (own VM)"
     assert set(wf["jobs"]) == {"check", "start-vm", "bench", "cancel-if-start-failed", "stop-vm", "publish-videos"}
     both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner",
-            "done_proof", "dry_run"}
+            "done_proof", "exact_task", "dry_run"}
     dispatch = wf[True]["workflow_dispatch"]["inputs"]
     called = wf[True]["workflow_call"]
     # KAN-507: the per-task cap is for a run started by hand; no batch cell has it.
@@ -237,6 +237,7 @@ def test_each_vm_job_waits_for_the_check_only_and_runs_main(file: str, job: str)
     # Only OSWorld has the hybrid, running plan and planner switches and the batch cells' artifact names.
     assert ("RUNNING_PLAN" in json.dumps(spec)) is ("PLANNER" in json.dumps(spec)) is (file == OSWORLD)
     assert ("DONE_PROOF" in json.dumps(spec)) is (file == OSWORLD)
+    assert ("EXACT_TASK" in json.dumps(spec)) is (file in (OSWORLD, FULL))
     assert ("HYBRID" in json.dumps(spec)) is ("artifact_suffix" in json.dumps(spec)) is (file == OSWORLD)
 
 
@@ -373,9 +374,9 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     expected = {"LIMIT": "limit", "ONLY": "only", "MAX_COST": "max_cost_usd", "MAX_STEPS": "max_steps",
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
     expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner",
-                                "DONE_PROOF": "done_proof"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
+                                "DONE_PROOF": "done_proof", "EXACT_TASK": "exact_task"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
                      "waa-bench.yml": {"TASK": "task"},
-                     FULL: {"PART": "part", "MAX_MINUTES": "max_minutes", "MACHINES": "machines"}}[file])
+                     FULL: {"PART": "part", "MAX_MINUTES": "max_minutes", "MACHINES": "machines", "EXACT_TASK": "exact_task"}}[file])
     if file == FULL:
         del expected["ONLY"]
     if file in (OSWORLD, "waa-bench.yml"):
@@ -440,7 +441,8 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
 
 # The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.
 FULL_GOOD = {"PART": "1/24", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
-             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off", "MACHINES": "1"}
+             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off", "MACHINES": "1",
+             "EXACT_TASK": "off"}
 FULL_LIST = json.loads((ROOT / "evals" / "osworld_full.json").read_text(encoding="utf-8"))
 
 
@@ -460,7 +462,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     assert {k: v["default"] for k, v in inputs.items()} == {
         "part": "1/4", "resume_run_ids": "", "limit": "5", "max_cost_usd": "2", "max_minutes": "840",
         "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.5-flash-lite", "done_check": "off",
-        "dry_run": "false", "machines": "1"}
+        "exact_task": "off", "dry_run": "false", "machines": "1"}
     assert inputs["machines"]["options"] == ["1", "2", "4", "8"]
     cap = inputs["max_cost_usd"]["description"]
     assert "up to N tasks" in cap
@@ -481,7 +483,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     {"PART": ""}, {"PART": "1"}, {"PART": "0/4"}, {"PART": "5/4"}, {"PART": "1/25"}, {"PART": "1/4/2"},
     {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
     {"MAX_COST": "0"}, {"MAX_COST": "-1"}, {"MAX_COST": "nan"}, {"MAX_COST": "1.2.3"}, {"MAX_MINUTES": "44"},
-    {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"},
+    {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"}, {"EXACT_TASK": "maybe"},
     {"MODEL": "claude-sonnet-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])

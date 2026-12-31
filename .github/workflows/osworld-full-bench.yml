@@ -61,6 +61,11 @@ on:
         type: choice
         default: "off"
         options: ["off", "on"]
+      exact_task:
+        description: "OPERON_EXACT_TASK (KAN-671): the model is told to do what the task asks and nothing more. It changes the prompt; runs with and without it are never joined"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
       dry_run:
         description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call"
         type: choice
@@ -172,6 +177,7 @@ jobs:
       MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
+      EXACT_TASK: ${{ inputs.exact_task }}
       MACHINES: ${{ inputs.machines }}
     outputs:
       runner_label: ${{ steps.label.outputs.label }}
@@ -196,6 +202,7 @@ jobs:
           case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac
           if ! { [ "$MAX_MINUTES" -ge 45 ] && [ "$MAX_MINUTES" -le 870 ]; }; then echo "::error::max_minutes must be from 45 to 870"; exit 1; fi
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$EXACT_TASK" in (on | off) ;; (*) echo "::error::exact_task must be on or off"; exit 1;; esac
           case "$MACHINES" in (1 | 2 | 4 | 8) ;; (*) echo "::error::machines must be 1, 2, 4 or 8"; exit 1;; esac
           if [ "$MACHINES" != 1 ] && [ "$PART" != "1/4" ]; then echo "::error::With machines above 1 the whole list is split: leave part at 1/4"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
@@ -214,7 +221,7 @@ jobs:
       - name: Check there is a task of this part left to run
         if: inputs.machines == '1'
         run: |
-          args=(run --list --part "$PART" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --model "$MODEL")
+          args=(run --list --part "$PART" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK" --model "$MODEL")
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           for report in "$RUNNER_TEMP"/resume/*.json; do
@@ -229,7 +236,7 @@ jobs:
         id: parts
         if: inputs.machines != '1'
         run: |
-          args=(split --machines "$MACHINES" --max-cost-usd "$MAX_COST" --limit "$LIMIT" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --model "$MODEL")
+          args=(split --machines "$MACHINES" --max-cost-usd "$MAX_COST" --limit "$LIMIT" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK" --model "$MODEL")
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           for report in "$RUNNER_TEMP"/resume/*.json; do
             if [ -f "$report" ]; then args+=(--resume "$report"); fi
@@ -288,6 +295,7 @@ jobs:
       MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
+      EXACT_TASK: ${{ inputs.exact_task }}
       OPERON_TEST_SAFE_MODE: "false"
       PART: ${{ inputs.part }}
       RESUME: ${{ inputs.resume_run_ids }}
@@ -336,7 +344,7 @@ jobs:
           fi
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
           args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$minutes"
-                --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK"
+                --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
@@ -399,6 +407,7 @@ jobs:
       MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
+      EXACT_TASK: ${{ inputs.exact_task }}
       OPERON_TEST_SAFE_MODE: "false"
       PART: ${{ matrix.part }}
       RESUME: ${{ inputs.resume_run_ids }}
@@ -440,7 +449,7 @@ jobs:
           if [ "$minutes" -gt 290 ]; then minutes=290; fi
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
           args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$minutes"
-                --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK"
+                --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi

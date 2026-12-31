@@ -279,7 +279,7 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     assert _workflow("osworld-v2-bench.yml")["name"] in listed and _workflow("waa-bench.yml")["name"] in listed
     assert _workflow("osworld-full-bench.yml")["name"] in listed
     assert "Run browser test tasks (engine)" not in listed and "Run desktop test tasks (engine)" not in listed
-    downloads = [ln for ln in (WORKFLOWS / "dashboard-data.yml").read_text(encoding="utf-8").splitlines() if "gh run download" in ln and "--pattern" in ln]
+    downloads = [ln for step in dashboard["jobs"]["import"]["steps"] if "run" in step for ln in step["run"].splitlines() if "gh run download" in ln and "--pattern" in ln]
     assert len(downloads) == 2
     assert all("--pattern 'osworld-report*'" in ln for ln in downloads)
     assert _workflow("mind2web.yml")["name"] == "Run Online-Mind2Web web tasks (engine)"
@@ -336,7 +336,7 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
 def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
     wf = _workflow("osworld-bench.yml")
     assert set(wf[True]) == {"workflow_dispatch", "workflow_call"}
-    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "done_proof", "artifact_suffix", "publish_videos", "dry_run"}
+    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "done_proof", "exact_task", "artifact_suffix", "publish_videos", "dry_run"}
     assert wf["concurrency"]["group"] == "gcp-osworld-vm"
 
 
@@ -617,7 +617,7 @@ def _check_step(name: str, cwd: Path | None = None, **env: str) -> subprocess.Co
     steps = _workflow("osworld-bench.yml")["jobs"]["check"]["steps"]
     script = next(step["run"] for step in steps if step.get("name") == name)
     inputs = {"LIMIT": "5", "ONLY": "", "MAX_COST": "3", "MAX_STEPS": "50", "DONE_CHECK": "off", "HYBRID": "off",
-              "RUNNING_PLAN": "off", "PLANNER": "", "DONE_PROOF": "off", "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "GITHUB_OUTPUT": "/dev/null", **env}
+              "RUNNING_PLAN": "off", "PLANNER": "", "DONE_PROOF": "off", "EXACT_TASK": "off", "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "GITHUB_OUTPUT": "/dev/null", **env}
     return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},
                           cwd=cwd or Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60,
                           check=False)
@@ -676,6 +676,7 @@ def test_the_osworld_workflow_stops_hybrid_before_the_vm_starts_without_kan_273(
     {"MAX_COST": "."}, {"MAX_COST": "1.2.3"}, {"MAX_COST": "nan"}, {"MAX_COST": "-1"}, {"MAX_COST": "2; echo x"},
     {"ONLY": "abc-WOS"}, {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"DONE_CHECK": ""},
     {"HYBRID": "bogus"}, {"HYBRID": ""}, {"RUNNING_PLAN": "maybe"}, {"RUNNING_PLAN": ""},
+    {"EXACT_TASK": "maybe"}, {"EXACT_TASK": ""},
     {"DONE_PROOF": "maybe"}, {"DONE_PROOF": ""},
     {"PLANNER": "claude-sonnet-5"}, {"PLANNER": "openai-computer-use"},
     {"PLANNER": "claude-opus-5-5", "RUNNING_PLAN": "on"}, {"MODEL": "claude-sonnet-5"}, {"MODEL": "gemini"},
@@ -705,7 +706,7 @@ def test_the_osworld_check_job_accepts_every_value_a_batch_cell_can_pass() -> No
         env = {"LIMIT": row["limit"], "ONLY": row["only"], "MAX_COST": row["cap"], "MAX_STEPS": row["steps"],
                "MODEL": row["model"], "OSWORLD_GEMINI_MODEL": row["gemini_model"] or bench_runner.DEFAULT_GEMINI_MODEL,
                "DONE_CHECK": row["done_check"], "HYBRID": row["hybrid"], "RUNNING_PLAN": row["running_plan"],
-               "PLANNER": row["planner"], "DONE_PROOF": row["done_proof"]}
+               "PLANNER": row["planner"], "DONE_PROOF": row["done_proof"], "EXACT_TASK": "off"}
         for step in ("Check the inputs", "Check a hybrid run can use the OSWorld tool runner",
                      "Size the bench job's timeout"):
             done = _check_step(step, **env)

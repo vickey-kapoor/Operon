@@ -52,6 +52,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # --running-plan on (default off; batch word `running_plan`, workflow input running_plan) sets OPERON_RUNNING_PLAN=on (KAN-516).
 # --planner claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (default none; batch word `planner=<id>`, workflow input planner) sets OPERON_SUBTASK_PLANNER=on and OPERON_SUBTASK_PLANNER_MODEL (KAN-516): needs ANTHROPIC_API_KEY and spends Anthropic credits (need Vickey's cost OK); not with --running-plan on; no recordings for either.
 # --done-proof on (default off; batch word `doneproof`, workflow input done_proof) sets OPERON_DONE_PROOF=on (KAN-541): a free check of the model's done. No model call of its own, but sent-back dones make extra steps; no recordings.
+# --exact-task on (default off; no batch word; workflow input exact_task, also on the full list) sets OPERON_EXACT_TASK=on (KAN-671): one line in the model's instructions; no recordings.
 # --model (empty = Gemini) runs Claude or GPT through the KAN-168 model adapter (OPERON_DESKTOP_BACKEND=model); they spend Anthropic/OpenAI credits: need Vickey's cost OK (about $3-6 per 25 tasks per model). Batch cell: osworld model=<profile>
 
 # Windows Agent Arena subset (KAN-184; 25 fixed tasks in evals/waa_subset.json, scored by WAA's own evaluator):
@@ -189,6 +190,7 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 # --blob) runs the dry run at its end, leaving the runs it just wrote alone; the committed-reports backfill, a by-hand import with
 # screens unticked and a local import without --blob-cleanup run none. It deletes only while the repository variable OPERON_BLOB_AUTO_CLEANUP is "on" (then never when over 10%
 # and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
+# Wrong-step pictures (KAN-682; free): the same workflow by hand with wrong_step_run_ids=<reviewed OSWorld run ids>
 ```
 
 ## OSWorld full list (KAN-524)

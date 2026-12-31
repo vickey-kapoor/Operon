@@ -338,9 +338,13 @@ def step_actions(row: dict[str, Any]) -> list[str]:
 
 
 def final_answer(row: dict[str, Any]) -> str | None:
-    """``bench_runner.final_answer``, with older runs' stand-in rationales blanked."""
+    """``bench_runner.final_answer``, with older runs' stand-in rationales blanked. A done that a check sent back is no
+    answer: the run went on (KAN-491)."""
+    from operon.agent.done_proof import sent_back
     from operon.api.legacy_rationale import shown_rationale
 
+    if sent_back(row.get("verification_result")):
+        return None
     return bench_runner.final_answer(row, shown_rationale)
 
 

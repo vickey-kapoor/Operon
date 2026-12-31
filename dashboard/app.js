@@ -121,9 +121,9 @@ function harnessSuffix(name, harness) {
   if (limits) return `${harnessSuffix(name, limits[1])} · ${limits[2]} steps, $${limits[3]} a task`;
   if (harness === "thin-own") return `${name} · thin, own done`;
   // OSWorld's switches, in the order evals/dashboard.py writes them.
-  const thin = /^thin(-password)?(-hybrid)?(-plan)?(?:-planner-(.+?))?(-doneproof)?(-donecheck)?$/.exec(harness || "");
+  const thin = /^thin(-password)?(-hybrid)?(-plan)?(?:-planner-(.+?))?(-exacttask)?(-doneproof)?(-donecheck)?$/.exec(harness || "");
   if (!thin) return name;
-  const [, password, hybrid, plan, planner, doneProof, doneCheck] = thin;
+  const [, password, hybrid, plan, planner, exactTask, doneProof, doneCheck] = thin;
   const parts = ["thin"];
   if (password) parts.push("password line");
   if (hybrid) parts.push("with tools and structure");
@@ -132,6 +132,7 @@ function harnessSuffix(name, harness) {
     const known = typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, planner);
     parts.push(`planner ${known ? PROFILE_NAMES[planner] : planner}`);
   }
+  if (exactTask) parts.push("exact task");
   if (doneProof) parts.push("done proof");
   if (doneCheck) parts.push("done check");
   return `${name} · ${parts.join(", ")}`;
@@ -271,8 +272,8 @@ function rowOutcome(run, t) {
   return taskOutcome(t);
 }
 
-// A run with the default setup: pixels, with no plan, planner, done proof or done check.
-const isDefaultSetup = (run) => !/-(hybrid|plan|doneproof|donecheck)/.test((run.config || {}).harness_profile || "");
+// A run with the default setup: pixels, with no plan, planner, exact-task line, done proof or done check.
+const isDefaultSetup = (run) => !/-(hybrid|plan|exacttask|doneproof|donecheck)/.test((run.config || {}).harness_profile || "");
 // The scored run that stands for a model or a benchmark, of runs newest first: its newest day's default setup, else
 // its newest.
 function mainOf(scored) {
@@ -432,7 +433,7 @@ function passRun({ parts, rows, brokeDown, cut }) {
     const have = best.get(t.task);
     if (isScored(t) && (!have || have.outcome !== "success")) best.set(t.task, t);
   }
-  const merged = [...best.values()].map((t) => ({ ...t, run_key: key }));
+  const merged = [...best.values()].map((t) => ({ ...t, part_key: t.run_key, run_key: key }));
   const listed = parts.map((r) => listCount(r).listed).find((n) => n !== null) ?? null;
   const summary = { tasks: listed, success: merged.filter((t) => t.outcome === "success").length };
   for (const field of ["cost_usd", "judge_cost_usd", "gpu_cost_usd"]) {
@@ -707,8 +708,9 @@ function setupExtras(run) {
   if (harness.includes("-password")) parts.push("password line");
   if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
-  const planner = /-planner-(.+?)(?=-doneproof|-donecheck|-\d+steps|$)/.exec(harness);
+  const planner = /-planner-(.+?)(?=-exacttask|-doneproof|-donecheck|-\d+steps|$)/.exec(harness);
   if (planner) parts.push(`planner ${Object.hasOwn(PROFILE_NAMES, planner[1]) ? PROFILE_NAMES[planner[1]] : planner[1]}`);
+  if (harness.includes("exacttask")) parts.push("exact task");
   if (harness.includes("doneproof")) parts.push("done proof");
   if (harness.includes("donecheck")) parts.push("done check");
   const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);
@@ -1180,12 +1182,20 @@ function failedByApp(rows) {
     [...apps].sort((a, b) => b[1].length - a[1].length || appName(a[0]).localeCompare(appName(b[0])))
       .map(([name, ids]) => [appName(name), String(ids.length), el("span", { class: "soft small" }, ids.join(", "))]), null, "ids");
 }
-// One failed task under its reason.
+// One failed task under its reason, with the pictures of the step where it went wrong once its part's report is in.
 function reasonTask({ row, found }) {
-  return el("div", { class: "task" },
+  const node = el("div", { class: "task" },
     el("span", { class: "name" }, `${shortId(row.task)} · ${appName(row.category)}`, found ? under(found.note) : null),
     found ? el("span", { class: "pill" }, [found.step ? `Step ${found.step}` : null, found.sure ? "Sure" : "Not sure"]
       .filter(Boolean).join(" · ")) : null);
+  if (found && found.step && row.part_key) {
+    loadReport({ key: row.part_key }).then((report) => {
+      const result = report.results.find((r) => r.task === row.task && (r.attempt || 1) === (row.attempt || 1));
+      const shots = result ? stepShots(result).filter((s) => s.step === found.step) : [];
+      if (shots.length) node.append(el("div", { class: "filmstrip" }, shots.map((s) => stepFigure(row.task, s))));
+    }, () => {});
+  }
+  return node;
 }
 // A pass's failed tasks by why they failed, each reason a closed section.
 function reasons(pass, failed) {
@@ -1578,10 +1588,20 @@ function thumb(url, label) {
     el("img", { src: url, alt: label, loading: "lazy" }));
 }
 
+// The step screens of a task result that may be shown; `when` only for a before or after picture.
+function stepShots(r) {
+  return (Array.isArray(r.step_screenshots) ? r.step_screenshots : [])
+    .map((s) => ({ step: s.step, when: s.when === "before" || s.when === "after" ? s.when : null, url: safeUrl(s.url) }))
+    .filter((s) => s.url);
+}
+function stepFigure(task, s) {
+  const when = s.when ? `, ${s.when}` : "";
+  return el("figure", {}, thumb(s.url, `${task}, step ${s.step}${when}`), el("figcaption", {}, `Step ${s.step}${when}`));
+}
+
 // One task of a run: a line, opening to its step screens and trace when it has them.
 function taskRow(r) {
-  const steps = (Array.isArray(r.step_screenshots) ? r.step_screenshots : [])
-    .map((s) => ({ step: s.step, url: safeUrl(s.url) })).filter((s) => s.url);
+  const steps = stepShots(r);
   const trace = safeUrl(r.trace_url);
   const screen = safeUrl(r.screenshot_url);
   const facts = [r.category, r.steps == null ? null : `${r.steps} steps`, r.seconds == null ? null : `${r.seconds} s`, r.stop_reason]
@@ -1591,7 +1611,7 @@ function taskRow(r) {
   if (!steps.length && !trace && !screen) return el("div", { class: "task" }, ...main);
   return el("details", { class: "task-fold" }, el("summary", { class: "task" }, ...main),
     el("div", { class: "filmstrip" },
-      steps.map((s) => el("figure", {}, thumb(s.url, `${r.task}, step ${s.step}`), el("figcaption", {}, `Step ${s.step}`))),
+      steps.map((s) => stepFigure(r.task, s)),
       screen ? el("figure", {}, thumb(screen, `${r.task}, final screen`), el("figcaption", {}, "Final")) : null),
     trace ? el("a", { href: trace, class: "small" }, "Download the full trace (.zip)") : null);
 }

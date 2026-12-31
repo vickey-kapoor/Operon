@@ -12,7 +12,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import bench_runner, osworld, osworld_full, osworld_v2, waa
+from evals import (
+    bench_runner,
+    osworld,
+    osworld_full,
+    osworld_v2,
+    practice_desktop,
+    sanity,
+    waa,
+)
 
 
 def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
@@ -619,7 +627,8 @@ def test_kan_515_an_osworld_run_of_only_errors_exits_1_with_its_report_saved(tmp
 def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> None:
     """The OSWorld 2.0 child calls ``run_suite`` and must hand its report back with 0."""
     args = argparse.Namespace(out=str(tmp_path), done_check="off", model="", gemini_model="", max_cost_usd=0.0,
-                              hybrid="off", running_plan="off", planner="", done_proof="off")
+                              hybrid="off", running_plan="off", planner="", done_proof="off",
+                              exact_task="off")
 
     def run_task(env, task, **_):
         return bench_runner.error_result(task, "setup error: x", "RuntimeError: x")
@@ -737,6 +746,26 @@ def test_main_gives_the_task_the_switches_labels_them_and_records_only_plain_run
     report = _read_report(tmp_path)
     assert (report["running_plan"], report["planner"], report["done_proof"]) == fields and report["label"] == label
     assert bool(recorded) is (not argv)
+
+
+@pytest.mark.parametrize("argv", [[], ["--exact-task", "on"]], ids=["off", "on"])
+def test_the_exact_task_switch_reaches_the_task_labels_the_run_and_records_nothing_when_on(tmp_path, monkeypatch,
+                                                                                           argv) -> None:
+    on = bool(argv)
+    monkeypatch.setenv("OPERON_EXACT_TASK", "on")  # never inherited
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
+    recorded = []
+    monkeypatch.setattr(osworld, "save_recordings", lambda *a, **kw: recorded.append(kw) or 0)
+    code, seen = _hybrid_main(tmp_path, monkeypatch, argv)
+    assert code == 0 and [env["OPERON_EXACT_TASK"] for env in seen["envs"]] == ["on" if on else "off"]
+    report = _read_report(tmp_path)
+    assert report["exact_task"] is on and report["label"].endswith(" · exact task" if on else "· OSWorld")
+    assert bool(recorded) is (not on)
+
+
+def test_only_the_osworld_lists_have_the_exact_task_switch() -> None:
+    assert [spec.exact_task for spec in (osworld.SPEC, osworld_full.SPEC, osworld_v2.SPEC, waa.SPEC, sanity.SPEC,
+                                         practice_desktop.SPEC)] == [True, True, False, False, False, False]
 
 
 @pytest.mark.parametrize(("argv", "key", "message"), [

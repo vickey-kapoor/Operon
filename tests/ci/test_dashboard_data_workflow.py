@@ -218,3 +218,53 @@ def test_the_sanity_workflows_name_is_the_same_wherever_it_is_followed() -> None
     followed = ON["workflow_run"]["workflows"]
     skipped = re.findall(r"github\.event\.workflow_run\.name != '([^']+)'", WF.read_text(encoding="utf-8"))
     assert name in followed and skipped == [name]
+
+
+def test_the_wrong_step_pictures_are_by_hand_with_secrets_on_one_step_and_cleanup_waits() -> None:
+    assert ON["workflow_dispatch"]["inputs"]["wrong_step_run_ids"]["default"] == ""
+    job = DOC["jobs"]["wrong-step-pictures"]
+    assert job["needs"] == "import"
+    assert job["if"] == "always() && github.event_name == 'workflow_dispatch' && inputs.wrong_step_run_ids != ''"
+    assert job["permissions"] == {"contents": "read", "actions": "read"} and "env" not in job
+    holders = [step["name"] for step in job["steps"] if "secrets." in str(step)]
+    assert holders == ["Save the pictures"]
+    checkout, uv = job["steps"][0], job["steps"][1]
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    assert uv["uses"].startswith("astral-sh/setup-uv@") and uv["with"] == {"enable-cache": False}
+    assert "wrong-step-pictures" in DOC["jobs"]["blob-cleanup"]["needs"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow step in bash")
+def test_one_run_that_fails_does_not_stop_the_other_pictures(tmp_path: Path) -> None:
+    step = next(s for s in DOC["jobs"]["wrong-step-pictures"]["steps"] if s.get("name") == "Save the pictures")
+    assert "${{" not in step["run"]
+    (tmp_path / "bin").mkdir()
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    gh, python = tmp_path / "bin" / "gh", tmp_path / ".venv" / "bin" / "python"
+    gh.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "$1" = api ]; then\n'
+        '  case "$2 $4" in\n'
+        '    */8" .head_branch") echo other ;;\n'
+        '    *" .head_branch") echo main ;;\n'
+        '    */9" .head_repository.full_name") echo someone/r ;;\n'
+        '    *) echo "$GITHUB_REPOSITORY" ;;\n'
+        '  esac\n'
+        'else mkdir -p "${@: -1}"; fi\n',
+        encoding="utf-8",
+    )
+    python.write_text('#!/usr/bin/env bash\necho "${@: -1}" >> calls\n[ "${@: -1}" != 7 ]\n', encoding="utf-8")
+    gh.chmod(0o755)
+    python.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
+        "GITHUB_REPOSITORY": "o/r", "DEFAULT_BRANCH": "main", "DATABASE_URL": "x", "BLOB_READ_WRITE_TOKEN": "y",
+        "RUN_IDS": "7 8 9 1x * 10",
+    }
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, cwd=tmp_path, capture_output=True, text=True,
+                          timeout=60, check=False)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert (tmp_path / "calls").read_text(encoding="utf-8").split() == ["7", "10"]
+    for run_id in ("7", "8", "9"):
+        assert f"Run {run_id} is not" in done.stdout or f"pictures of run {run_id}" in done.stdout
+    assert list((tmp_path / "rt" / "wrong-step").iterdir()) == []

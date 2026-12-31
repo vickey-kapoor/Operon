@@ -22,7 +22,7 @@ session and subagent): read it when you build a story. It adds what used to live
 - Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
   same tests. GitHub also does it for free: the PR's own `ci.yml` run covers every free job (Linux and Windows
-  tests, lint, types, browser and desktop e2e).
+  tests, lint, types, browser and desktop e2e), except on a docs-only PR (`tests/docs_only.sh`).
 - Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
   any benchmark in the session. CI runs them for $0. "Never open a PR with failing tests" refers to the tests run in the
   session.
@@ -44,7 +44,7 @@ session and subagent): read it when you build a story. It adds what used to live
    every changed test must fail on main's code. Put the lesson in the lesson file for the code it is about (listed in the root `CLAUDE.md`, "Lessons"; or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
 4. **Real $0 check.** Run lint, types and the touched tests in the session, push, and open the PR as a draft straight
    away. The PR's own `ci.yml` run is the check: link that run (or one of its jobs, e.g. "Browser end to end (Chromium)"
-   or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
+   or "Desktop (Linux container)") on the "Real check:" line (on a docs-only PR those two jobs run nothing: `docs/real-check.md`). Do not also dispatch `ci.yml` on the branch: it repeats
    the same jobs. Dispatch on a branch only when there is no PR, or no PR run for the head. Each new commit gets its
    own PR run, and the "Real check:" link must be updated to it.
 5. **Fill in the draft PR, then hand it over** once that run is green. The builder never marks it ready: Operon reviewer does, after its own check

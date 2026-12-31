@@ -263,9 +263,9 @@ async def test_a_live_view_correction_keeps_a_queued_message(monkeypatch, tmp_pa
     monkeypatch.setattr(ws_stream, "_control_loop", lambda: None)
     monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
     monkeypatch.setattr(ws_stream, "_stream", lambda: SimpleNamespace(active_run_id=run_id))
-    await ws_stream._handle_control({"type": "override", "hint": ""})  # an empty hint clears the correction only
+    await ws_stream._handle_control({"type": "override", "run_id": run_id, "hint": ""})  # an empty hint clears the correction only
     assert control.peek_person_note(run_id) == "keep it short"
-    await ws_stream._handle_control({"type": "override", "hint": "go left"})
+    await ws_stream._handle_control({"type": "override", "run_id": run_id, "hint": "go left"})
     assert control.peek_override_hint(run_id) == "go left"
     assert control.peek_person_note(run_id) == "keep it short"
 

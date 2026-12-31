@@ -23,6 +23,7 @@ from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
 from operon.models.usage import ModelUsage
 from tests.agent.test_trust_gate_resume import PURCHASE, _executed_types, _loop
+from tests.fixtures.screens import png, screen
 
 FITS = json.dumps({"fits": True, "reason": "buying is what was asked"})
 NO_FIT = json.dumps({"fits": False, "reason": "the task never asked to buy anything"})
@@ -59,7 +60,7 @@ def _setup(monkeypatch, tmp_path: Path, actions, checker, *, mode="auto", flag="
     loop, execute, state = _loop(monkeypatch, actions)
     state.permission_mode = mode
     shot = tmp_path / "screen.png"
-    shot.write_bytes(b"png")
+    shot.write_bytes(png(screen()))  # readable: an approved action is compared with it (KAN-538)
     loop.capture_service.capture = AsyncMock(
         return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png")
     )
@@ -565,6 +566,26 @@ async def test_the_checker_line_tells_filling_a_field_from_submitting_it(monkeyp
     assert "Enter" not in _approval_text(filled, [filled])
 
 
+async def test_each_calls_intent_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:
+    # KAN-551: the gate judged these words, so the checker sees them, each as one quoted line.
+    from types import SimpleNamespace
+
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(FITS))
+    seen: list[str] = []
+
+    async def capture(_intent, action_text, _shot, *_later):
+        seen.append(action_text)
+        return intent_check.IntentCheckResult("fits")
+
+    monkeypatch.setattr(loop, "_run_intent_check", capture)
+    decision = SimpleNamespace(action=PURCHASE, rationale="", call_intents=("Click the Send button", "", "Then\nsave"))
+    await loop._intent_check_pause(
+        "run-1", state, decision, [PURCHASE], frame=None, step_index=None, current_url=None
+    )
+
+    assert seen[0].endswith('each is one quoted line): "Click the Send button" | "Then\\nsave"')
+
+
 async def test_the_plan_doing_now_line_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:
     from types import SimpleNamespace
 
@@ -681,7 +702,7 @@ def _structure_loop(monkeypatch, tmp_path: Path, actions, checker):
     loop, state, run_root = structure_loop(monkeypatch, actions, backend, mode="auto")
     loop._trust_gate = TrustGate(enabled=True, confirm=("transfer funds",))
     shot = tmp_path / "screen.png"
-    shot.write_bytes(b"png")
+    shot.write_bytes(png(screen()))  # readable: an approved action is compared with it (KAN-538)
     loop.capture_service.capture = AsyncMock(
         return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png")
     )

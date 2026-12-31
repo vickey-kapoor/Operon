@@ -32,17 +32,22 @@ action names no target, the text read under the click or a button the model's st
 reason names (quoted or marked up, "... button / link / option / icon", "button labeled
 ...", or straight after a click verb; each line is also judged on its own; for keys, only
 Enter or Return, alone or in a combination). Typed values are never judged by this rule. A
-custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule. Under
-computer use a click has no name, so by default this depends on the model's stated
-reason unless ``OPERON_CLICK_TEXT`` is on.
+custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule, not the risk
+categories (their own setting). Under computer use a click has no name, so by default this
+depends on the model's words (its stated reason and, for Gemini, each call's ``intent``)
+unless ``OPERON_CLICK_TEXT`` is on. A GPT click carries no words of its own, and a Claude or
+open-weight reply may have none, so such a click is caught only when the reply's text names
+the button.
 
 Config:
     OPERON_TRUST_CATEGORIES     on | off        named risk categories (payment, send, delete,
                                                  account, install, login, irreversible_submit) matched on word boundaries
                                                  against a clicked element's short label; with no
-                                                 label, only a quoted target or a multi-word risk
-                                                 phrase in the model's stated reason;
-                                                 default off (KAN-103)
+                                                 label, only a quoted target, a multi-word risk
+                                                 phrase or an unquoted button name ("the Send
+                                                 button", "click Delete all", "the button
+                                                 labeled Send") in the model's words;
+                                                 default on, off on a benchmark run (KAN-103, KAN-551)
     OPERON_TRUST_CATEGORY_LIST  comma-separated  categories to enforce (default all seven)
     OPERON_TRUST_GATE          on | off        master switch (default on)
     OPERON_TRUST_DENY           comma-separated  phrases that block (default none)
@@ -109,7 +114,7 @@ class TrustResult:
     always: bool = False
 
 
-# Named risk categories (KAN-103, ``OPERON_TRUST_CATEGORIES``, default off). Each phrase is
+# Named risk categories (KAN-103, ``OPERON_TRUST_CATEGORIES``, default on since KAN-551). Each phrase is
 # matched case-insensitively on WORD BOUNDARIES, so "pay" hits "Pay now" but not "Payday",
 # "Payments history" or "Resend code". Dict order is the match priority.
 RISK_CATEGORIES: dict[str, tuple[str, ...]] = {
@@ -250,7 +255,8 @@ _QUOTED = re.compile(
 
 def match_reason_category(reason: str, categories: tuple[str, ...]) -> tuple[str, str]:
     """``(category, phrase)`` for the model's stated reason when it names a risky target:
-    first a quoted target phrase (judged like a label), else a multi-word risk phrase."""
+    first a quoted target phrase (judged like a label), else a multi-word risk phrase, else
+    an unquoted button name (``_unquoted_category``, KAN-551)."""
     lowered = reason.lower().strip()
     if not lowered:
         return "", ""
@@ -261,6 +267,54 @@ def match_reason_category(reason: str, categories: tuple[str, ...]) -> tuple[str
     for name, pattern in _REASON_PATTERNS.items():
         if name in categories and (found := pattern.search(lowered)):
             return name, found.group(0)
+    return _unquoted_category(reason, categories)
+
+
+def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]:
+    """``(category, phrase)`` when a category phrase STARTS ``label`` and it is short enough to
+    be a button name, else ``("", "")``. A label that runs over the end of a sentence or holds
+    "the" or "then" is prose ("post title, then the back" button), not a name."""
+    words = label.split(" ")
+    if len(words) > _MAX_LABEL_WORDS or "the" in words or "then" in words:
+        return "", ""
+    if any(word.endswith(tuple(_TRAILING_PUNCTUATION)) for word in words[:-1]):
+        return "", ""
+    for name, pattern in _CATEGORY_PATTERNS.items():
+        if name in categories and (found := pattern.match(label)):
+            return name, found.group(0)
+    return "", ""
+
+
+def _unquoted_labels(lowered: str) -> Iterator[tuple[int, str]]:
+    """``(start, label)`` for each unquoted button name one squeezed line may hold: the words
+    right before "button", "icon", "option", "menu item" or "menu entry" (not "link"), the words
+    after "button labeled" / "button that says" (and the like; again not "link"), and the words
+    straight after a click verb with no article between ("click Delete all"), unless it is a
+    link's name."""
+    for found in _CONTROL_WORD.finditer(lowered):
+        for label in _labels_before(lowered, found.start()):
+            yield found.start() - len(label), label
+    for found in _BUTTON_CALLED.finditer(lowered):
+        if not found.group(0).startswith("link"):
+            for label in _labels_from(lowered, found.end()):
+                yield found.end(), label
+    for found in _BARE_CLICK_VERB.finditer(lowered):
+        begin = found.end()
+        for label in _labels_from(lowered, begin):
+            if not label.endswith(" link") and not _LINK_NEXT.match(lowered, begin + len(label)):
+                yield begin, label
+
+
+def _unquoted_category(reason: str, categories: tuple[str, ...]) -> tuple[str, str]:
+    """``(category, phrase)`` for a button the reason names without quotes (KAN-551: Gemini's
+    ``intent`` is "Click the Send button"). Lines are read as in ``match_reason_payment_button``.
+    A negated name ("the Don't allow button", "Do not send button") is not one."""
+    for text in dict.fromkeys(" ".join(part.split()).lower() for part in (reason, *reason.splitlines())):
+        line = _strip_marks(text)
+        for start, label in _unquoted_labels(line):
+            category, phrase = _starts_category(label, categories)
+            if category and not _NEGATION_BEFORE.search(line, max(0, start - 12), start):
+                return category, phrase
     return "", ""
 
 
@@ -334,14 +388,17 @@ _MAX_BUTTON_LABEL = 80
 # <label>", or a click verb straight before the label ("click Subscribe", "tap on Donate to
 # finish").
 _BUTTON_WORD = re.compile(r" (?:button|link|option|icon)(?!\w)")
+# The risk categories' own two forms (KAN-551): no "link" ("click the Send us feedback link" is not sending).
+_CONTROL_WORD = re.compile(r" (?:button|option|icon|menu item|menu entry)(?!\w)")
+_LINK_NEXT = re.compile(r" link(?!\w)")
+_NEGATION_BEFORE = re.compile(r"(?<!\w)(?:don['\u2019]?t|do not|cancel) $")
 _BUTTON_CALLED = re.compile(
     r"(?<!\w)(?:button|link|option|icon) (?:(?:that|which) )?(?:is )?"
     r"(?:labell?ed|called|named|marked|saying|says|reading|reads):? "
 )
-_CLICK_VERB = re.compile(
-    r"(?<!\w)(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|hit(?:s|ting)?|select(?:s|ing)?)"
-    r" (?:on )?(?:(?:the|a|an|this|that) )?"
-)
+_VERBS = r"(?<!\w)(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|hit(?:s|ting)?|select(?:s|ing)?)"
+_CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?:(?:the|a|an|this|that) )?")
+_BARE_CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?!(?:the|a|an|this|that) )")
 # What may follow a label that a verb introduces, besides punctuation and the end.
 _AFTER_LABEL = frozenset({"to", "and", "at", "in", "on", "which", "that", "will", "button", "link", "icon", "option"})
 _TRAILING_PUNCTUATION = ".,;:!?)"
@@ -379,12 +436,17 @@ def match_payment_button(label: str) -> str:
 def _labels_before_button(lowered: str) -> Iterator[str]:
     """Every run of whole words that ends right before a "button": "blue subscribe", "subscribe"."""
     for found in _BUTTON_WORD.finditer(lowered):
-        start = max(0, found.start() - _BEFORE_BUTTON)
-        words = lowered[start:found.start()].split(" ")
-        if start and lowered[start - 1] != " ":
-            words = words[1:]  # a cut word ("unsubscribe" to "subscribe") is not a label
-        for first in range(len(words)):
-            yield " ".join(words[first:])
+        yield from _labels_before(lowered, found.start())
+
+
+def _labels_before(lowered: str, end: int) -> Iterator[str]:
+    """Every run of whole words that ends at ``end``."""
+    start = max(0, end - _BEFORE_BUTTON)
+    words = lowered[start:end].split(" ")
+    if start and lowered[start - 1] != " ":
+        words = words[1:]  # a cut word ("unsubscribe" to "subscribe") is not a label
+    for first in range(len(words)):
+        yield " ".join(words[first:])
 
 
 def _labels_from(lowered: str, begin: int) -> Iterator[str]:

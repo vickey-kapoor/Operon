@@ -250,6 +250,31 @@ def test_a_done_the_checker_sent_back_is_not_shown_as_the_final_answer(monkeypat
     assert "I submitted the form (2)" in steps[2]["answer"] and steps[2]["label"] == "Gave the answer"
 
 
+def test_a_verdict_that_cannot_be_saved_still_counts(monkeypatch, tmp_path: Path) -> None:
+    """KAN-487: a full disk loses the record of the check, not its answer."""
+    real_write = Path.write_text
+
+    def full_disk(self: Path, *args, **kwargs):
+        if self.name == "done_check.json":
+            raise OSError(28, "No space left on device")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    checker = FakeChecker(REJECT, ACCEPT)
+    result, state, hints = _run(monkeypatch, tmp_path, _scenario(), checker)
+
+    # The "not done" sends the run on, with its reason as the hint; the later "done" is a checked one.
+    assert (result.status, result.steps, len(checker.calls)) == ("succeeded", 3, 2)
+    assert state["done_checks"] == {"checked": 2, "rejected": 1, "accepted": 1}
+    sent = [h for h, source in hints if source == "done_check"]
+    assert len(sent) == 1 and "The form was never submitted." in sent[0]
+    assert state["verification_history"][1]["stop_condition_met"] is False
+    assert state["verification_history"][-1]["unchecked"] is False
+    # The lost record is counted, once per failed save, and nothing else went wrong.
+    assert state["recovered_errors"] == {"done_check_save": 2}
+    assert not _check_files(tmp_path)
+
+
 def test_the_second_rejection_still_leaves_the_third_done_standing(monkeypatch, tmp_path: Path) -> None:
     checker = FakeChecker(REJECT)  # rejects every time it is asked
     result, state, hints = _run(monkeypatch, tmp_path, _scenario(), checker)

@@ -29,9 +29,9 @@ beforeEach(() => {
   pg.Pool.prototype.query = async (sql) => {
     queries.push(sql);
     if (fail && /typed_bill/.test(sql)) return fail();
-    if (/to_regclass\('typed_bill'\)/.test(sql)) return { rows: [{ ok: tables }] };
-    if (/FROM typed_bill/.test(sql)) return { rows: rows() };
-    return { rows: [{ ok: false }] }; // the billed cloud costs are tested in cloudbill.test.js
+    if (/FROM typed_bill/.test(sql) && tables) return { rows: rows() };
+    // No other table: the billed cloud costs are tested in cloudbill.test.js.
+    throw Object.assign(new Error("relation does not exist"), { code: "42P01" });
   };
 });
 afterEach(() => {
@@ -82,7 +82,8 @@ test("before the typed_bill table exists it is not read, and nothing is configur
   const { status, body } = await call();
   assert.equal(status, 200);
   assert.deepEqual(body, { configured: false, months: [], skipped: [] });
-  assert.ok(!queries.some((q) => /FROM typed_bill/.test(q)));
+  assert.ok(!queries.some((q) => /to_regclass/.test(q)));
+  assert.equal(queries.length, 3); // typed_bill, cloud_costs, cloud_other_projects
 });
 
 const message = `password authentication failed for ${URL_WITH_SECRET}`;

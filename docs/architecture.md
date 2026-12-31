@@ -78,7 +78,7 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | 3b | `_planner_stage` | With `OPERON_SUBTASK_PLANNER` on, asks the planner model when due and queues the current subtask as a note |
 | 4 | `_perceive_stage` | `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation. Computer-use backends make the model call here and cache the decision |
 | 5 | `_decide_stage` | `policy_service.choose_action` (computer-use backends return the decision cached in perceive); `_apply_monitor_origin` (monitor origin) |
-| 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207) |
+| 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. An approved action on a changed screen is asked about again (KAN-538). With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207). With `watch` the look is only recorded and the action runs (KAN-537) |
 | 7 | `_execute_and_verify_stage` | `_execute_action` once (no retry), then `verifier_service.verify` and the change note |
 | 8 | `_recover_stage` | `recovery_manager.recover`, then `validate_benchmark_integrity`; progress tracking and `progress_trace.json` |
 | 9 | `_record_step_stage`, `_finish_step_stage` | Writes the `StepLog` to `run.jsonl`; sets SUCCEEDED, FAILED, RUNNING, CANCELLED or WAITING_FOR_USER; if a recovery decision names CONTEXT_RESET or SESSION_RESET, applies those side effects (ThinRecovery never chooses them; tests inject them); writes `step_timing.json`; on a terminal status writes `efficiency.json` |
@@ -174,6 +174,17 @@ The trust gate, file guard, coordinate-thrash pause, step budget, word-only stop
 note, secret names, change note) is allowed because it changes what the model sees, not its
 action.
 
+**A yes is tied to the screen (KAN-538).** A trust or confidence question, the model's own confirmation while its
+backend holds calls, or a page dialog (not one a tool call raised, which is never replayed), about an action on the screen (pointer and keyboard actions, uploads, `act_on_controls`) keeps the
+screenshot, a digest of the page address and, on Windows, the window in front. After a yes and just before the action
+runs, the loop takes one extra screenshot and compares all of them (`agent/perception/approved_screen.py`). One text
+caret does not count. A clock counts as unchanged only when both pictures read as a time (`perception/digits.py`) that
+moved on by the time that passed between them; a jump between two multiples of five minutes counts as a booked slot. An
+animation counts as unchanged only when it does not look like text (a ring, or solid blobs), so a count-up counts. A
+change, or a screen that cannot be compared (also: no saved screen, or an address or window known on one side only),
+asks again with the new picture; after two repeats the run pauses with nothing to approve. The loop never moves or
+retries the action.
+
 **Page dialogs (KAN-172).** A JavaScript `alert` is accepted and its text kept. A `confirm`,
 `prompt` or `beforeunload` dialog is a question for the person, so the browser executor cancels
 it and records it; after the action the loop gives the model an advisory hint and pauses the run
@@ -185,7 +196,7 @@ Dialogs the person raises while driving (takeover, or input sent through the liv
 
 ### Observable Browser Mode
 
-`RunTaskRequest.mode` accepts `batch` or `observable`. Observable browser mode uses `BrowserManager` to attach to Chrome over CDP, publish JPEG frames through `/ws/stream`, and accept `inject_input` control messages. The live view shows the run's current page or nothing: after a tab switch it leaves the old page at once and looks for the new one in the background, and while it is not on the run's page, input is refused with a plain message (an `inject_input` error reply, or HTTP 400 from `/input`) instead of being sent somewhere the person cannot see (KAN-601). The stream shows and steers the run on screen only: while the shared browser's page belongs to another run, its frames are held back, the viewer gets the run's own screenshots, and left clicks, keys and scrolls go to that run's page; a desktop run takes input over HTTP only (KAN-614).
+`RunTaskRequest.mode` accepts `batch` or `observable`. Observable browser mode uses `BrowserManager` to attach to Chrome over CDP, publish JPEG frames through `/ws/stream`, and accept `inject_input` control messages. The live view shows the run's current page or nothing: after a tab switch it leaves the old page at once and looks for the new one in the background, and while it is not on the run's page, input is refused with a plain message (an `inject_input` error reply, or HTTP 400 from `/input`) instead of being sent somewhere the person cannot see (KAN-601). The stream shows and steers the run on screen only: while the shared browser's page belongs to another run, its frames are held back, the viewer gets the run's own screenshots, and left clicks, keys and scrolls go to that run's page; a desktop run takes input over HTTP only (KAN-614). A run that goes on again (approved, resumed, handed back), or the only one still going when the run on screen ends, gets the screen back with a `run_on_screen` event, and `pause`, `resume` and `override` must name the run on screen by `run_id` (KAN-490).
 
 ### One front door (KAN-200)
 
@@ -487,7 +498,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SCREENSHOTS_RETAIN_DAYS` | 7 (-1 off) | Days screenshots and recordings are kept; text logs follow `OPERON_RUNS_RETAIN_DAYS` (14) (KAN-552) |
 | `OPERON_PARALLEL_RUNS` | 1 | Batch browser runs that may step at once, each with its own Chromium |
 | `OPERON_SETTLE_DETECT` / `OPERON_SETTLE_MAX_S` | off / 3.0 | Wait for the screen to stop changing instead of a fixed sleep |
-| `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207) |
+| `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207). `watch` never skips, and records what `on` would have done (KAN-537) |
 | `OPERON_CHANGE_NOTE` | off | One text line about what changed while the screen settled |
 | `OPERON_UNCHANGED_NOTE` | off | One text line to the model when an input action left the screen exactly as it was (KAN-613) |
 | `OPERON_SMART_CAPTURE` | off | Wait for a still screen, send small frames of what moved and a close-up of what changed (KAN-571) |
@@ -512,14 +523,14 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_LESSONS` / `OPERON_LESSON_MODEL` | off / `gemini-3.5-flash-lite` | A failed run leaves a short masked lesson; later runs that match are sent up to three as notes (KAN-572) |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_CHECKPOINTS` | on | Mark interrupted runs at startup; resume on request |
-| `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all seven | Named risk categories (payment, send, delete, account, install, login, irreversible_submit) need approval |
 | `OPERON_SECRETS` | off | Secrets vault placeholders |
 | `OPERON_AUTO_CONFIRM` | off | `operon run` answers the model's own confirmation (at most 10 per run) |
 | `OPERON_CLICK_TEXT` | off | The trust gate reads the text under a click with OCR (needs the `ocr` extra) |
 | `OPERON_CLAUDE_ZOOM` | off | Lets Claude ask for a zoomed crop of the current screenshot |
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
-Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
+Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TRUST_CATEGORIES` (named risks such as payment, send and
+delete need approval; off on a benchmark run, KAN-551), `OPERON_TOOLS=on` (no `run_shell`),
 `OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` stay off.
 
 ## Invariants
@@ -556,6 +567,8 @@ Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PR
 Windows-only tooling regressions may first surface on the next full run. CI runs nothing on macOS, so a
 Mac-only bug is not caught there. Every other job except "Nightly report" runs
 on PRs, browser and desktop end to end, live server tests and scripted evals included; Terraform may skip steps (below).
+On a docs-only PR (`tests/docs_only.sh`) the Windows, desktop, browser and Run room jobs start, skip their steps and
+pass (KAN-669); Linux tests still run in full, and a doc problem only Windows would show first appears on main's run.
 Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
 Pushes to main, nightly runs and manual dispatches also run the full Windows suite. The PR's own run is the
 pre-merge E2E evidence, so there is no need to dispatch CI on a PR branch. The dashboard Node tests are part of

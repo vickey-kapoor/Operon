@@ -20,6 +20,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_store import FileBackedRunStore
+from tests.fixtures.screens import png, screen
 
 CLICK_SAVE = AgentAction(action_type=ActionType.CLICK, x=10, y=20, target_element_id="save")
 PURCHASE = AgentAction(action_type=ActionType.TYPE, text="purchase now", target_element_id="buy")
@@ -83,6 +84,8 @@ def build_loop(
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.0)
 
     executor = RecordingExecutor()
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "f.png").write_bytes(png(screen()))  # a real picture: an approved action is compared with it (KAN-538)
     frame = CaptureFrame(artifact_path=str(root / "f.png"), width=10, height=10, mime_type="image/png")
     loop = AgentLoop(
         capture_service=SimpleNamespace(capture=AsyncMock(return_value=frame)),

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TypedDict
 
+from operon.agent.perception.fresh_look import FreshLookNote
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
 from operon.models.execution import ExecutedAction
@@ -66,6 +67,12 @@ class StepContext:
 
     # Capture and the user's correction (consumed before perceive).
     frame: CaptureFrame = field(init=False)
+    # KAN-538: when the before and after screenshots were taken (epoch seconds).
+    captured_at: float | None = None
+    after_at: float | None = None
+    # KAN-538: where the screenshot was taken: a digest of the page address, and the window in front.
+    address: str | None = None
+    window: tuple[str, tuple[int, int, int, int]] | None = None
     override_text: str | None = None
     override_sent: bool = False
 
@@ -94,6 +101,8 @@ class StepContext:
     fresh_look_ran: bool = False
     fresh_look_stale: ExecutedAction | None = None
     fresh_look_changed: float | None = None
+    # KAN-537 (watch mode): what the look found, written once the run is known not to be stopped.
+    fresh_look_note: FreshLookNote | None = None
 
     # Execute / verify.
     executed_action: ExecutedAction | None = None

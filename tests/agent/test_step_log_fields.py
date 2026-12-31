@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from evals import replay as rp
 from evals.harness import run_scenario
 from evals.scenarios import cu_click_then_done, trust_gate_approved
 from operon.agent.loop import AgentLoop
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.usage import ModelUsage
 from operon.store.background_writer import bg_writer
+from tests.evals.test_replay_models import RESPONSES_TURNS, SETTINGS
 from tests.fixtures.run_log import step_rows
 
 _NEW_FIELDS = {"started_at", "finished_at", "step_latency_ms", "model_latency_ms"}
@@ -78,6 +81,43 @@ def test_a_paused_step_logs_no_after_screenshot(tmp_path: Path) -> None:
     assert _screenshot(paused[0]) == paused[0].before_artifact_path
     run_id = paused[0].run_id
     assert "after: none" in render_run_replay(run_id, root_dir=tmp_path / "runs")
+
+
+def test_an_approved_gpt_step_names_the_answer_file_it_saved(tmp_path: Path) -> None:
+    """KAN-485: running an approved action makes no model call, so the loop names the step's files itself."""
+    turns = copy.deepcopy(RESPONSES_TURNS)
+    turns[0]["output"][0]["pending_safety_checks"] = [{"id": "s1", "code": "sensitive", "message": "Sure?"}]
+    profile = "openai-computer-use"
+    with rp.loop_environment({**SETTINGS, "OPERON_MODEL_PROFILE": profile}):
+        run = asyncio.run(rp.run_turns(turns, mode="desktop", intent="Type hello", width=1280, height=800,
+                                       root=tmp_path, max_steps=10, fmt="openai_responses", profile=profile))
+    assert run.status == "succeeded"
+    logs = [StepLog.model_validate(entry) for entry in step_rows(run.run_dir / "run.jsonl")]
+    assert [log.executed_action.action.action_type.value for log in logs] == ["wait_for_user", "click", "type", "stop"]
+    approved = logs[1]
+    assert not (Path(approved.before_artifact_path).parent / "model_raw.json").exists()  # no model call
+    for debug in (approved.perception_debug, approved.policy_debug):
+        saved = json.loads(Path(debug.parsed_artifact_path).read_text(encoding="utf-8"))
+        assert saved["decision"]["action"]["action_type"] == "click"
+        assert debug.diagnostics_artifact_path is None  # nothing writes one
+        # No model call, so there is no prompt or raw answer to name (KAN-493).
+        assert debug.prompt_artifact_path is None and debug.raw_response_artifact_path is None
+
+    for log in logs:
+        for debug in (log.perception_debug, log.policy_debug):
+            for name, path in debug.model_dump().items():
+                if name.endswith("_artifact_path") and path:
+                    assert Path(path).exists(), f"step {log.step_index}: {name} {path} does not exist"
+    state = json.loads((run.run_dir / "state.json").read_text(encoding="utf-8"))
+    model_files = [Path(path) for path in state["artifact_paths"] if Path(path).name.startswith("model_")]
+    assert model_files and all(path.exists() for path in model_files)
+
+    from operon.store.replay import render_run_replay
+
+    text = render_run_replay(approved.run_id, root_dir=run.run_dir.parent)
+    step = text.split(f"Step {approved.step_index}: ")[1].split("\n\n")[0]
+    assert "perception_prompt: none" in step and "policy_raw: none" in step
+    assert "None" not in step
 
 
 def test_a_failed_perceive_step_names_only_files_that_exist(tmp_path: Path, monkeypatch) -> None:

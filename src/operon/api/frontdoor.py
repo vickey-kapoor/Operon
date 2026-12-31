@@ -24,6 +24,7 @@ from pydantic import Field, StrictBool
 from operon.agent import abilities, follow_up, task_files
 from operon.agent import control as run_control
 from operon.agent.done_proof import ran_leaves
+from operon.agent.fresh_look_report import fresh_look_summary
 from operon.agent.loop import (
     AgentLoop,
     QuestionChangedError,
@@ -54,7 +55,6 @@ from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.answer_text import plain_answer, safe_to_unmark
 from operon.core.paths import safe_run_dir
-from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import (
     clean_text,
@@ -635,7 +635,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
         if entry.executed_action.action.action_type is ActionType.BATCH:
-            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
+            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(feed, entry.executed_action)
         steps.append({
             "step": entry.step_index,
             "action": masked.action(entry.executed_action.action, entry.executed_action),
@@ -979,10 +979,12 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; it was not interrupted")
     try:
         with driving_desktop(run_id):
-            await _tasks.resume_interrupted_and_schedule(loop, run_id)
+            response = await _tasks.resume_interrupted_and_schedule(loop, run_id)
     except ValueError as exc:  # e.g. the run started in another environment provider
         raise FrontDoorError(error_for_api(exc)) from exc
-    _ws_stream.set_active_run(run_id, loop=loop)
+    # A running one is on screen already, unless it was stopped meanwhile: an ended run must not go there.
+    if response.status is RunStatus.WAITING_FOR_USER:
+        _ws_stream.show_run(run_id, loop)
     return await run_status(run_id)
 
 
@@ -1174,9 +1176,11 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     with driving_desktop(run_id):
         _check_environment(loop, record)  # before the hint and in_takeover change
         try:
-            await loop.hand_back(run_id, note)
+            response = await loop.hand_back(run_id, note)
         except ValueError as exc:
             raise FrontDoorError(error_for_api(exc)) from exc
+    if response.status is RunStatus.RUNNING:  # a stop can end it while the hand back waits (KAN-490)
+        _ws_stream.show_run(run_id, loop)
     _tasks.schedule_auto_run(loop, run_id, record.max_steps)
     _ws_stream.publish_event({"type": "control_ack", "action": "handback", "run_id": run_id})
     return await run_status(run_id)
@@ -1191,21 +1195,11 @@ async def stop(run_id: str, *, by_person: bool = False) -> dict[str, Any]:
     loop, record = await _require_run(
         run_id, drive_if=lambda r: r.status not in TERMINAL and not _loops.nothing_started_here(),
         check_environment=False, wait_for_start=True)
-    was_live = record.status not in TERMINAL
-    if was_live:
-        record.stopped_by_person = by_person  # saved by the write below
-    if was_live and isinstance(loop, _loops._StoredDesktopRuns):
-        # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
-        with run_scope_for_store(loop.run_store, run_id):  # KAN-257
-            await _loops.stop_saved_run(loop.run_store, record)
-        await bg_writer.flush()  # run_status reads the saved file: let the write land first
-    elif was_live:
-        with run_scope_for_store(loop.run_store, run_id):  # KAN-257
-            await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
-            await _tasks.cancel_auto_run(run_id)
-            await _tasks.cleanup_cancelled_run(loop, run_id)
-    if was_live:
-        _ws_stream.publish_event({"type": "run_completed", "run_id": run_id, "status": "cancelled"})
+    if record.status not in TERMINAL:
+        record.stopped_by_person = by_person  # saved by the stop's write
+        await _tasks.stop_run(loop, run_id)
+        if isinstance(loop, _loops._StoredDesktopRuns):
+            await bg_writer.flush()  # run_status reads the saved file: let the write land first
     return await run_status(run_id)
 
 
@@ -1534,6 +1528,7 @@ async def build_report(run_id: str, *, acted: dict[int, Any] | None = None) -> d
         "cost_usd": cost,
         "step_table": step_table,
         **_loop_flag_field(record),
+        **await asyncio.to_thread(_fresh_look_field, loop, run_id),
         **await asyncio.to_thread(_abilities_field, loop, record, feed.environment),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),
@@ -1545,6 +1540,25 @@ def _loop_flag_field(record) -> dict[str, Any]:
     """``loop_flag`` (KAN-85, OPERON_LOOP_FLAG) in words, only for a run that has one."""
     text = loop_flag_text(getattr(record, "loop_flag", None))
     return {"loop_flag": text} if text else {}
+
+
+def _fresh_look_field(loop, run_id: str) -> dict[str, Any]:
+    """``fresh_look`` (KAN-537), the counts of a run that only watched (OPERON_FRESH_LOOK=watch)."""
+    root = getattr(getattr(loop, "run_store", None), "root_dir", None)  # None: a run kept only in memory
+    summary = None if root is None else fresh_look_summary(Path(root) / run_id)
+    return {"fresh_look": summary} if summary else {}
+
+
+def _fresh_look_line(counts: dict[str, Any]) -> str:
+    checked, silent = counts["checked"], counts["no_answer"]
+    line = (f"Look again before clicking (watch only): {checked} action{'' if checked == 1 else 's'} checked, "
+            f"{counts['would_skip']} would have been skipped")
+    if silent:
+        line += f", {silent} look{'' if silent == 1 else 's'} gave no answer"
+    if counts["typical_ms"] is not None:
+        line += (f"; added time typically {counts['typical_ms'] / 1000:.2f} s, "
+                 f"slowest {counts['slowest_ms'] / 1000:.2f} s")
+    return line
 
 
 def format_report(report: dict[str, Any]) -> str:
@@ -1588,6 +1602,8 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):
         lines.append(str(report["loop_flag"]))
+    if report.get("fresh_look"):
+        lines.append(_fresh_look_line(report["fresh_look"]))
     plan = report.get("plan")
     if plan and plan.get("steps"):
         marks = {"done": "[x]", "now": "[>]", "todo": "[ ]"}

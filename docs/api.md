@@ -136,7 +136,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   on as before. Browser tasks are not affected, and `/desktop/run-task` (benchmarks) still starts beside a waiting run.
 - **Report.** `GET /app/api/runs/{run_id}/report` gives the outcome, steps, approvals and
   takeovers once the run ends (or nothing runs it any more: `over: true`), and in `step_table` the time, cost, models and calls per step,
-  `other` (calls and time that belong to no step) and the total (KAN-576). The run status also carries
+  `other` (calls and time that belong to no step) and the total (KAN-576). A run with `OPERON_FRESH_LOOK=watch` also
+  carries `fresh_look`: `checked`, `would_skip`, `no_answer`, `typical_ms`, `slowest_ms` (KAN-537). The run status also carries
   `start_url` (masked), `review_plan` and `follow_up`, which "Run again" in the Run room fills the home page from. A finished run whose "done" nothing checked (the default thin
   harness takes the model's word) has the outcome "Model says done" and `done_checked: false`;
   a run whose done was checked (for example by `OPERON_DONE_CHECK`) says "Done". Its status is
@@ -250,7 +251,7 @@ GET  /observer/api/runs
 GET  /observer/api/run/{run_id}
 GET  /observer/api/artifact
 GET  /observer/api/usage
-GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off"}, read by the benchmarks
+GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off", "fresh_look": "off"|"watch"|"on", ...}, read by the benchmarks
 GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one (both leave out owner.json)
 GET  /observer/api/live-browser/{run_id}
 
@@ -306,6 +307,12 @@ A `step` event on `/ws/stream` says what the model asked for and, once the step 
 `action_ok` (null when the step was handed to a person), `actions_ran`, `actions_total`,
 `stopped_before_typing` and `failed_on` (the action type a failed batch stopped on, which may have sent
 input). A scroll's `action_target` is `up` for a positive amount, or `right` when the scroll is horizontal.
+
+The stream shows one run at a time. A `run_on_screen` event (with `run_id`) says a run that was already
+going is on screen again: it was approved, resumed or handed back, or the run on screen ended and it is the
+only one still going (a running run comes before one waiting for you; with two or more, none is picked).
+`pause`, `resume` and `override` messages must carry the `run_id` of the run on screen, or nothing is done
+and the `control_ack` says why. `inject_input` may carry it, and is then refused for any other run.
 
 ## Examples
 

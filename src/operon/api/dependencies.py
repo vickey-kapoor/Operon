@@ -27,8 +27,6 @@ from operon.api.runtime.loops import (
     get_desktop_agent_loop,
 )
 from operon.api.runtime.tasks import (
-    cancel_auto_run,
-    cleanup_cancelled_run,
     resume_and_schedule,
     resume_interrupted_and_schedule,
     schedule_auto_run,
@@ -79,8 +77,6 @@ async def step_or_fail(
 
 
 __all__ = [
-    "cancel_auto_run",
-    "cleanup_cancelled_run",
     "desktop_loop_holds_run",
     "ensure_cdp_ready",
     "get_agent_loop",

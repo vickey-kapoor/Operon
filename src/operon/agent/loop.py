@@ -11,7 +11,7 @@ import logging
 import re
 import time
 import weakref
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,6 +56,7 @@ from operon.agent.failure_cause import (
     note_failure,
 )
 from operon.agent.follow_up import earlier_task_note
+from operon.agent.fresh_look_report import PICTURE_NAMES, RECORD_NAME
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
@@ -73,13 +74,18 @@ from operon.agent.perception import (
     PerceptionService,
     smart_capture,
 )
+from operon.agent.perception.approved_screen import moving_regions, screen_changed
 from operon.agent.perception.capture import CaptureService
 from operon.agent.perception.fresh_look import (
     CHANGED_THRESHOLD,
     PEEK_TIMEOUT_S,
+    FreshLookNote,
     pointer_point,
     spot_changed,
+    spot_picture,
 )
+from operon.agent.perception.fresh_look import OFF as FRESH_LOOK_OFF
+from operon.agent.perception.fresh_look import WATCH as FRESH_LOOK_WATCH
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
 from operon.agent.perception.smart_capture import ReducedScreen
 from operon.agent.perception.unchanged_note import NOTE as UNCHANGED_NOTE
@@ -139,6 +145,7 @@ from operon.agent.subtask_planner import (
 from operon.agent.task_note import build_task_note
 from operon.agent.tools import FILE_TOOLS, RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
+from operon.core.addresses import browser_url_refusal
 from operon.core.answer_text import safe_cut
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
@@ -205,7 +212,13 @@ from operon.models.plan import SubtaskPlannerState, SubtaskReport
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
-from operon.models.state import AgentState, GiveUpWait, PauseAction, PendingApproval
+from operon.models.state import (
+    AgentState,
+    GiveUpWait,
+    PauseAction,
+    PendingApproval,
+    ShownScreen,
+)
 from operon.models.task_model import check_saved_model, screen_only
 from operon.models.usage import ModelUsage, merge_usage, run_spend_usd
 from operon.models.verification import (
@@ -422,6 +435,60 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     if action.action_type is not ActionType.BATCH:
         return [action]
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
+
+
+_ON_SCREEN_ACTIONS = frozenset({
+    ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK,
+    ActionType.TYPE, ActionType.SELECT, ActionType.PRESS_KEY, ActionType.HOTKEY, ActionType.DRAG,
+    ActionType.SCROLL, ActionType.HOVER, ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE,
+})
+# KAN-538: after this many repeat questions for one action, a screen that changed again ends the asking.
+_MAX_SCREEN_ASKS = 2
+# Between the extra frames that tell a small animation from a real change.
+_MOVING_FRAME_GAP_S = 0.25
+# KAN-538: an extra screenshot: its bytes, its monitor's left and top, and when it was taken.
+_Look = tuple[bytes, tuple[int, int], float | None]
+
+
+def _on_screen(action: AgentAction) -> bool:
+    """Whether the action, or any part of a batch, acts on what is on the screen (KAN-538). Other tools,
+    navigation, app launches and the clipboard do not (their approval is bound to the call, KAN-501)."""
+    return any(
+        leaf.action_type in _ON_SCREEN_ACTIONS or (leaf.action_type is ActionType.TOOL and leaf.tool == ACT_ON_CONTROLS)
+        for leaf in _leaf_actions(action)
+    )
+
+
+def _address_digest(url: str | None) -> str | None:
+    """A page address as a shown screen keeps it: a digest, since the address can hold a token."""
+    return hashlib.sha256(url.encode("utf-8", "surrogatepass")).hexdigest() if url else None
+
+
+def _elapsed(then: float | None, now: float | None) -> float | None:
+    """The seconds between two pictures; None when either time is unknown."""
+    return None if then is None or now is None else now - then
+
+
+def _window_area(window: tuple[str, tuple[int, int, int, int]] | None, origin: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """The window's rect in picture pixels."""
+    if window is None:
+        return None
+    left, top, width, height = window[1]
+    return left - origin[0], top - origin[1], width, height
+
+
+def _origin(frame: Any) -> tuple[int, int]:
+    return int(getattr(frame, "monitor_left", 0) or 0), int(getattr(frame, "monitor_top", 0) or 0)
+
+
+def _leaf_intents(decision: PolicyDecision) -> dict[int, str]:
+    """The model's own words per action the decision runs, by the leaf's ``id()`` (KAN-551). Should the two
+    counts differ, every leaf gets all of the words, so the gate asks rather than misses."""
+    leaves = _leaf_actions(decision.action)
+    said = getattr(decision, "call_intents", ())
+    if len(said) != len(leaves):
+        said = ("\n".join(part for part in said if part),) * len(leaves)
+    return {id(leaf): words for leaf, words in zip(leaves, said)}
 
 
 def _yes_runs(named: list[str]) -> str:
@@ -1045,6 +1112,10 @@ class RunScratch:
     # the approval is used up once it gets through (or the policy picks another).
     pending_gate: tuple[str, str, str, str] | None = None
     approved_gate_action: tuple[str, frozenset[str]] | None = None
+    # KAN-538: the screen the pending question was asked about, with the action it was about (None: the calls
+    # a backend holds), and, once the person said yes, that pair plus the question's gate, category and verdict.
+    shown_screen: tuple[str | None, ShownScreen] | None = None
+    approved_screen: tuple[str | None, ShownScreen, tuple[str, str, str]] | None = None
     # KAN-602: this step's gate pause came from the file guard, so its held calls are dropped, not replayed.
     file_guard_blocked: bool = False
     pending_audit: dict[str, str | int] | None = None
@@ -1248,6 +1319,10 @@ class AgentLoop:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
             if not is_web_url(request.start_url):
                 raise StartUrlBlockedError(web_url_refusal(request.start_url, "start_url"))
+            # KAN-356: the browser refuses private and cloud-metadata addresses; say so before a run exists.
+            if self.environment is UnifiedEnvironment.BROWSER:
+                if refusal := await browser_url_refusal(request.start_url, "start_url"):
+                    raise StartUrlBlockedError(refusal)
             # The start URL is opened before any step, so the trust gate's per-action
             # check never sees it: judge it here, before the run exists, with the run's
             # permission mode. A DENY refuses the run; a CONFIRM (KAN-197) creates it
@@ -1459,6 +1534,7 @@ class AgentLoop:
         run_id = record.run_id
         pending = self._peek(run_id).pending_gate
         audit = self._peek(run_id).pending_audit
+        shown = self._peek(run_id).shown_screen
         if pending is None and audit is None and not uses_secret:
             record.pending_approval = None
             return
@@ -1477,6 +1553,8 @@ class AgentLoop:
             audit=dict(audit) if audit is not None else None,
             reason=record.pause_reason,
             uses_secret=uses_secret,
+            screen=shown[1] if shown else None,
+            screen_fingerprint=_saved_fingerprint(shown[0]) if shown and shown[0] else None,
         )
 
     def _pause_uses_secret(self, run_id: str, action: AgentAction) -> bool:
@@ -1511,6 +1589,10 @@ class AgentLoop:
             scratch = self._scratch(run_id)
             if scratch.pending_gate is None:
                 scratch.pending_gate = (pending.fingerprint, pending.gate, pending.category, pending.verdict)
+        if pending.screen is not None:
+            scratch = self._scratch(run_id)
+            if scratch.shown_screen is None:
+                scratch.shown_screen = (pending.screen_fingerprint, pending.screen)
         if pending.start_url is not None:
             scratch = self._scratch(run_id)
             if scratch.pending_start_url is None:
@@ -1742,6 +1824,10 @@ class AgentLoop:
                 self._refuse_last_call(run_id, run_control.GAVE_UP_NOT_ENDED)
             # Keeps only the start page. The question goes with the approval (KAN-236).
             record.cancel_ask()
+            # KAN-538: an earlier yes does not outlive the person having the screen.
+            scratch = self._peek(run_id)
+            scratch.shown_screen = scratch.approved_screen = None
+            scratch.approved_gate_action = None
             await self.run_store.save_state(record)
         self._set_person_driving(run_id, True)
         return record
@@ -1902,6 +1988,26 @@ class AgentLoop:
         scratch = self._peek(run_id)
         pending, scratch.pending_gate = scratch.pending_gate, None
         start_url, scratch.pending_start_url = scratch.pending_start_url, None
+        shown, scratch.shown_screen = scratch.shown_screen, None
+        if not approve_gated_action:
+            # KAN-538: a declined or corrected action never runs on an older yes.
+            scratch.approved_screen = None
+            scratch.approved_gate_action = None
+        elif shown is not None and not reviewing and start_url is None and (
+            pending is not None or dialog_pause is not None or self._has_held_actions(run_id)
+        ):
+            asked_by = (pending[1], pending[2], pending[3]) if pending else ("trust", "", TrustVerdict.CONFIRM.value)
+            self._scratch(run_id).approved_screen = (shown[0], shown[1], asked_by)
+        elif (
+            shown is None
+            and not reviewing
+            and start_url is None
+            and pending is not None
+            and pending[1] in ("trust", "confidence")
+        ):
+            # KAN-538: a question saved with no screen (an older version's) cannot be compared, so an
+            # on-screen action is asked about once more, with the picture of now.
+            self._scratch(run_id).approved_screen = (pending[0], ShownScreen(), (pending[1], pending[2], pending[3]))
         record.pending_approval = None  # used up here: a later restart must not bring it back
         open_start_url = None
         if start_url is not None:
@@ -1924,6 +2030,8 @@ class AgentLoop:
             fingerprint, gate, _category, _verdict = pending
             prior = self._peek(run_id).approved_gate_action
             gates = prior[1] if prior is not None and _saved_fingerprint(prior[0]) == _saved_fingerprint(fingerprint) else frozenset()
+            if shown is not None and shown[0] and _saved_fingerprint(shown[0]) == _saved_fingerprint(fingerprint):
+                gates |= frozenset(shown[1].gates)  # approved before a repeat question (KAN-538)
             self._scratch(run_id).approved_gate_action = (fingerprint, gates | {gate})
             if hasattr(record, "approval_count"):
                 record.approval_count += 1
@@ -2685,7 +2793,30 @@ class AgentLoop:
         _trace("  1 CAPTURE", "taking screenshot via CaptureService")
         _t0 = time.perf_counter()
         ctx.frame = await self.capture_service.capture(ctx.record)
+        ctx.captured_at = time.time()
         _trace("  1 CAPTURE OK", f"{ctx.record_stage('capture', _t0):.2f}s  frame={type(ctx.frame).__name__}")
+        url, ctx.window = await self._place(ctx.run_id)
+        ctx.address = _address_digest(url)
+
+    async def _place(self, run_id: str) -> tuple[str | None, tuple[str, tuple[int, int, int, int]] | None]:
+        """The page address and the window in front now (KAN-538); None for what the executor cannot say."""
+        url: str | None = None
+        window: tuple[str, tuple[int, int, int, int]] | None = None
+        # ``screen_address``: for an executor whose ``current_url_for_run`` answers only the trust gate (the replay).
+        read_url = getattr(self.executor, "screen_address", None) or getattr(self.executor, "current_url_for_run", None)
+        if inspect.iscoroutinefunction(read_url):
+            try:
+                found = await read_url(run_id)
+                url = found if isinstance(found, str) else None
+            except Exception as exc:
+                self._recovered(run_id, "approved_screen_url", exc, level=logging.DEBUG)
+        read_window = getattr(self.executor, "window_in_front", None)
+        if inspect.iscoroutinefunction(read_window):
+            try:
+                window = await read_window()
+            except Exception as exc:
+                self._recovered(run_id, "approved_screen_window", exc, level=logging.DEBUG)
+        return url, window
 
     async def _smart_capture_stage(self, ctx: StepContext) -> None:
         """OPERON_SMART_CAPTURE (KAN-571): hand the model, for this screenshot, the last action's small frames
@@ -3131,7 +3262,7 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "perception", self.perception_service)
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3170,7 +3301,7 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
-        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
+        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
             ctx.state.running_plan = plan
@@ -3195,9 +3326,15 @@ class AgentLoop:
         # Human-in-the-loop, coordinate thrash and pre-execution gates: a blocked
         # action never runs; the run pauses for a human instead.
         # The gate stage uses a person's approval up, so later checks read this copy.
-        # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
-        if get_settings().fresh_look:
+        # Read only with OPERON_FRESH_LOOK on or watch, and without dropping: the gate pause decision does that.
+        if get_settings().fresh_look != FRESH_LOOK_OFF:
             ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
+        # KAN-538: read before the gate pause decision uses the approval up.
+        gates_before = (
+            self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
+            if self._peek(ctx.run_id).approved_screen is not None
+            else frozenset()
+        )
         pause_decision = await self._gate_pause_decision(
             ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
         )
@@ -3213,6 +3350,8 @@ class AgentLoop:
                 _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text or checked the intent")
                 await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
+            if (early := await self._check_approved_screen(ctx, gates_before)) is not None:
+                return early
             # The fresh look (KAN-207) takes a screenshot, so a stop that came in meanwhile
             # must keep the action from running too.
             stale = await self._fresh_look_stale(ctx)
@@ -3222,9 +3361,13 @@ class AgentLoop:
                 return self._cancelled_response(ctx.record)
             # Only now, with the run still going: write the trace and tell the model.
             ctx.fresh_look_stale = self._finish_fresh_look_skip(ctx, stale) if stale is not None else None
+            if ctx.fresh_look_note is not None:
+                self._write_fresh_look(ctx, ctx.fresh_look_note)
             return None
         self._disarm_dialog_accept(ctx.run_id)  # a gate pause never leaves an accept armed
+        shown = self._shown_for_pause(ctx)
         return await self._pause_for_user(
+            shown=shown,
             record=ctx.record,
             state=ctx.state,
             perception=ctx.perception,
@@ -3238,6 +3381,212 @@ class AgentLoop:
             # KAN-575: the question is the pause's message (every client shows it), so no model call words it.
             message=_question_shown(pause_decision.action) if pause_decision.action.tool == ASK_USER else None,
         )
+
+    def _shown_for_pause(self, ctx: StepContext) -> tuple[str | None, ShownScreen] | None:
+        """The screen this gate-stage question is about, when a yes would act on it (KAN-538): a trust or
+        confidence pause, or the model's own question while its backend holds calls. None for every other."""
+        run_id = ctx.run_id
+        scratch = self._peek(run_id)
+        action: AgentAction | None = ctx.decision.action
+        if ctx.decision.action.action_type is ActionType.WAIT_FOR_USER:
+            action = self._held_action(run_id)
+            if action is None and not self._has_held_actions(run_id):
+                return None
+            fingerprint = self._gate_fingerprint(action) if action is not None else None
+        else:
+            pending = scratch.pending_gate
+            if pending is None or pending[1] not in ("trust", "confidence"):
+                return None  # a thrash pause asks the person to change the screen first
+            fingerprint = pending[0]
+        if action is not None and not _on_screen(action):
+            return None
+        gates = self._approved_gates(run_id, action, drop=False) if action is not None else frozenset()
+        asks = 0
+        approved = scratch.approved_screen
+        if approved is not None and approved[0] == fingerprint:
+            # Asked again for another reason (the secret's site changed): the new screen replaces the old one.
+            asks = approved[1].asks
+            gates |= frozenset(approved[1].gates)
+            scratch.approved_screen = None
+        origin = _origin(ctx.frame)
+        return fingerprint, ShownScreen(
+            picture=ctx.frame.artifact_path,
+            at=ctx.captured_at,
+            address=ctx.address,
+            window=ctx.window[0] if ctx.window else None,
+            area=_window_area(ctx.window, origin),
+            origin=origin,
+            gates=sorted(gates),
+            asks=asks,
+        )
+
+    async def _check_approved_screen(self, ctx: StepContext, gates_before: frozenset[str]) -> RunResponse | None:
+        """Just before an approved action runs: is the screen still the one the person said yes on (KAN-538)?
+
+        None: run it (or nothing was approved on a screen). Else the run is asked again, or, after
+        ``_MAX_SCREEN_ASKS`` repeats, paused with nothing to approve. It never changes or retries the action."""
+        run_id = ctx.run_id
+        approved = self._peek(run_id).approved_screen
+        if approved is None:
+            return None
+        self._scratch(run_id).approved_screen = None  # single use
+        fingerprint, shown, asked_by = approved
+        action = ctx.decision.action
+        if fingerprint is not None and _saved_fingerprint(fingerprint) != _saved_fingerprint(self._gate_fingerprint(action)):
+            return None
+        if not _on_screen(action) or _refused_for_phone(ctx.state, action) is not None:
+            return None
+        url, window = await self._place(run_id)
+        changed, look = await self._screen_since(ctx, shown, url, window)
+        if await self._run_cancelled(run_id):
+            _trace("  3 POLICY -> CANCELLED", "run was stopped during the look at the approved screen")
+            await self._save_efficiency(ctx.record)
+            return self._cancelled_response(ctx.record)
+        if changed is None:
+            return None
+        _trace("  3 POLICY -> SCREEN_CHANGED", changed)
+        named = self._named_actions(run_id, action)
+        if action_uses_secret(action):
+            named = [
+                f"{text}{self._secret_site_suffix(leaf, url, action)}"
+                for text, leaf in zip(named, _leaf_actions(action))
+            ]
+        self._disarm_dialog_accept(run_id)
+        picture = ctx.before_artifact_path
+        if shown.asks >= _MAX_SCREEN_ASKS:
+            text = (
+                f"The screen keeps changing, so I stopped asking and did not run {'; then '.join(named)}. "
+                f"{changed} Resume to let me look again, or correct/stop."
+            )
+            again = None
+            self._scratch(run_id).dialog_approved = None
+            self._note_not_executed(run_id, text)
+            self._drop_held_calls_unrun(run_id, f"Not executed: {text}")
+        else:
+            text = (
+                "The page changed since you said yes, so I did not run it: approve "
+                f"{'; then '.join(named)}? {changed} Resume to approve, or correct/stop."
+            )
+            if self._peek(run_id).dialog_approved is not None:
+                text = f"{text} A yes also accepts the page's dialog."
+            picture, origin, taken_at = self._save_approval_screen(ctx, look)
+            gate, category, verdict = asked_by
+            key = self._gate_fingerprint(action)
+            self._scratch(run_id).pending_gate = (key, gate, category, verdict)
+            if action_uses_secret(action):
+                self._scratch(run_id).secret_site_approved = site_of(url)
+            again = (
+                key,
+                ShownScreen(
+                    picture=picture,
+                    at=taken_at,
+                    address=_address_digest(url),
+                    window=window[0] if window else None,
+                    area=_window_area(window, origin),
+                    origin=origin,
+                    gates=sorted(gates_before | frozenset(shown.gates)),
+                    asks=shown.asks + 1,
+                ),
+            )
+            self._note_not_executed(run_id, text)
+        return await self._pause_for_user(
+            record=ctx.record,
+            state=ctx.state,
+            perception=ctx.perception,
+            decision=ctx.decision.model_copy(
+                update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=text)}
+            ),
+            perception_debug=ctx.perception_debug,
+            policy_debug=ctx.policy_debug,
+            step_index=ctx.step_index,
+            before_artifact_path=picture,
+            step_ctx=ctx,
+            message=text,
+            held_words=self._held_words(ctx),
+            shown=again,
+        )
+
+    async def _screen_since(
+        self,
+        ctx: StepContext,
+        shown: ShownScreen,
+        url: str | None,
+        window: tuple[str, tuple[int, int, int, int]] | None,
+    ) -> tuple[str | None, _Look | None]:
+        """What changed since ``shown``, in plain words, or None; and the fresh picture (None: no picture).
+        A screen that cannot be compared counts as changed."""
+        peek = getattr(self.executor, "peek_frame", None)
+        look: _Look | None = None
+        if inspect.iscoroutinefunction(peek):
+            look = await self._look(ctx.run_id, peek)
+        else:
+            try:  # the step's own screenshot was taken after the yes
+                picture = await asyncio.to_thread(Path(ctx.frame.artifact_path).read_bytes)
+                look = picture, _origin(ctx.frame), ctx.captured_at
+            except OSError as exc:
+                self._recovered(ctx.run_id, "approved_screen", exc)
+        cannot = "I could not compare the screen."
+        # Known on one side only: nothing to compare with. Unknown on both: an executor that never has one.
+        address = _address_digest(url)
+        if (shown.address is None) != (address is None):
+            return cannot, look
+        if address != shown.address:
+            return "The page address changed.", look
+        if (shown.window is None) != (window is None):
+            return cannot, look
+        if window is not None and (window[0], _window_area(window, shown.origin)) != (shown.window, shown.area):
+            return "The window in front changed.", look
+        if shown.picture is None or look is None or look[1] != shown.origin:
+            return cannot, look
+        boxes = await asyncio.to_thread(
+            screen_changed, shown.picture, look[0], shown.area, elapsed=_elapsed(shown.at, look[2])
+        )
+        if boxes and inspect.iscoroutinefunction(peek):
+            # Something differs: two more frames tell a small animation from a real change.
+            frames = [look]
+            for _ in range(2):
+                await asyncio.sleep(_MOVING_FRAME_GAP_S)
+                extra = await self._look(ctx.run_id, peek)
+                if extra is None or extra[1] != shown.origin:
+                    break
+                frames.append(extra)
+            if len(frames) == 3:
+                look = frames[-1]
+                moving = await asyncio.to_thread(moving_regions, [frame[0] for frame in frames], shown.picture)
+                boxes = await asyncio.to_thread(
+                    screen_changed, shown.picture, look[0], shown.area, moving, _elapsed(shown.at, look[2])
+                )
+        if boxes is None:
+            return cannot, look
+        return ("Something on the screen changed." if boxes else None), look
+
+    async def _look(self, run_id: str, peek: Callable[[], Awaitable[Any]]) -> _Look | None:
+        """One extra screenshot; None when there is none. Never raises."""
+        if self._peek_stuck(run_id, "approved_screen_stuck"):
+            return None
+        try:
+            async with self._peeked(peek) as fresh:
+                if fresh is None:
+                    return None
+                taken_at = time.time()
+                return await asyncio.to_thread(Path(fresh.artifact_path).read_bytes), _origin(fresh), taken_at
+        except Exception as exc:
+            self._recovered(run_id, "approved_screen", exc)
+            return None
+
+    def _save_approval_screen(
+        self, ctx: StepContext, look: _Look | None
+    ) -> tuple[str, tuple[int, int], float | None]:
+        """The picture the repeat question is about, saved in the step's folder; the step's own when it cannot be."""
+        if look is not None:
+            path = Path(ctx.before_artifact_path).with_name("approval_screen.png")
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(look[0])
+                return str(path), look[1], look[2]
+            except OSError as exc:
+                self._recovered(ctx.run_id, "approved_screen_save", exc)
+        return ctx.before_artifact_path, _origin(ctx.frame), ctx.captured_at
 
     def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:
         """The model's question plus the calls a backend holds for a yes (Gemini's require_confirmation);
@@ -3382,6 +3731,7 @@ class AgentLoop:
         # in its log (KAN-218, KAN-219).
         ctx.executed_action = self._relocate_after_artifact(ctx.run_id, executed_action, ctx.after_artifact_path)
         ctx.after_captured = ctx.executed_action.artifact_path is not None
+        ctx.after_at = time.time() if ctx.after_captured else None
 
     async def _fresh_look_stale(self, ctx: StepContext) -> ExecutedAction | None:
         """OPERON_FRESH_LOOK (KAN-207): a failed result when the target spot changed since the model saw it.
@@ -3389,8 +3739,11 @@ class AgentLoop:
         One fresh frame just before a pointer action; the square around the target is compared with
         the same square of the step's screenshot. Changed: the action is not run, and the model is
         told to look again. The action is never moved or retried. Any error fails open (the action runs).
+        In watch mode (KAN-537) the same look is taken and noted in ``ctx.fresh_look_note``, and None
+        is always returned: the action runs.
         """
-        if not get_settings().fresh_look:
+        mode = get_settings().fresh_look
+        if mode == FRESH_LOOK_OFF:
             return None
         action = ctx.decision.action
         point = pointer_point(action)
@@ -3400,22 +3753,79 @@ class AgentLoop:
         if ctx.approved_gates:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
-        stuck = [task for task in self._late_peeks if not task.done()]
-        if stuck:
-            # An earlier look is still stuck in a thread: don't pile another on it. The action runs.
-            new = [task for task in stuck if task not in self._stuck_reported]
-            if new:
-                self._stuck_reported.update(new)
-                # Logged and counted once per stuck screenshot.
-                why = TimeoutError("an earlier extra screenshot is still running; the look is skipped")
-                self._recovered(ctx.run_id, "fresh_look_stuck", why)
+        note = None
+        if mode == FRESH_LOOK_WATCH:
+            note = ctx.fresh_look_note = FreshLookNote(action.action_type.value, point[0], point[1])
+        if self._peek_stuck(ctx.run_id, "fresh_look_stuck"):
             return None
+        ctx.fresh_look_ran = True
+        started = time.perf_counter()
+        try:
+            async with self._peeked(peek) as fresh:
+                if fresh is None:
+                    return None
+                left = int(getattr(ctx.frame, "monitor_left", 0) or 0)
+                top = int(getattr(ctx.frame, "monitor_top", 0) or 0)
+                if (fresh.monitor_left, fresh.monitor_top) != (left, top):
+                    # The fresh frame is another monitor: the model's coordinates belong to the old one.
+                    changed: float | None = 1.0
+                else:
+                    changed = await asyncio.to_thread(
+                        spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
+                    )
+                ctx.fresh_look_changed = changed
+                if note is not None:
+                    note.look_ms = round((time.perf_counter() - started) * 1000, 1)
+                    note.changed = changed
+                    note.other_monitor = (fresh.monitor_left, fresh.monitor_top) != (left, top)
+                    if changed is not None and changed > CHANGED_THRESHOLD:
+                        note.would_skip = True
+                        # Before the fresh frame is deleted below.
+                        note.pictures = await asyncio.to_thread(
+                            lambda: (
+                                spot_picture(ctx.frame.artifact_path, point[0] - left, point[1] - top),
+                                spot_picture(fresh.artifact_path, point[0] - fresh.monitor_left, point[1] - fresh.monitor_top),
+                            )
+                        )
+        except Exception as exc:  # the fresh look must never fail a step
+            self._recovered(ctx.run_id, "fresh_look", exc)
+            return None
+        finally:
+            if note is not None and note.look_ms is None:  # no answer: the time it held the action still counts
+                note.look_ms = round((time.perf_counter() - started) * 1000, 1)
+        if note is not None or changed is None or changed <= CHANGED_THRESHOLD:
+            return None
+        px, py = point
+        return ExecutedAction(
+            action=action,
+            success=False,
+            detail=f"screen_changed: the screen at ({px}, {py}) changed while the model was deciding; nothing was clicked",
+            failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
+        )
+
+    def _peek_stuck(self, run_id: str, site: str) -> bool:
+        """An earlier extra screenshot is still stuck in a thread: don't pile another on it."""
+        stuck = [task for task in self._late_peeks if not task.done()]
+        if not stuck:
+            return False
+        new = [task for task in stuck if task not in self._stuck_reported]
+        if new:
+            self._stuck_reported.update(new)
+            # Logged and counted once per stuck screenshot.
+            why = TimeoutError("an earlier extra screenshot is still running; the look is skipped")
+            self._recovered(run_id, site, why)
+        return True
+
+    @contextlib.asynccontextmanager
+    async def _peeked(self, peek: Callable[[], Awaitable[Any]]) -> AsyncIterator[Any]:
+        """One extra screenshot, bounded by ``PEEK_TIMEOUT_S``; its file is deleted on the way out.
+
+        Raises when it fails or is late."""
         fresh = None
         result_taken = False
-        ctx.fresh_look_ran = True
         peek_task = asyncio.ensure_future(peek())
         try:
-            # A timeout fails open below; a peek that finishes late must not leave its file behind.
+            # A timeout raises; a peek that finishes late must not leave its file behind.
             done, _ = await asyncio.wait({peek_task}, timeout=PEEK_TIMEOUT_S)
             if not done:
                 # Not cancelled: a desktop capture runs in a thread that still writes its file when
@@ -3429,21 +3839,7 @@ class AgentLoop:
                 raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
             result_taken = True
             fresh = peek_task.result()
-            if fresh is None:
-                return None
-            left = int(getattr(ctx.frame, "monitor_left", 0) or 0)
-            top = int(getattr(ctx.frame, "monitor_top", 0) or 0)
-            if (fresh.monitor_left, fresh.monitor_top) != (left, top):
-                # The fresh frame is another monitor: the model's coordinates belong to the old one.
-                changed: float | None = 1.0
-            else:
-                changed = await asyncio.to_thread(
-                    spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
-                )
-            ctx.fresh_look_changed = changed
-        except Exception as exc:  # the fresh look must never fail a step
-            self._recovered(ctx.run_id, "fresh_look", exc)
-            return None
+            yield fresh
         finally:
             if not peek_task.done():
                 # Timed out, or this step was cancelled while waiting: clean up the late frame.
@@ -3458,15 +3854,21 @@ class AgentLoop:
                     Path(fresh.artifact_path).unlink(missing_ok=True)
                 except OSError:
                     pass
-        if changed is None or changed <= CHANGED_THRESHOLD:
-            return None
-        px, py = point
-        return ExecutedAction(
-            action=action,
-            success=False,
-            detail=f"screen_changed: the screen at ({px}, {py}) changed while the model was deciding; nothing was clicked",
-            failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
-        )
+
+    def _write_fresh_look(self, ctx: StepContext, note: FreshLookNote) -> None:
+        """Keep what watch mode found (KAN-537). Queued writes only: nothing is awaited before the action."""
+        try:
+            step_dir = Path(ctx.after_artifact_path).parent
+            pictures = [step_dir / name for name in PICTURE_NAMES]
+            for path in pictures:
+                path.unlink(missing_ok=True)  # an earlier attempt's, under the same step index
+            if note.pictures is not None:
+                for path, data in zip(pictures, note.pictures):
+                    bg_writer.enqueue(path, data)
+            record = {"mode": FRESH_LOOK_WATCH, **{k: v for k, v in vars(note).items() if k != "pictures"}}
+            bg_writer.enqueue(step_dir / RECORD_NAME, json.dumps(record))
+        except OSError as exc:  # a record that cannot be saved must not stop the action
+            self._recovered(ctx.run_id, "fresh_look_record", exc)
 
     @staticmethod
     def _discard_late_peek(task: asyncio.Future) -> None:
@@ -3638,7 +4040,10 @@ class AgentLoop:
                 self._recovered(run_id, "lessons_save", exc)
             raise
         # The call's files before the next await: its cost is kept even if the lesson cannot be saved.
-        self._save_lesson_call(step_dir, result)
+        try:
+            self._save_lesson_call(step_dir, result)
+        except Exception as exc:  # the files are a record only: the lesson is still kept (KAN-487)
+            self._recovered(run_id, "lessons_save", exc)
         text = lesson_store.clean_line(result.lesson, lesson_store.MAX_LESSON_CHARS)
         saved_id = None
         if text and text not in sent:  # one the run already had did not help: not written anew
@@ -3945,7 +4350,10 @@ class AgentLoop:
                         raise
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
-            self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            try:
+                self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            except Exception as exc:  # the files are a record only: the verdict below still counts (KAN-487)
+                self._recovered(ctx.run_id, "done_check_save", exc)
             if result.verdict == "accepted":
                 ctx.verification = verification.model_copy(
                     update={
@@ -4130,6 +4538,14 @@ class AgentLoop:
             rest = children[child_index or 0 :] if children else [ctx.decision.action]
             named = [text for action in rest for text in self._named_actions(ctx.run_id, action)]
             gate_text = f"{gate_text} {_yes_runs(named)}"
+        # KAN-538: the yes also releases an action (replayed, or repeated by the model), so keep the screen. A tool
+        # call is never replayed.
+        screen_shown = None
+        if not from_tool:
+            released = replayed
+            if released is None and not (child_index is None and self._has_held_actions(ctx.run_id)):
+                released = raised  # no calls are held for it: the model repeats it
+            screen_shown = await self._shown_after_dialog(ctx, released)
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
@@ -4155,6 +4571,26 @@ class AgentLoop:
             before_artifact_path=ctx.before_artifact_path,
             log_step=False,
             step_ctx=ctx,
+            shown=screen_shown,
+        )
+
+    async def _shown_after_dialog(
+        self, ctx: StepContext, action: AgentAction | None
+    ) -> tuple[str | None, ShownScreen] | None:
+        """The screen a page dialog's question is asked on (KAN-538): the step's after screenshot, which is what
+        the person sees once the dialog is cancelled. ``action``: what a yes releases, None for held calls with no
+        name. None when that does not act on the screen."""
+        if action is not None and not _on_screen(action):
+            return None
+        url, window = await self._place(ctx.run_id)
+        origin = _origin(ctx.frame)
+        return self._gate_fingerprint(action) if action is not None else None, ShownScreen(
+            picture=ctx.after_artifact_path if ctx.after_captured else None,
+            at=ctx.after_at,
+            address=_address_digest(url),
+            window=window[0] if window else None,
+            area=_window_area(window, origin),
+            origin=origin,
         )
 
     def _note_part_done_turn(self, ctx: StepContext) -> None:
@@ -4333,19 +4769,19 @@ class AgentLoop:
             [
                 ctx.before_artifact_path,
                 *( [ctx.after_artifact_path] if ctx.after_captured else [] ),
-                perception_debug.prompt_artifact_path,
-                perception_debug.raw_response_artifact_path,
+                *( [perception_debug.prompt_artifact_path] if perception_debug.prompt_artifact_path else [] ),
+                *( [perception_debug.raw_response_artifact_path] if perception_debug.raw_response_artifact_path else [] ),
                 perception_debug.parsed_artifact_path,
                 *( [perception_debug.usage_artifact_path] if perception_debug.usage_artifact_path else [] ),
                 *( [perception_debug.diagnostics_artifact_path] if perception_debug.diagnostics_artifact_path else [] ),
-                policy_debug.prompt_artifact_path,
-                policy_debug.raw_response_artifact_path,
+                *( [policy_debug.prompt_artifact_path] if policy_debug.prompt_artifact_path else [] ),
+                *( [policy_debug.raw_response_artifact_path] if policy_debug.raw_response_artifact_path else [] ),
                 policy_debug.parsed_artifact_path,
                 *( [policy_debug.usage_artifact_path] if policy_debug.usage_artifact_path else [] ),
                 *(
                     [
-                        verification_debug.prompt_artifact_path,
-                        verification_debug.raw_response_artifact_path,
+                        *( [verification_debug.prompt_artifact_path] if verification_debug.prompt_artifact_path else [] ),
+                        *( [verification_debug.raw_response_artifact_path] if verification_debug.raw_response_artifact_path else [] ),
                         verification_debug.parsed_artifact_path,
                         *( [verification_debug.usage_artifact_path] if verification_debug.usage_artifact_path else [] ),
                         *( [verification_debug.diagnostics_artifact_path] if verification_debug.diagnostics_artifact_path else [] ),
@@ -4688,6 +5124,24 @@ class AgentLoop:
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
 
+    def _judge_merged_click(
+        self, result: TrustResult, leaf: AgentAction, words: str | None, *, current_url: str | None, intent: str
+    ) -> TrustResult:
+        """A click merged into the TYPE after it is still pressed first (KAN-551), and the gate reads no
+        words for a TYPE. So when ``result`` lets a TYPE with a point through, judge that click too, by
+        its own words alone; its verdict stands when it is not ALLOW."""
+        if (
+            result.verdict is not TrustVerdict.ALLOW
+            or not words
+            or leaf.action_type is not ActionType.TYPE
+            or leaf.x is None
+            or leaf.y is None
+        ):
+            return result
+        click = AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y)
+        pressed = self._trust_gate.evaluate(click, current_url=current_url, stated_reason=words, intent=intent)
+        return result if pressed.verdict is TrustVerdict.ALLOW else pressed
+
     def _pre_execution_gate_text(
         self,
         decision: PolicyDecision,
@@ -4711,7 +5165,9 @@ class AgentLoop:
         1. Confidence: the operator's threshold (UI slider) is above the decision's
            confidence. Skips WAIT_FOR_USER and STOP, which already pause or end the run.
         2. Trust gate (RFC 0001 Move 5): deny/confirm policy; a no-op unless
-           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. The run's
+           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. For an action
+           that names no element it reads the model's words: the rationale, the plan's
+           doing-now line and that action's own ``call_intents`` entry (KAN-551). The run's
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
@@ -4726,8 +5182,6 @@ class AgentLoop:
         using a file inside the work folder).
         """
         action = decision.action
-        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only.
-        stated_reason = "\n".join(part for part in (decision.rationale, plan_now) if part)
         fingerprint = self._gate_fingerprint(action)
         approved = self._approved_gates(run_id, action)
         self._trust_approved[run_id] = "trust" in approved
@@ -4751,15 +5205,26 @@ class AgentLoop:
         # A batch runs each of its actions straight through the executor, so the
         # trust gate and file guard judge every one of them, not the container.
         leaves = self._with_structure_controls(run_id, _leaf_actions(action))
+        said = _leaf_intents(decision)
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
             raw_results = [
-                self._trust_gate.evaluate(
+                self._judge_merged_click(
+                    self._trust_gate.evaluate(
+                        leaf,
+                        current_url=current_url,
+                        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
+                        # KAN-551: so does the model's own word for this action, never another action's.
+                        stated_reason="\n".join(
+                            part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part
+                        ),
+                        click_text=click_text if leaf is action else None,
+                        intent=intent,
+                    ),
                     leaf,
+                    said.get(id(leaf)),
                     current_url=current_url,
-                    stated_reason=stated_reason,
-                    click_text=click_text if leaf is action else None,
                     intent=intent,
                 )
                 for leaf in leaves
@@ -5040,17 +5505,20 @@ class AgentLoop:
         if scratch.file_guard_blocked:
             # KAN-602: no yes allows a refused path, so holding the calls would only make Resume repeat them.
             scratch.file_guard_blocked = False
-            reason = f"Not executed: {gate_text}"
-            ran = self._ran_before_held_calls(record.run_id)
-            self._discard_held_actions(
-                record.run_id,
-                self._ran_before_text(ran, reason, untyped=self._held_call_untyped(record.run_id))
-                if self._held_call_part_ran(record.run_id)
-                else ran_first(ran, reason),
-            )
+            self._drop_held_calls_unrun(record.run_id, f"Not executed: {gate_text}")
         return decision.model_copy(update={
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
         })
+
+    def _drop_held_calls_unrun(self, run_id: str, reason: str) -> None:
+        """Drop the calls a backend holds for a pause that no yes can lift, and say which of the turn ran."""
+        ran = self._ran_before_held_calls(run_id)
+        self._discard_held_actions(
+            run_id,
+            self._ran_before_text(ran, reason, untyped=self._held_call_untyped(run_id))
+            if self._held_call_part_ran(run_id)
+            else ran_first(ran, reason),
+        )
 
     async def _intent_check_pause(
         self,
@@ -5100,10 +5568,13 @@ class AgentLoop:
         if frame is not None and frame.width and frame.height:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
-        # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
+        # The agent's words, as the trust gate judged them (rationale, the plan's doing-now line, KAN-413, and
+        # each call's own intent, KAN-551).
         # Each is shown as one JSON string on one line, so it cannot forge a header (KAN-407, Fable on #554).
         own_words = " | ".join(
-            _one_line(json.dumps(part, ensure_ascii=False)) for part in (decision.rationale, plan_now) if part
+            _one_line(json.dumps(part, ensure_ascii=False))
+            for part in (decision.rationale, plan_now, *getattr(decision, "call_intents", ()))
+            if part
         )
         if own_words:
             lines.append(
@@ -5486,6 +5957,7 @@ class AgentLoop:
         step_ctx: StepContext | None = None,
         message: str | None = None,
         held_words: PauseAction | None = None,
+        shown: tuple[str | None, ShownScreen] | None = None,
     ) -> RunResponse:
         """Pause the run, generate an LLM explanation, notify the human, and start the escalation timer.
 
@@ -5517,6 +5989,7 @@ class AgentLoop:
             # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
             state.pause_reason = show_hidden(reason or hitl_message, keep="\n\t")
         state.pause_action = held_words  # KAN-584: every pause sets it, so none outlives its pause
+        self._scratch(record.run_id).shown_screen = shown  # KAN-538: likewise
         # KAN-575: every pause sets it, so only the pause that asks keeps a question.
         state.model_question = state.pause_reason if decision.action.tool == ASK_USER else None
         state.model_choices = _question_choices(decision.action)
@@ -5954,25 +6427,19 @@ class AgentLoop:
         state.artifact_paths.append(video_str)
         await self.run_store.save_state(state)
 
-    def _resolve_model_debug_artifacts(
-        self,
-        run_id: str,
-        step_index: int,
-        stage_name: str,
-        service,
-    ) -> ModelDebugArtifacts:
+    def _resolve_model_debug_artifacts(self, run_id: str, step_index: int, service) -> ModelDebugArtifacts:
         debug_artifacts = self._latest_debug_artifacts(service)
         if debug_artifacts is not None:
             return debug_artifacts
 
-        # The service wrote no artifacts of its own: name the files in this run's real
-        # step directory (where before.png goes), not a path relative to the cwd.
+        # The service made no model call: a GPT action the person approved, whose backend saves only its decision,
+        # in model_parsed.json (KAN-485). Name that file in this run's real step directory (where before.png goes),
+        # not a path relative to the cwd. There is no prompt or raw answer to name (KAN-493).
         step_dir = Path(self._before_artifact_path(run_id, step_index)).parent
         return ModelDebugArtifacts(
-            prompt_artifact_path=str(step_dir / f"{stage_name}_prompt.txt"),
-            raw_response_artifact_path=str(step_dir / f"{stage_name}_raw.txt"),
-            parsed_artifact_path=str(step_dir / ("policy_decision.json" if stage_name == "policy" else "verification_result.json" if stage_name == "verification" else "perception_parsed.json")),
-            diagnostics_artifact_path=str(step_dir / f"{stage_name}_diagnostics.json") if stage_name in {"perception", "verification"} else None,
+            prompt_artifact_path=None,
+            raw_response_artifact_path=None,
+            parsed_artifact_path=str(step_dir / "model_parsed.json"),
         )
 
     @staticmethod

@@ -241,7 +241,7 @@ def test_a_guard_the_server_has_on_is_locked_and_never_left_off(monkeypatch, nam
     assert (row["locked"], row["available"], row["why_not"]) == (True, False, "Turned on for every task on this computer.")
     assert "Turned on for every task" in abilities.refusal({name: False}, **where)
     with abilities.choice_scope({name: False}, None):  # saved before the server had it on
-        assert getattr(get_settings(), name) is True
+        assert getattr(get_settings(), name) == ("on" if name == "fresh_look" else True)
 
 
 async def test_a_follow_up_keeps_the_earlier_choice_and_checks_it_again(monkeypatch, tmp_path) -> None:

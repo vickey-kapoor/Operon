@@ -15,6 +15,7 @@ import pytest
 from evals import bench_runner
 from evals import webgames as w
 from tests.evals.fake_operon_process import fake_operon_python, gone
+from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
 WORD_A = "alpha-Word-123"
 WORD_B = "bravo-Word-456"
@@ -48,6 +49,7 @@ def fake_operon(answers: list[str | None], *, status: str = "succeeded", seen: l
             rows.append({"step_index": i, "executed_action": {"action": action, "success": True}})
         (run_dir / "step_1").mkdir(parents=True, exist_ok=True)
         (run_dir / "step_1" / "policy_usage.json").write_text(json.dumps({"estimated_cost_usd": cost}), encoding="utf-8")
+        write_fresh_look(run_dir)
         (run_dir / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
         (run_dir / "state.json").write_text(json.dumps({"status": status, "failure_detail": detail, "failure_cause": cause}), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, exit_code, f"Run {RUN_ID} started\n", "")
@@ -243,13 +245,14 @@ def test_the_report_holds_no_password_and_sums_by_skill(site_dir: Path, tasks_fi
                                                                          detail=WORD_DROPPED))
     keys = {"benchmark", "harness", "auto_confirm", "started_at", "source_commit", "git_sha", "version", "model",
             "model_id", "run_uid", "label", "max_steps", "cost_cap_usd", "tasks_planned", "suite_size",
-            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices", "finished_at"}
+            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices", "finished_at", "fresh_look"}
     assert set(report) == keys and report["benchmark"] == "webgames-base" and report["suite_size"] == 52
     assert report["complete"] is True and report["budget_stop"] is False and report["cost_cap_usd"] == 2.0
     assert report["label"].endswith("· WebGames") and report["max_steps"] == 30
     summary = report["summary"]
     assert (summary["tasks"], summary["passed"], summary["cost_usd"]) == (2, 2, 0.5)
     assert summary["by_skill"] == {"click": {"tasks": 2, "passed": 2}}
+    assert report["fresh_look"] == "watch" and report["results"][0]["fresh_look"] == COUNTS
     assert [r["page_solved"] for r in report["results"]] == [False, None]  # the maze page never reports
     text = (json.dumps(report) + capsys.readouterr().out).lower()
     assert not any(word.lower() in text for word in (WORD_A, WORD_B, WORD_DROPPED))

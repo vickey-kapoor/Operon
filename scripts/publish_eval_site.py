@@ -5,7 +5,8 @@ built. A failed build or hook call is retried (3 attempts in all); a build with 
 still be running and another hook call would cancel it or use up another build. For the same reason a hook call that got
 no HTTP answer (timeout, dropped connection), or a gateway's 502 or 504, is not repeated: Vercel may have started the
 build, so its status is waited for instead. A call that surely never arrived (DNS, connection refused) or got any other
-error answer counts as failed. Stdlib only. The hook URL is a secret and is never printed.
+error answer counts as failed. A build Vercel refuses as "rate limited" is not retried either: the free daily limit can
+last 24 hours and each call may count, so the run stops and the next daily one publishes (KAN-530). Stdlib only. The hook URL is a secret and is never printed.
 
 Env: ``VERCEL_DEPLOY_HOOK_URL``, ``GITHUB_TOKEN``, ``GITHUB_REPOSITORY``; ``GITHUB_STEP_SUMMARY`` is optional.
 """
@@ -25,6 +26,7 @@ from typing import Any
 API = "https://api.github.com"
 HOOK_PREFIX = "https://api.vercel.com/v1/integrations/deploy/"
 VERCEL_CONTEXT = "Vercel"  # must match scripts/pr_gate.py (a test checks)
+RATE_LIMITED = "rate limited"  # in the status description: "Deployment rate limited — retry in 24 hours."
 ATTEMPTS = 3
 RETRY_GAP_S = 60.0
 POLL_S = 15.0
@@ -183,6 +185,14 @@ class Publisher:
             if status["state"] == "success":
                 self.say(f"Published the eval site at commit {built}.", summary=True)
                 return 0
+            if RATE_LIMITED in str(status.get("description")).lower():
+                self.say(
+                    "Vercel's free daily limit is used up, so nothing was published and the hook is not called again. "
+                    "The eval site stays on its last good version; the next daily run will publish. "
+                    f"Vercel said: {status.get('description')}",
+                    summary=True,
+                )
+                return 1
             self.say(
                 f"Attempt {attempt} failed: Vercel reported {status['state']} for {built}: "
                 f"{status.get('description')} ({status.get('target_url')})"

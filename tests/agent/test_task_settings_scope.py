@@ -171,14 +171,14 @@ async def test_runs_side_by_side_keep_their_own_settings() -> None:
 
 
 async def test_threads_and_child_tasks_see_the_scope() -> None:
-    async def read() -> bool:
+    async def read() -> str:
         return get_settings().fresh_look
 
-    with task_settings_scope({"fresh_look": True}):
-        assert await asyncio.to_thread(lambda: get_settings().fresh_look)
+    with task_settings_scope({"fresh_look": "on"}):
+        assert await asyncio.to_thread(lambda: get_settings().fresh_look) == "on"
         child = asyncio.create_task(read())
-    assert await child
-    assert not get_settings().fresh_look
+    assert await child == "on"
+    assert get_settings().fresh_look == "off"
 
 
 def test_the_scope_takes_only_the_switches() -> None:
@@ -190,7 +190,7 @@ def test_the_scope_takes_only_the_switches() -> None:
     assert not in_task_settings()
 
 
-@pytest.mark.parametrize("name", ["focus_guard", "fresh_look", "intent_check"])
+@pytest.mark.parametrize("name", ["focus_guard", "intent_check"])
 def test_a_task_cannot_switch_off_a_guard_the_server_has_on(monkeypatch, name) -> None:
     monkeypatch.setenv(Settings.env_names()[name], "on")
     with pytest.raises(ValueError, match=f"cannot switch off {name}"), task_settings_scope({name: False}):
@@ -200,6 +200,17 @@ def test_a_task_cannot_switch_off_a_guard_the_server_has_on(monkeypatch, name) -
     monkeypatch.setenv(Settings.env_names()[name], "off")
     with task_settings_scope({name: False}):
         assert getattr(get_settings(), name) is False
+
+
+def test_a_task_cannot_take_the_fresh_looks_on_away(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_FRESH_LOOK", "on")
+    for mode in ("off", "watch"):
+        with pytest.raises(ValueError, match="cannot switch off fresh_look"), task_settings_scope({"fresh_look": mode}):
+            pass
+    monkeypatch.setenv("OPERON_FRESH_LOOK", "watch")
+    for mode in ("on", "off", "watch"):
+        with task_settings_scope({"fresh_look": mode}):
+            assert get_settings().fresh_look == mode
 
 
 @pytest.mark.parametrize("server,changes,words", [
@@ -217,6 +228,8 @@ def test_a_task_cannot_switch_off_a_guard_the_server_has_on(monkeypatch, name) -
     ({}, {"intent_check": "off"}, "kind of value"),
     ({}, {"structure": 1}, "kind of value"),
     ({}, {"zoom": "banana"}, "zoom cannot be"),
+    ({}, {"fresh_look": "banana"}, "fresh_look cannot be"),
+    ({}, {"fresh_look": True}, "kind of value"),
 ])
 def test_the_scope_refuses_what_a_task_must_not_have(monkeypatch, server, changes, words) -> None:
     for name, value in server.items():
@@ -237,12 +250,12 @@ def test_the_scope_allows_what_the_server_already_has(monkeypatch) -> None:
 
 
 def test_the_scope_nests_and_follows_the_server(monkeypatch) -> None:
-    with task_settings_scope({"fresh_look": True}):
+    with task_settings_scope({"fresh_look": "on"}):
         monkeypatch.setenv("BROWSER_WIDTH", "1234")  # a changed server setting is still picked up
         with task_settings_scope({"lessons": True}):
-            assert (get_settings().fresh_look, get_settings().lessons, get_settings().browser_width) == (True, True, 1234)
+            assert (get_settings().fresh_look, get_settings().lessons, get_settings().browser_width) == ("on", True, 1234)
             with server_settings_scope():
-                assert not get_settings().fresh_look and not in_task_settings()
+                assert get_settings().fresh_look == "off" and not in_task_settings()
         assert not get_settings().lessons and get_settings() is get_settings()
 
 

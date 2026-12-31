@@ -34,6 +34,12 @@ def desktop():
 
 
 @pytest.fixture(autouse=True)
+def _no_risk_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-551: the categories are on by default; these scripted runs click for other reasons."""
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
+
+
+@pytest.fixture(autouse=True)
 def _save_e2e_evidence(request):
     """Opt-in (KAN-213): copy this test's screenshots and run files when OPERON_E2E_ARTIFACTS_DIR is set.
 

@@ -214,7 +214,7 @@ async def test_the_step_budget_continues_from_the_saved_count(
     monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
 
     await loop.resume_interrupted(run_id)
-    await tasks.auto_run_loop(loop, run_id, 3)  # one step left of three
+    await tasks.auto_run_loop(loop, run_id)  # one step left of three
 
     assert len(executor.executed) == 1
     assert (await loop.run_store.get_run(run_id)).stop_reason is StopReason.MAX_STEP_LIMIT_REACHED

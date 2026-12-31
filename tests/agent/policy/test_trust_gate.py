@@ -324,9 +324,12 @@ _NOT_PAY_BUTTONS = (
 def _default_gate(monkeypatch: pytest.MonkeyPatch) -> TrustGate:
     for name in (
         "OPERON_TRUST_GATE", "OPERON_TRUST_CONFIRM", "OPERON_TRUST_DENY", "OPERON_TRUST_ALLOW_DOMAINS",
-        "OPERON_TRUST_CATEGORIES", "OPERON_CLICK_TEXT",
+        "OPERON_CLICK_TEXT",
     ):
         monkeypatch.delenv(name, raising=False)
+    # These tests are about the built-in list and the payment-button rule; the risk categories (on by default
+    # since KAN-551) are their own setting, tested in test_trust_categories.py.
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
     return make_trust_gate()
 
 

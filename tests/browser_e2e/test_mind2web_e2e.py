@@ -108,6 +108,9 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     tasks = tmp_path / "tasks.json"
     tasks.write_text(json.dumps({"tasks": [task]}), encoding="utf-8")
     out = tmp_path / "out"
+    # A real run keeps the browser off local addresses (KAN-356); this task's site is on 127.0.0.1.
+    real_env = m.operon_env
+    monkeypatch.setattr(m, "operon_env", lambda *a, **kw: {**real_env(*a, **kw), "OPERON_BROWSER_ALLOW_PRIVATE": "true"})
 
     gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply, bearer="fake-grader-credential", refusal=openai_rules.refusal)
     cut_off = FakeServer(cut_off_reply, bearer="fake-grader-credential", refusal=openai_rules.refusal)

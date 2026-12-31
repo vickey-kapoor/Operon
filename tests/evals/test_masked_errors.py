@@ -23,6 +23,8 @@ from evals import (
     osworld,
     osworld_free,
     practice_desktop,
+    run_room_live,
+    run_room_person,
     sanity,
     sanity_app,
     webarena,
@@ -172,7 +174,7 @@ def test_the_judge_reply_is_masked_before_the_cut(reply: str) -> None:
     _clean(reason)
 
 
-def test_webarena_masks_a_task_error_before_the_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _webarena_error(tmp_path: Path, message: str) -> str:
     class Site(webarena.Site):
         def start(self) -> str | None:
             return None
@@ -181,20 +183,49 @@ def test_webarena_masks_a_task_error_before_the_cut(tmp_path: Path, monkeypatch:
             pass
 
     task = json.loads(webarena.TASKS_FILE.read_text(encoding="utf-8"))["tasks"][0]
-    run = _raises(RuntimeError(_head(300, "RuntimeError: ")))
     row = webarena.run_one(task, max_steps=2, timeout_s=8, out=tmp_path / "out", checker_python="unused", site=Site(),
-                           run=run)
-    assert row["error"].startswith("RuntimeError: ..")
-    _clean(row["error"])
+                           run=_raises(RuntimeError(message)))
+    return row["error"]
 
 
-def test_webgames_masks_a_task_error_before_the_cut(tmp_path: Path) -> None:
+def _webgames_error(tmp_path: Path, message: str) -> str:
     task = {"task_id": "p1", "id": "p1", "path": "p1", "title": "P", "description": "d", "tags": [],
             "difficulty": "easy", "variant": "base", "password": "w", "skill": "s"}
-    run = _raises(RuntimeError(_head(300, "RuntimeError: ")))
-    row = webgames.run_one(task, files={}, password="w", passwords=[], max_steps=2, timeout_s=8, out=tmp_path, run=run)
-    assert row["error"].startswith("RuntimeError: ..")
-    _clean(row["error"])
+    row = webgames.run_one(task, files={}, password="w", passwords=[], max_steps=2, timeout_s=8, out=tmp_path,
+                           run=_raises(RuntimeError(message)))
+    return row["error"]
+
+
+@pytest.mark.parametrize("run_one", [_webarena_error, _webgames_error])
+def test_a_web_benchmark_masks_a_task_error_before_the_cut(run_one: Callable[..., str], tmp_path: Path) -> None:
+    error = run_one(tmp_path, _head(300, "RuntimeError: "))
+    assert error.startswith("RuntimeError: ..")
+    _clean(error)
+
+
+@pytest.mark.parametrize("run_one", [_webarena_error, _webgames_error])
+def test_a_web_benchmark_keeps_the_error_type_when_the_text_is_withheld(
+        run_one: Callable[..., str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vault, "get_secret", _raises(vault.SecretError("could not read secret")))
+    assert run_one(tmp_path, VALUE) == "RuntimeError: " + secret_text.WITHHELD
+
+
+def test_a_run_room_page_problem_is_masked_before_the_cut(tmp_path: Path) -> None:
+    person = run_room_person.Person(None, "", "easy-1", None, tmp_path, None)
+    person.problem(_head(200) + "\nsecond line " + run_room_person.PHRASE)
+    [line] = person.problems
+    assert line.startswith("..") and "second line" not in line
+    _clean(line)
+
+
+def test_a_run_room_refused_start_is_masked_before_the_cut(tmp_path: Path) -> None:
+    refused = _head(200, "Operon did not start the task: ")
+    person = types.SimpleNamespace(pressed_start=True, start_refused=refused, stopped=False, problems=[], missed="",
+                                   moment={})
+    row = run_room_live.judge("easy-1", "gemini", tmp_path, types.SimpleNamespace(), person, "")
+    for text in (row["page_reason"], row["model_reason"]):
+        assert text.startswith("Operon did not start the task: ..")
+        _clean(text)
 
 
 def _results(tmp_path: Path, folder: str) -> list[dict[str, Any]]:

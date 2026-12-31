@@ -458,7 +458,7 @@ def judge(task: str, model: str, folder: Path, app: Any, person: Any, broke: str
     if person is None:
         down = broke or "the person's browser did not start"
     elif person.start_refused:
-        down = f"Operon did not start the task: {person.start_refused}"[:200]
+        down = bench_runner.cut_text(f"Operon did not start the task: {person.start_refused}", 200)
     elif run_dir is None:
         down = broke or "; ".join(person.problems) or "no run was saved"
     else:

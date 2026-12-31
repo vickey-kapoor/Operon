@@ -325,6 +325,23 @@ async def test_two_stops_of_a_saved_run_announce_it_once_while_its_save_is_queue
     assert _on_screen() is None
 
 
+async def test_a_desktop_stop_of_a_saved_run_returns_once_its_save_is_on_disk(monkeypatch, tmp_path, events):
+    """KAN-676."""
+    run_id = _saved_desktop_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(bg_writer, "_sync", False)
+    release = threading.Event()
+    busy = asyncio.ensure_future(bg_writer.run(lambda: release.wait(10)))
+    try:
+        asyncio.get_running_loop().call_later(0.2, release.set)
+        await asyncio.wait_for(STOPS["desktop"](run_id), 10)
+        saved = await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)
+        assert saved.status is RunStatus.CANCELLED
+    finally:
+        release.set()
+        await asyncio.wait_for(busy, 10)
+        await asyncio.wait_for(bg_writer.flush(), 10)
+
+
 async def test_a_saved_run_whose_stop_failed_can_be_stopped_again(monkeypatch, tmp_path, events):
     run_id = _saved_desktop_run(monkeypatch, tmp_path)
     real = loops.stop_saved_run

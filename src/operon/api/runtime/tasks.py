@@ -20,6 +20,7 @@ from operon.core.run_logging import run_log_scope, run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus, StepRequest
 from operon.models.state import AgentState
+from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,9 @@ async def stop_run(loop: AgentLoop | _loops._StoredDesktopRuns, run_id: str) -> 
             await cancel_auto_run(run_id)
             await cleanup_cancelled_run(loop, run_id)
     publish_run_completed(run_id, record.status)
+    if isinstance(loop, _loops._StoredDesktopRuns):
+        # KAN-676: the CANCELLED save is only queued; a later step or a new desktop loop must not read the old one.
+        await bg_writer.flush()
     return record
 
 

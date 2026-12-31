@@ -97,11 +97,30 @@ async def test_the_check_refuses_a_server_that_waits_after_giving_up(tmp_path, m
     assert posted == []
 
 
+async def test_the_check_refuses_a_server_that_does_not_open_local_addresses(tmp_path, monkeypatch) -> None:
+    """KAN-356: the check's site is on 127.0.0.1."""
+    posted: list[str] = []
+    settings = {"browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off",
+                "browser_allow_private": "off", "trust_categories": "off"}
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posted.append(request.url.path)
+        return httpx.Response(200, json=settings)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
+    with pytest.raises(SystemExit, match="OPERON_BROWSER_ALLOW_PRIVATE=true"):
+        await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
+    assert posted == []
+
+
 @pytest.mark.parametrize("categories", ["on", None])
 async def test_the_check_refuses_a_server_that_asks_before_named_risks(tmp_path, monkeypatch, categories) -> None:
     """KAN-551: on by default, so only the server's own "off" lets the check start."""
     posted: list[str] = []
-    settings = {"browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}
+    settings = {"browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off",
+                "browser_allow_private": "on"}
     settings |= {"trust_categories": categories} if categories else {}
 
     def server(request: httpx.Request) -> httpx.Response:

@@ -221,6 +221,7 @@ _PLAIN_SWITCHES_OFF = [
     "use_vertex",
     "allow_unauthenticated",
     "browser_headless",
+    "browser_allow_private",
     "test_safe_mode",
     "strict_errors",
     "trace",

@@ -199,7 +199,7 @@ def check_case(case: Case, report: dict[str, Any], row: dict[str, Any], official
 
 def check_nothing_left(work: Path, private: Path, report_text: str) -> None:
     """No network log stays anywhere, and the report does not hold the demo password."""
-    left = [p.name for p in work.rglob("*.har")] + [p.name for p in private.glob("webarena-*")]
+    left = [p.name for p in work.rglob("*.har*")] + [p.name for p in private.glob("webarena-*")]
     if left:
         raise NotAsExpected(f"a network log or private folder was left behind: {', '.join(left)}")
     if w.DEMO_PASSWORD in report_text:

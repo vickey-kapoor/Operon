@@ -125,7 +125,10 @@ SHARED_SETTINGS: dict[str, str] = {
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
-_KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_ROOTS": ""}, "browser": {}}
+_KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_ROOTS": ""},
+                                             # KAN-356: benchmarks and dry runs serve sites on 127.0.0.1
+                                             # (Mind2Web, on public sites, turns it off again).
+                                             "browser": {"OPERON_BROWSER_ALLOW_PRIVATE": "true"}}
 
 
 def current_gemini_model(name: str) -> str:

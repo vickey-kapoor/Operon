@@ -11,6 +11,8 @@ import pytest
 
 from operon.models.policy import ActionType, AgentAction
 
+pytestmark = pytest.mark.usefixtures("fake_proxy_sign_in")
+
 # ---------------------------------------------------------------------------
 # Fixture: executor with test-safe-mode on
 # ---------------------------------------------------------------------------

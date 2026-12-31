@@ -69,6 +69,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # OPERON_BROWSER_PROFILE=off ($env:OPERON_BROWSER_PROFILE = "off"), or live_bench and live_smoke stop (KAN-573)
 # They also stop unless that server has OPERON_LESSONS off, in every mode (KAN-572)
 # and OPERON_WAIT_BEFORE_GIVING_UP off (KAN-634), and OPERON_BENCHMARK=on, so it does not ask before named risks (KAN-551)
+# A suite that serves its own site on 127.0.0.1 also needs OPERON_BROWSER_ALLOW_PRIVATE=true on that server (KAN-356)
 .venv\Scripts\python -m evals.live_smoke
 
 # Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, batch cell syntax, repo secrets and the eval dashboard:

@@ -302,6 +302,7 @@ async def test_resume_interrupted_of_an_interrupted_run_still_starts_the_provide
 
     async def resume(loop, rid):
         seen.append(rid)
+        return SimpleNamespace(status=RunStatus.RUNNING)
 
     monkeypatch.setattr(frontdoor._tasks, "resume_interrupted_and_schedule", resume)
     monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: SimpleNamespace(run_store=store, executor=None))

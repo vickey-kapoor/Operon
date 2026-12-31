@@ -20,7 +20,8 @@ run-name: Paid run · started by hand
 # donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
 # tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273),
 # running_plan (KAN-516: OPERON_RUNNING_PLAN on), planner=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (KAN-516:
-# a planner model over the screen model; spends Anthropic credits; not with running_plan) and
+# a planner model over the screen model; spends Anthropic credits; not with running_plan),
+# doneproof (KAN-541: OPERON_DONE_PROOF on, a free check of the model's done; sent-back dones make extra steps) and
 # cap=<USD>. mind2web cells (KAN-263, Online-Mind2Web, 25 fixed tasks on live sites, graded by its official
 # grader, mind2web.yml) take limit=<0..25>, only=<task id prefix>, steps=<n>, model=<as osworld> and
 # cap=<USD> (default $4), and always run the default branch (pr= and ref= are refused); they run on hosted runners and need the OPENAI_API_KEY of the paid-runs
@@ -142,6 +143,7 @@ jobs:
       hybrid: ${{ matrix.hybrid }}
       running_plan: ${{ matrix.running_plan }}
       planner: ${{ matrix.planner }}
+      done_proof: ${{ matrix.done_proof }}
       publish_videos: "false"  # publish-videos below keeps every cell's videos in one release
     # Passed by name; the values come from the paid-runs environment of the called jobs (KAN-282). Only the called
     # jobs decide which key reaches a cell (by its model and planner).

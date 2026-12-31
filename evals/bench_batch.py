@@ -38,26 +38,27 @@ default), ``gemini-3.6-flash``, ``gemini-3.8-flash`` or ``gemini-4-carbon``; no 
 default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
 default off, Gemini only for now, needs KAN-273), ``running_plan`` (KAN-516: OPERON_RUNNING_PLAN on; default off),
 ``planner=<claude id>`` (KAN-516: a planner model over the screen model, OPERON_SUBTASK_PLANNER; default none; it spends
-Anthropic credits; not with ``running_plan``), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
+Anthropic credits; not with ``running_plan``), ``doneproof`` (KAN-541: OPERON_DONE_PROOF on, a free check of the model's
+done; default off; no model call of its own, but a done it sends back costs more steps), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
 
 ``mind2web`` words (KAN-263: a fixed list of 25 Online-Mind2Web tasks on live sites, each in a fresh headless browser,
 graded by the benchmark's own WebJudge): ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
 ``only=<task id prefix>`` (1 to 32 hex characters that start an id in ``evals/mind2web_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (the same
 registry profiles and Gemini models as osworld), ``cap=<USD>`` (default 4). Mind2Web always runs the default branch
-(running a PR's code there could poison the default branch's cache), so ``pr=`` and ``ref=`` are refused. ``donecheck``, ``hybrid``, ``running_plan`` and ``planner=`` are refused
+(running a PR's code there could poison the default branch's cache), so ``pr=`` and ``ref=`` are refused. ``donecheck``, ``hybrid``, ``running_plan``, ``planner=`` and ``doneproof`` are refused
 on a mind2web cell.
 
 ``webarena`` words (KAN-496: a fixed list of 25 WebArena-Verified tasks on the shop admin site, each on a fresh local copy
 of the site, graded by the benchmark's official checker): ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs
 all 25), ``only=<task number>`` (one of the 25 frozen in ``evals/webarena_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as osworld), ``cap=<USD>``
 (default 3). WebArena always runs the default branch (as Mind2Web does), so ``pr=`` and ``ref=`` are refused, and so are
-``donecheck``, ``hybrid``, ``running_plan`` and ``planner=``.
+``donecheck``, ``hybrid``, ``running_plan``, ``planner=`` and ``doneproof``.
 
 ``webgames`` words (KAN-483: 52 fixed browser puzzles built from upstream WebGames, each passed only by naming the
 password it shows when solved): ``limit=<0..52>`` (the first N tasks; 0 or leaving it out runs all 52),
 ``only=<task id prefix>`` (the start of an id in ``evals/webgames_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as
 osworld), ``cap=<USD>`` (default 2). WebGames runs the default branch only, so ``pr=`` and ``ref=`` are refused, as are
-``donecheck`` and ``hybrid``.
+``donecheck``, ``hybrid`` and ``doneproof``.
 
 ``gemini`` and ``thin`` are accepted and change nothing (``full`` and ``same-critic`` are errors:
 the Full harness was removed, KAN-183). A line for Operon's own suites (browser, desktop, hybrid, ...)
@@ -174,6 +175,7 @@ class Cell:
     hybrid: bool = False  # osworld only: structure plus file and shell tools (KAN-276)
     running_plan: bool = False  # osworld only: OPERON_RUNNING_PLAN (KAN-516)
     planner: str = ""  # osworld only: the planner model's id (KAN-516); empty is none
+    done_proof: bool = False  # osworld only: OPERON_DONE_PROOF (KAN-541)
     pr: str = ""
     ref: str = ""
     cap: float = DEFAULT_CAP_USD  # a mind2web, webarena or webgames cell starts at its own default
@@ -192,6 +194,8 @@ class Cell:
                 label += " · running plan"
             if self.planner:
                 label += f" · planner {PLANNER_MODELS[self.planner]}"
+            if self.done_proof:
+                label += " · done proof"
             if self.done_check:
                 label += " · done check"
             return label
@@ -272,6 +276,11 @@ def parse_line(line: str, number: int) -> Cell | None:
             if cell.kind != "osworld":
                 raise BatchError(f"{where}: donecheck is for osworld cells.")
             cell.done_check = True
+            continue
+        if word == "doneproof":
+            if cell.kind != "osworld":
+                raise BatchError(f"{where}: doneproof is for osworld cells.")
+            cell.done_proof = True
             continue
         if word == "hybrid":
             if cell.kind != "osworld":
@@ -373,7 +382,7 @@ def parse_batch(text: str, max_total_usd: float = DEFAULT_MAX_TOTAL_USD) -> list
     seen: set[tuple] = set()
     for cell in cells:
         # only= overrides limit, so limit is not part of the cell's identity then.
-        key = (cell.kind, cell.zoom, cell.per_set, cell.set_name, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.gemini_model, cell.done_check, cell.hybrid, cell.running_plan, cell.planner, cell.pr, cell.ref)
+        key = (cell.kind, cell.zoom, cell.per_set, cell.set_name, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.gemini_model, cell.done_check, cell.hybrid, cell.running_plan, cell.planner, cell.done_proof, cell.pr, cell.ref)
         if key in seen:
             raise BatchError(f"{cell.label} is in the batch twice.")
         seen.add(key)
@@ -431,7 +440,7 @@ def matrices(cells: list[Cell]) -> dict:
             )
         else:
             osworld.append(
-                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "done_check": "on" if cell.done_check else "off", "hybrid": "on" if cell.hybrid else "off", "running_plan": "on" if cell.running_plan else "off", "planner": cell.planner, "cap": cap, "suffix": suffix}
+                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "done_check": "on" if cell.done_check else "off", "hybrid": "on" if cell.hybrid else "off", "running_plan": "on" if cell.running_plan else "off", "planner": cell.planner, "done_proof": "on" if cell.done_proof else "off", "cap": cap, "suffix": suffix}
             )
     return {
         "grounding": {"include": grounding},

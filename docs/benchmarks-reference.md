@@ -51,6 +51,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # --hybrid on (default off; batch word `hybrid`, workflow input hybrid) sets OPERON_TOOLS=all and OPERON_STRUCTURE=on (KAN-276): screen structure, file and shell tools on the task VM, http_get from the runner, file paths allowed under /home, /tmp and ~ (the file guard would otherwise stop the task). Gemini only for now (refused with --model/model=). Needs KAN-273 merged; without it every task would fail Operon's environment check, so the run stops before any task VM boots. Off sets both to off.
 # --running-plan on (default off; batch word `running_plan`, workflow input running_plan) sets OPERON_RUNNING_PLAN=on (KAN-516).
 # --planner claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (default none; batch word `planner=<id>`, workflow input planner) sets OPERON_SUBTASK_PLANNER=on and OPERON_SUBTASK_PLANNER_MODEL (KAN-516): needs ANTHROPIC_API_KEY and spends Anthropic credits (need Vickey's cost OK); not with --running-plan on; no recordings for either.
+# --done-proof on (default off; batch word `doneproof`, workflow input done_proof) sets OPERON_DONE_PROOF=on (KAN-541): a free check of the model's done. No model call of its own, but sent-back dones make extra steps; no recordings.
 # --model (empty = Gemini) runs Claude or GPT through the KAN-168 model adapter (OPERON_DESKTOP_BACKEND=model); they spend Anthropic/OpenAI credits: need Vickey's cost OK (about $3-6 per 25 tasks per model). Batch cell: osworld model=<profile>
 
 # Windows Agent Arena subset (KAN-184; 25 fixed tasks in evals/waa_subset.json, scored by WAA's own evaluator):
@@ -154,7 +155,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 #   with cells: the day's approved queue in one run, caps summed up front (KAN-105, benchmark.yml, evals/bench_batch.py).
 #   zoom on a grounding cell is OPERON_ZOOM=dense (KAN-82). Cells:
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [set=<v2-desktop|v2-web|pro|osworld-g>] [pr=<n>|ref=<ref>] [cap=<USD>]   (no set=: the three ScreenSpot sets; set=osworld-g allows per_set up to 564)
-#       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
+#       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [doneproof] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4; only= is 1 to 32 hex characters starting an id in evals/mind2web_tasks.json)
 #       webgames [limit=<0..52>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebGames puzzles, default branch only, no grader; default cap 2)

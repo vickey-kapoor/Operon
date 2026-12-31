@@ -21,9 +21,8 @@ Approve), `~/.operon` and a local `.env`.
 - **Three claude.ai projects (Vickey, 2026-12-30).** "Operon planning and research" plans: research, specs, approvals,
   Jira, Confluence, health checks and summaries. "Operon coder" builds the stories. "Operon reviewer" checks and ships them.
   The planning project finishes and ships the builds it already had running and starts no new ones, small bugs included;
-  the one exception is KAN-660 (hidden tests), built there after KAN-656 merges. Operon coder builds KAN-656 first; new
-  approved jobs go to it once KAN-656 has merged. This split wins wherever this file, `docs/merging.md`,
-  `docs/local-playbook.md`, `AGENTS.md` or the pipeline skill (`.claude/skills/pipeline/SKILL.md`) says that the project chat, the story
+  the one exception is KAN-660 (hidden tests), built there. New approved jobs go to Operon coder. This split
+  wins wherever this file, `docs/merging.md`, `docs/local-playbook.md`, `AGENTS.md` or the pipeline skill (`.claude/skills/pipeline/SKILL.md`) says that the project chat, the story
   thread or "you" starts builds, marks a PR ready, reviews it, merges it or closes its story; every check, review and approval stays:
   - **Operon coder stops at a draft PR** with its checks green, its description filled in and a short handover note on it, and
     tells Operon reviewer the story, the PR link and the head commit. It never marks a PR ready, runs the verifier or Fable on
@@ -62,6 +61,20 @@ Approve), `~/.operon` and a local `.env`.
   with options and a cost estimate.
 - **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
   what's next, and ask for missing approvals before it runs out. The approval limits do not change.
+  How it works in Operon coder (KAN-657):
+  - A build session ends with one result message: the story, the PR link, the head commit, and a "Next:" line. That line names
+    the first job in the queue that can start now, or says why none can. The session does not start that job itself.
+  - The project chat starts that job in a fresh thread in the same turn, or writes down why not, in its reply and next to the
+    job in the queue in project memory.
+  - The chat checks the queue the same way each time it is told that something may have changed. Who tells it: Operon reviewer when a
+    job merges or is parked; the planning project or Vickey when they send a new job; the chat Vickey says "resume" to when a pause is
+    lifted; whoever owned the broken main when it is repaired; the planning project when one of its own builds ends and frees a slot.
+  - The queue is the approved jobs the planning project or Vickey sent, in their order; it wins over the Jira search in
+    `docs/local-playbook.md`, step 1, but the approval checks there apply to every queued job. A job can start when it is approved, still
+    To Do and what it depends on has merged. Good reasons to wait: five builds are running, `auto-work-paused` is open, main is
+    broken, or a running build touches the same code. If only that job is held up, start the next one that can go.
+  - If the queue is empty, the chat tells the planning project in the same turn. No timer does any of this.
+  - Aim: the typical wait from a merge (GitHub) to the next start (a story's move to In Progress) is under 15 minutes.
 - At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
   from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.

@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: Independent Opus verifier. Use to cross-check every finding (is the issue real?) and every fix (review the diff, run lint, type check and tests) before it is merged or reported. Never the agent that wrote the change.
+description: Vera, the verifier. Independent Opus verifier. Use to cross-check every finding (is the issue real?) and every fix (review the diff, run lint, type check and tests) before it is merged or reported. Never the agent that wrote the change.
 model: opus
 tools: Read, Grep, Glob, Bash
 ---

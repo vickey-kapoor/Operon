@@ -193,6 +193,7 @@ For the whole repo:
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - Windows mypy passed a Windows-only `subprocess` constant inside a conditional expression, and Linux CI's Type check failed (KAN-281, #492) -> branch on `sys.platform` with an if statement, which mypy narrows per platform, and run `mypy --platform linux` on platform code before pushing; CI's Type check job is the Linux guard [guarded for Windows-only code: `tests/ci/test_nightly_ci.py::test_the_type_check_job_also_checks_windows_code`].
 - A review caught new `noqa` and `type: ignore` suppressions added to make CI pass -> fix the type or the code instead; never add a suppression that hides a CI rule (#498, KAN-367) [guarded for dead, blanket and config-level suppressions (pyproject keys, mypy.ini, nested ruff.toml or pyproject.toml, extra flags on CI's mypy commands, a noqa naming RUF100 or PGH004, any nosec): `tests/test_suppressions.py`; a new live noqa still needs review].
+- A status record shared by parallel helpers of one kind was cleared by the first to finish -> give each run its own key (#824, KAN-653).
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

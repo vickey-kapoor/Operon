@@ -1,0 +1,397 @@
+{
+  "format": 2,
+  "answer_format": "gemini",
+  "model_profile": null,
+  "task": "osw_3299584d",
+  "mode": "desktop",
+  "intent": "On my surface pro whenever I launch Chrome it always opens \"funbrain.com.\" I don't want this. I cleared my cache but it still happens. What should I do?",
+  "outcome": null,
+  "status": "succeeded",
+  "stop_reason": "task_completed",
+  "max_steps": 50,
+  "permission_mode": "auto",
+  "screen": {
+    "width": 1920,
+    "height": 1080
+  },
+  "settings": {
+    "BROWSER_HEADLESS": "false",
+    "BROWSER_HEIGHT": "1080",
+    "BROWSER_WIDTH": "1920",
+    "GEMINI_MODEL": "gemini-3.5-flash",
+    "OPERON_ALLOWED_FILE_ROOTS": "",
+    "OPERON_AUTO_CONFIRM": "true",
+    "OPERON_BROWSER_BACKEND": "computer_use",
+    "OPERON_BROWSER_MODEL": "gemini-3.5-flash",
+    "OPERON_BROWSER_THINKING": "low",
+    "OPERON_CHANGE_NOTE": "false",
+    "OPERON_CHECKPOINTS": "false",
+    "OPERON_CLAUDE_ZOOM": "false",
+    "OPERON_CLICK_TEXT": "false",
+    "OPERON_DESKTOP_BACKEND": "computer_use",
+    "OPERON_DESKTOP_MODEL": "gemini-3.5-flash",
+    "OPERON_DESKTOP_PLATFORM": "linux",
+    "OPERON_DESKTOP_THINKING": "low",
+    "OPERON_DONE_CHECK": "false",
+    "OPERON_DONE_CHECK_MODEL": "gemini-3.5-flash",
+    "OPERON_DONE_PROOF": "false",
+    "OPERON_DPI_AWARE": "false",
+    "OPERON_EXPECT_CHECK": "false",
+    "OPERON_FOCUS_GUARD": "false",
+    "OPERON_FRESH_LOOK": "false",
+    "OPERON_GEMINI_SAFETY": "default",
+    "OPERON_KEYRING": "auto",
+    "OPERON_MODEL_PROFILE": "",
+    "OPERON_MODEL_REGISTRY": "",
+    "OPERON_OSWORLD_POST_ACTION_WAIT_S": "2.0",
+    "OPERON_PARALLEL_RUNS": "1",
+    "OPERON_PERMISSION_MODE": "",
+    "OPERON_PLANNER": "false",
+    "OPERON_PLANNER_MODEL": "gemini-3.5-flash-lite",
+    "OPERON_PROGRESS_REVISIT": "false",
+    "OPERON_SANDBOX_MEMORY_MB": "4096",
+    "OPERON_SECRETS": "false",
+    "OPERON_SETTLE_DETECT": "false",
+    "OPERON_SETTLE_MAX_S": "3.0",
+    "OPERON_STRUCTURE": "false",
+    "OPERON_TASK_NOTE": "false",
+    "OPERON_TASK_NOTE_MAX_ITEMS": "8",
+    "OPERON_TOOLS": "off",
+    "OPERON_TRUST_ALLOW_DOMAINS": "",
+    "OPERON_TRUST_CATEGORIES": "false",
+    "OPERON_TRUST_CATEGORY_LIST": "",
+    "OPERON_TRUST_CONFIRM": "",
+    "OPERON_TRUST_DENY": "",
+    "OPERON_TRUST_GATE": "true",
+    "OPERON_ZOOM": "dense",
+    "OPERON_ZOOM_FACTOR": "2.0",
+    "OPERON_ZOOM_MIN_SIDE": "2000"
+  },
+  "host": {
+    "os": "posix",
+    "home": "/home/runner",
+    "cwd": "/home/runner/actions-runner/_work/Operon/Operon"
+  },
+  "gate_urls": [],
+  "turns": [
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: hotkey.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "hotkey",
+        "args": {
+          "intent": "Focus address bar to navigate to Chrome settings",
+          "keys": [
+            "Control_L",
+            "l"
+          ]
+        },
+        "id": "call_13784918107602182397"
+      },
+      "function_calls": [
+        {
+          "name": "hotkey",
+          "args": {
+            "intent": "Focus address bar to navigate to Chrome settings",
+            "keys": [
+              "Control_L",
+              "l"
+            ]
+          },
+          "id": "call_13784918107602182397"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "hotkey",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "hotkey",
+              "args": {
+                "intent": "Focus address bar to navigate to Chrome settings",
+                "keys": [
+                  "Control_L",
+                  "l"
+                ]
+              },
+              "id": "call_13784918107602182397"
+            },
+            "thoughtSignature": "EvAKCu0KAVjVB3ugkvrQ9ezC2pfSLI0gzRfTBLcjGn39FR2SmpkK8EOy1gS97a6XZnI+f0R7ESFmEf4PWxJzyQM97DcNJON50g3vFpYNSobLBu/EGiTit+TKhba065QgY6eWlJTrIs8Yal6CBNsvY7E6YHm07e6av0CprSk2VMPXsI9TXvHGDHKeTf4b4rBsq8qOxDpU1TvhBrjXvpKdPxZxoM5LFs1JUuCM1fzo60YPd3J7u0yUx96VqCxkMOPMsxPQMF0YyM9IFEdxcMeME5dqSTulQ7ec2GktpSvPgimetiKCdI/1j/Tqffo/nbijyXpRzk2n3r+rJRgDx4uBtiF1tsn35jixzKOMJ+fZ6aLiYo5JcSrNj3B+bAFpKa7mm5mumB6s2mAcPHmS+14zrj1X3VSabWL1JWdBjNnVYyrMrPDjFPYxBPvNWcDAOP3qEUw3H0nCV/JNMHrVGVs6UqcokPfL5zXNK4rvbckv6Sz2rWwLNU9YcMnCCSTMld9oJaExDLcte4nSWFJi0OCuF23ymDXMuGN2IeNC5I8lieHRiJvDausM38wwZaqZYi3j1mfSS7+3/7cnLel1lN2YF1aSIFAGAsxfLRHELRZX5JAviOm68D3e5FPD7bL3yCE+pUYP/VWUd3bzzHMr7FBjFJ2c0vTlcTOl4BU9GdQFg5htgwjh2sq/WO3YlFs0uj0CVTCdPe+fO9QWljv/IT77UKBFbCPOBb8fqpfyCFhMbauatDz/UN8n+FNdh/w35RDLtrZMbRInGieaszycjUwbJC2m7+khfrClnLf73nVBTownGdNKncZUE7WPYjpMmMPohMBMD2TlCNL98bSnd6XaLnebnmyly0Ylk2ZzeUb5jl53mSP7hSAQUQTX17wGog84P4kmo7H09WOWD9Rmq11N8IrBUDuBxT21eewmZbyRl8tHlcw++b2HBVQlIkKUZ9q6/Sdrl7w/5HlKrxDm9zfnrfQxEQ70Rva+JT4RxNzYTHhDbgplDPdIg3FVyN3/R/BU89/0DQ4fMPJS8Zk1wm7ghegymX4hSaSfV2bxveWYoQXurOlF/6mT2ffDpru/GIxGfLOW/v4xtAdLtj4FD/fv3cCqvyX/Fd6m/FuwfNBjMgta4Xg5QlwW4q18cHfvVz99Ae8tBFPZczmzETNLGVERMMOpPQWUEbzGyWnZa4phTH32QF7JuX6eD0Kda7jCZ8gJjgQ8ij2Rs0hugYEXIx+Ug6fLtfkqv5luHots3ceKLRjLJdDAK/eCidd1/Sk2FrcDnRHacPMRg4yWdA/T8LcBHsokX1bItU+JBkK/bGmOr9Sdg3JlvIteUG9Pad5bqomph8+ZQ21vIvmVmEyy6qMUK4n5bPA+xHnFqylfTIByf78R5lHwZK6lVZb6NgvK8MO/DyA6irlRGm1PA7KaiYBnIUJwchjqH9BMN3P2QZnlz/8Ammzg/tqleX5SCbMtN/epiPFejTV+vbQzjLRkUNKwHnrPq9oZ+0rsl48QhqL4gPyYEbw91Dr4zXxIyZb5wqgCIo4orqB3Eue5khDAamPM5dES8qpiCiYsM7J7fpBosS3Hi1VUUxNpDAoZT6biaZWIoStva+m3QqtFxvbFCJQgvUjXsOGaPSvC/B/6lzAzGvteaEXC1OmqLuTTxPMMRtqF1c/CSjxocrADjaRgsnPh2pX8JYWt7EBetb4X48uk7K+sYdwDpb45B2IPto9I3PBqlrlUquqZ9xDeZCyagpAQBqdMoh5inejiyMVnJOP2haD0qHQpIChJh16Mfn52T9sG+IivpNaIB1vP0ULB9HyGXoqlN0IcjqsCdlhOgYNYsdBAwbGEbUd8ejR/+C6CqI40EUe+"
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "hotkey",
+        "function_names": [
+          "hotkey"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: type.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "type",
+        "args": {
+          "text": "chrome://settings/onStartup",
+          "intent": "Type chrome settings URL and press Enter",
+          "press_enter": true
+        },
+        "id": "call_3833818231175386883"
+      },
+      "function_calls": [
+        {
+          "name": "type",
+          "args": {
+            "text": "chrome://settings/onStartup",
+            "intent": "Type chrome settings URL and press Enter",
+            "press_enter": true
+          },
+          "id": "call_3833818231175386883"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "type",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "type",
+              "args": {
+                "text": "chrome://settings/onStartup",
+                "intent": "Type chrome settings URL and press Enter",
+                "press_enter": true
+              },
+              "id": "call_3833818231175386883"
+            },
+            "thoughtSignature": "EuMBCuABAVjVB3urwTHMxLhb4ei6hIqN5JvkGuZ/2em/Ab+hMSuUaaqQrS7NB7JbysLqeKvC/QYhym2Z9nHYyGJXN8Yq1r7l01MSVBrmkEg0eJ8czhJ5d4boVSREFuTITOW2axR+XdZDWbESmEJOAcDxB5xRVYapOqCnE5ccL27NYgA3Ywr1Lguamuw+v4OFX+9o+Kh1BJLzWkV2oQPqm3PoKCKaXCp4anRBBn/RngZhjHhKEZ/w4b6uvxB/VOa7+L9ziPOroFoaVeMsHhHMF9knu5OzLPlvRLyQ5ajQcPxXOStfPTU="
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "type",
+        "function_names": [
+          "type"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "Computer Use step evaluated. Tool call: click.",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "click",
+        "args": {
+          "y": 240,
+          "intent": "Select Open the New Tab page on start-up",
+          "x": 355
+        },
+        "id": "call_4128673337074716486"
+      },
+      "function_calls": [
+        {
+          "name": "click",
+          "args": {
+            "y": 240,
+            "intent": "Select Open the New Tab page on start-up",
+            "x": 355
+          },
+          "id": "call_4128673337074716486"
+        }
+      ],
+      "rationale": "Computer Use step evaluated.",
+      "confidence": 0.7,
+      "active_subgoal": "click",
+      "model_content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "click",
+              "args": {
+                "y": 240,
+                "intent": "Select Open the New Tab page on start-up",
+                "x": 355
+              },
+              "id": "call_4128673337074716486"
+            },
+            "thoughtSignature": "EqwDCqkDAVjVB3sDmPEtRDbX7rj+9JqYjarxhwS+8ifmJd5HBCtJ5CfRQakYWvU3f3uRrkNoSuOKcJkYKLeV2o0GrqHh8nqCiPZiq+QdLtgrKLUCxnNj0GV8sKN5/nDktkE2N3k75VPWvHSPx+88H3c/HMx6n/u2UY1SXAPaCliuhbpxrda8DmBXXHIV3VQ4ETg/zK6X9By17gXSLPP3iMQ5JuZ2Asq5JNkP/U9t9N+7pudGrDCV+W4z1JhXO6zUxYzF1tSqcgfYc9RYVElUbPauCwoCwAYXMdiy61UMASrbCVG6cJ9ewitrZJMVLfghr4mhS3ByJ7OsmeJOR85RQGBFM1iWpn1NIZiKLnefbAwvIqpaisIzkQOp4ehZVBAdUXPVn9pueehkGOueuIY+OBlJTGRcYrZywN8SC+0RSBJZj7hQOLT7/p2tngGBIGJyqZEwnc7kNTNQhtO4sHZxawE1wxc0WlryRvS8yqgAadr9OHMF4qLD7xKi59bWmSHVWVn/GrHsUMCnqASVHUgkE5zgK1ugOwUvX5m85vVIGDcJctwxNdEmiVw3lc1E7b4="
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [],
+        "had_function_call": true,
+        "function_name": "click",
+        "function_names": [
+          "click"
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "The screen shows Chrome settings with the \"On start-up\" option updated to \"Open the New Tab page.\"",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "action": {
+        "action_type": "wait",
+        "wait_ms": 1000
+      },
+      "rationale": "The screen shows Chrome settings with the \"On start-up\" option updated to \"Open the New Tab page.\"",
+      "confidence": 0.4,
+      "active_subgoal": "gather more browser context",
+      "model_content": {
+        "parts": [
+          {
+            "text": "The screen shows Chrome settings with the \"On start-up\" option updated to \"Open the New Tab page.\"",
+            "thoughtSignature": "EoEDCv4CAVjVB3tRE05LujbAUx3RGvr08JUw+ZxHB/CAn3cQS9bAWLzPGuaoc0AcSHnVOkwxvk9cTfbvlxazCSGHWMgvFw4Sjbp5mUOeermTW6c2pTKPejqDCyPr8Qla2QTk/woM4trr1GEMx1/No2QLDgi2org+Ec6E5fnxNvL5NDY4EwprxrH8X77xqMoTDUyy8qzcTpdjothHrbFURzYG4EoNHHe24ffkmpfi6+qe5yr2mxQMs7o0j/4WH6S4IVZgHfCntnwl1RWEi/GROCPoapijFTdv+geYIjd8jlaPZw6u5KnWlNJbcHJOKlgFljjkgyg4yNLOO7zruii5VP3dcgJFdVzIcgRy9o25ENUSD2PZ9MRCfcTAdfut0GWUijXC1pbFH1pjCIJ+dftzbaE+YwMj+IING//sMscNeuw1WEFwDGKVtAe4H6csqTPyIRC7YO/Uf/R38/lhJqgdP/o3ac8vDtHuW/raiGOKooTDZgB1L6tZd4sQYNXjvM23wZPNAw=="
+          }
+        ],
+        "role": "model"
+      },
+      "raw_candidate": {
+        "finish_reason": "STOP",
+        "text_parts": [
+          "The screen shows Chrome settings with the \"On start-up\" option updated to \"Open the New Tab page.\""
+        ],
+        "had_function_call": false
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "action": {
+        "action_type": "hotkey",
+        "key": "Control_L+l"
+      },
+      "success": true,
+      "detail": "Executed hotkey on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 2,
+      "action": {
+        "action_type": "type",
+        "text": "chrome://settings/onStartup",
+        "press_enter": true,
+        "clear_before_typing": false
+      },
+      "success": true,
+      "detail": "Executed type on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 3,
+      "action": {
+        "action_type": "click",
+        "x": 682,
+        "y": 259
+      },
+      "success": true,
+      "detail": "Executed click on the OSWorld VM",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 4,
+      "action": {
+        "action_type": "stop"
+      },
+      "success": true,
+      "detail": "stop: nothing to do",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    }
+  ],
+  "model_view": {
+    "screen": [
+      1920,
+      1080
+    ],
+    "sent": [
+      1920,
+      1080
+    ],
+    "prompt": {
+      "file": "desktop_computer_use_prompt_linux.txt",
+      "sha256": "9098069fcac9152ceff07534948baf569cac3352230821cd85ed43c9641f5fa3",
+      "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "tools": {
+      "names": [
+        "launch_app",
+        "give_up"
+      ],
+      "sha256": "2a46033b80eda37970ba4e3663ad54207e95d1cf677b8301b374c2dcf47d4162"
+    },
+    "keep_screenshots": 0,
+    "computed_at": "c3661af28c9fd1a5e0c574010827a90dd7797ed8"
+  },
+  "osworld": {
+    "domain": "chrome",
+    "id": "3299584d-8f11-4457-bf4c-ce98f7600250",
+    "score": 1.0,
+    "passed": true,
+    "git_sha": "1ea9433b716da5cb16c3565509c78af1836023dc"
+  }
+}

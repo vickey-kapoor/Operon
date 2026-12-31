@@ -416,8 +416,9 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 
 `job-records.yml` ("Record finished build jobs (free)", every 3 hours, or by hand with `dry_run` or `prs`) runs
 `python -m evals.job_records`: one row in `job_records` for each PR merged into `main` in the last 14 days that has
-none yet, oldest first, at most 40 a run. It reads GitHub only, calls no model and costs nothing. A column is empty
-(NULL) when GitHub cannot tell.
+none yet, oldest first, at most 40 a run. A row's facts come from GitHub and its cost from what the job's sessions saved
+(below). It calls no model and costs nothing. A column is empty (NULL) when GitHub cannot tell, or, for the cost, when no
+session saved one.
 
 | Column | Meaning |
 |---|---|
@@ -429,21 +430,51 @@ none yet, oldest first, at most 40 a run. It reads GitHub only, calls no model a
 | `review_rounds` | Commits Codex finished a review of; 0 when it left nothing |
 | `merges_from_main` | Merge commits that brought in a commit from outside the PR; empty over GitHub's 250-commit list |
 | `sessions` | Claude sessions seen in `Claude-Session:` commit trailers, or in links in the PR body and the author's comments; empty when none |
-| `est_cost_usd` | Always empty: see below |
+| `est_cost_usd` | Sum of the estimates saved by the PR's sessions (below); empty when none saved one |
 | `bug_prs` | Later PRs that say this one caused their bug |
 | `recorded_at` | When the row was first saved |
 
 Limits:
 
-- **Cost is empty** because no script can read a Claude session's token use: the session's own container keeps no
-  transcript, and GitHub does not know it. Amounts would never go in the repository or in the monthly bill.
-  A Claude session can see an estimate of its own cost through its own tools at the end of a turn, but no workflow or
-  script can, so filling the column needs its own story.
+- **Cost comes from the sessions themselves**: no workflow or script can read what a Claude session cost, so a PR whose
+  sessions saved nothing stays empty.
 - A session is counted only if it left a commit trailer or its link on the PR (in the body, or in a comment by the
   PR's author).
 - **Mark a bug** with a line `Caused by: #123` (several: `#123, #456`) in the fixing PR's body before it merges. Added
   later, or if the row of 123 did not exist yet (the run warns), run the workflow by hand with `prs` = both numbers.
   Removing the line does not remove the mark.
+
+### Saving a session's cost (KAN-661)
+
+**Who:** every session that worked on a job's PR (build, fix, check).
+
+**How:** call `get_session` with no id and take `external_metadata.usage.cost_usd`, the session's running total,
+subagents included. Then run this through the Neon connector's `run_sql`, in the project and database that hold
+`job_records`, with your session's `session_` id as `get_session` returns it, the PR number and the amount (dollars,
+under 1000 for one session):
+
+```sql
+INSERT INTO job_session_costs (session, pr, est_cost_usd)
+VALUES ('session_...', 123, 0.00)
+ON CONFLICT (session) DO UPDATE SET pr = EXCLUDED.pr, saved_at = EXCLUDED.saved_at,
+  est_cost_usd = CASE WHEN EXCLUDED.est_cost_usd > job_session_costs.est_cost_usd THEN EXCLUDED.est_cost_usd ELSE job_session_costs.est_cost_usd END;
+```
+
+- One row per session, so saving again replaces it and never adds. The amount only goes up, so an older reading cannot
+  lower it; a too-high typo is fixed by hand.
+- The estimate is missing until the session's first turn has ended, so save on a later turn (the CI result wakes a
+  builder anyway). For a session that gets no later turn, another session or the chat of the same Claude project can
+  read it with `get_session` and that id; other projects are refused.
+- The next run of the workflow that can list the merged PRs adds the rows up, but not a dry run (the first run after
+  this change also makes the table).
+
+Limits:
+
+- It is an estimate, not a bill, and stays out of the monthly bill (cost records below).
+- Amounts never go in the repository, a PR, Jira or a log.
+- A session that worked on several PRs is counted once, on the last PR it named.
+- A session's last turn, the project chats and scheduled tasks are not counted.
+- A job can be missing a session: compare the number of rows saved for its PR with its `sessions` column.
 
 ## Cost records (KAN-521)
 

@@ -39,7 +39,7 @@ it whole.
 Most of the cost is re-reading context, not writing code: every subagent starts from zero, and a long session that has been
 idle for over an hour is sent again in full.
 
-- One story per session. When its PR is merged or parked, stop there; the next story gets a fresh session.
+- One story per session. When its PR is handed over, merged or parked, stop there (a builder comes back only for the reviewer's fixes); the next story gets a fresh session.
 - Keep big output out of the context: pipe tests, logs and API answers through `tail`, `grep` or `--jq`; read the part of a
   file you need, not all of it.
 - Start a subagent only for a pipeline step that calls for one, and give it the exact files, base and head, so it does not

@@ -325,7 +325,7 @@ Two browser upload actions exist, both on `NativeBrowserExecutor`:
 | Action | Mechanism | Headless-safe |
 |---|---|---|
 | `upload_file` | Playwright file-chooser interception (sets the file directly, bypassing the OS picker) | Yes |
-| `upload_file_native` | Clicks the visual target, then drives the native OS picker via `os_picker_macro.py` (type path, Enter) | No (headed only) |
+| `upload_file_native` | Clicks the visual target, then drives the native OS picker via `os_picker_macro.py` (type path, Enter); the run's own browser's file window only, only while it is in front, Windows only | No (headed only) |
 
 `upload_file_native` is a browser action; the OS picker macro uses desktop input
 primitives internally to drive the native file dialog. Failure signals include

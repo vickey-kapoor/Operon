@@ -567,6 +567,15 @@ def test_a_stop_answer_wins_over_later_words(tmp_path: Path) -> None:
     assert w.final_words(tmp_path) == "kept"
 
 
+def test_an_answer_that_was_sent_back_is_not_the_runs_answer(tmp_path: Path) -> None:
+    """KAN-491: the reader is shared with Mind2Web."""
+    rows = [{"step_index": 1, "executed_action": {"success": True, "action": {"action_type": "stop", "text": "rejected"}},
+             "verification_result": {"status": "uncertain", "stop_condition_met": False}},
+            {"step_index": 2, "executed_action": {"success": True, "action": {"action_type": "wait"}}}]
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert w.final_words(tmp_path) is None
+
+
 def test_two_site_errors_in_a_row_stop_the_run_without_a_model_call(tmp_path: Path, private_tmp: Path) -> None:
     fake = FakeRun()
     code, report, site = run_main(tmp_path, fake, FakeSite(["no", "still no"]), "--limit", "4")

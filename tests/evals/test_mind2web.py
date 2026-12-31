@@ -342,6 +342,28 @@ def test_the_trajectory_is_schema_v2_with_one_screenshot_per_step(tmp_path: Path
     assert (tmp_path / "t1" / "trajectory" / "3.png").read_bytes() == m.tiny_png(9)  # after.png wins
 
 
+SENT_BACK = {"status": "uncertain", "stop_condition_met": False}
+STOOD = {"status": "success", "stop_condition_met": True}
+
+
+def stop_row(i: int, text: str, verification: dict) -> dict:
+    return {**step(i, {"action_type": "stop", "text": text}), "verification_result": verification}
+
+
+@pytest.mark.parametrize("rows, answer", [
+    ([stop_row(1, "rejected", SENT_BACK), step(2, {"action_type": "click", "x": 1, "y": 2})], None),
+    ([stop_row(1, "rejected", SENT_BACK), stop_row(2, "final", STOOD)], "final"),
+    ([stop_row(1, "final", STOOD)], "final"),
+])
+def test_the_grader_never_gets_an_answer_that_was_sent_back(tmp_path: Path, rows: list[dict], answer: str | None) -> None:
+    write_run(tmp_path / "runs", "r1", rows)
+    task = {"task_id": "t1", "confirmed_task": "Do X", "website": "https://a.test/"}
+    counts = m.write_trajectory(task, tmp_path / "runs" / "r1", tmp_path / "t1")
+    result = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))
+    assert result["agent_final_answer"] == answer
+    assert counts["steps"] == len(result["action_history"]) == len(rows)  # the step itself stays
+
+
 def test_a_missing_run_writes_an_empty_trajectory(tmp_path: Path) -> None:
     task = {"task_id": "t1", "confirmed_task": "Do X", "website": "https://a.test/"}
     assert m.write_trajectory(task, None, tmp_path / "t1") == {"steps": 0, "screenshots": 0}

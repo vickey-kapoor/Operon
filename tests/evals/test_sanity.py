@@ -780,6 +780,7 @@ def test_without_a_planner_nothing_changes(tmp_path: Path, quick: None, monkeypa
     (("--planner", SONNET), "", "needs ANTHROPIC_API_KEY"),
     (("--planner", "claude-opus-5-5"), "k", "--planner"),
     (("--running-plan", "on"), "k", "running plan"),
+    (("--done-proof", "on"), "k", "done proof"),
 ])
 def test_a_planner_that_cannot_run_as_asked_starts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
                                                            extra: tuple, key: str, says: str) -> None:

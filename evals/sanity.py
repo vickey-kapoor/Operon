@@ -651,6 +651,8 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         parser.error("the sanity test has no done check; drop --done-check on. Nothing ran.")
     if args.running_plan == "on":
         parser.error("the sanity test has no running plan arm; drop --running-plan on. Nothing ran.")
+    if args.done_proof == "on":
+        parser.error("the sanity test has no done proof arm; drop --done-proof on. Nothing ran.")
     if args.planner and args.planner not in PLANNERS:
         parser.error(f"--planner is none or {' or '.join(PLANNERS)}. Nothing ran.")
     if args.planner and not os.environ.get("ANTHROPIC_API_KEY", "").strip():

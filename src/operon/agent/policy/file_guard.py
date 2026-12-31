@@ -40,6 +40,12 @@ a page cannot plant a task that later runs with nobody watching. Naming the path
 
 The same for the paired phones' file and its lock (KAN-557): a write there could add a device or clear the daily count.
 
+And (KAN-500): ``write_file`` and ``read_text`` may not write in Operon's own folders (the same list no work folder
+may touch: other runs, memory, settings, artifacts), or over its settings files wherever their links lead, or
+make a ``.env`` in the working folder or above it, which the next start would load. The
+current run's folder stays open apart from its record. Naming the path or allowing its folder does not lift that.
+Reads are judged as before.
+
 Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
 them to a page without their path being named: attaching a file is naming it. Other gates still apply.
 
@@ -54,8 +60,15 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from operon.agent.task_files import TaskFilesError, inside, limit_folder, same_path
+from operon.agent.task_files import (
+    TaskFilesError,
+    inside,
+    limit_folder,
+    operon_folders,
+    same_path,
+)
 from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
+from operon.core import paths
 from operon.core.paths import browser_profile_dir, remote_access_file
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
@@ -192,6 +205,39 @@ def writes_lessons(action: object, *, run_dir: Path) -> str | None:
     return path if reached else None
 
 
+def writes_own_folders(action: object, *, run_dir: Path) -> str | None:
+    """Return the path if ``action`` would write in one of Operon's own folders or over its settings files
+    (KAN-500), else None. The run's own folder stays open, apart from its record."""
+    written = _written(action)
+    if written is None:
+        return None
+    path, targets = written
+    settings_files = [paths.user_env_file().resolve()]
+    # A new one here or above would be loaded at the next start, over the environment.
+    cwd = Path.cwd()
+    settings_files += [(folder / ".env").resolve() for folder in (cwd, *cwd.parents)]
+    env = paths.dotenv_file()
+    if env:
+        settings_files.append(Path(env).resolve())  # a target is resolved, so this also covers a linked .env
+    if _writes_one_of(action, tuple(settings_files)) is not None:
+        return path
+    folders = [
+        *operon_folders(),
+        # Where these really are: either may be a symlink out of the folders above.
+        (paths.runs_dir() / "memory").resolve(),
+        (paths.user_config_dir() / "secrets").resolve(),
+    ]
+    root = run_dir.resolve()
+    # By name too, so a folder not made yet is matched, also on a case-insensitive disk.
+    reached = any(
+        same_path(part, folder)
+        or (part.name.casefold() == folder.name.casefold() and same_path(part.parent, folder.parent))
+        for target in targets if not inside(target, root) or _is_record(target, root)
+        for part in (target, *target.parents) for folder in folders
+    )
+    return path if reached else None
+
+
 def reaches_browser_profile(action: object) -> str | None:
     """Return the path if ``action`` reads, writes or uploads inside Operon's browser profile, or uploads a
     folder that holds it, else None."""
@@ -296,6 +342,7 @@ def blocked_file_path(
         or writes_remote_access(action)
         or writes_lessons(action, run_dir=run_dir)
         or reaches_browser_profile(action)
+        or writes_own_folders(action, run_dir=run_dir)
     )
     if refused is not None:
         return refused  # before the intent and the allowed folders: neither lifts it

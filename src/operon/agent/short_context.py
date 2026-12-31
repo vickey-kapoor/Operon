@@ -126,19 +126,27 @@ def ran_first(ran: int, rest: str) -> str:
     return f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. {rest}"
 
 
-def dialog_stop_text(ran: int, reason: str) -> str:
+# KAN-470: a dialog on a type's focus click stops it before any text is sent.
+ONLY_CLICKED = "ran only its click: no text was typed"
+
+
+def dialog_stop_text(ran: int, reason: str, *, untyped: bool = False) -> str:
     """What the model hears when a page dialog stopped its turn: the action that raised it ran at least in part, so
     "not executed" would have it type again (KAN-472). ``ran``: the turn's actions that ran whole before that one.
-    What ran is said first, as in ``ran_first``."""
+    What ran is said first, as in ``ran_first``. ``untyped``: that action was a type stopped after its focus
+    click (KAN-470)."""
     merged = "(a click and the typing after it count as one)"
     typed = "so text it typed may already be there"
-    # "ran at least in part" stays ahead of the parenthesis: a condensed result is cut at 200 characters.
+    # What the action did stays ahead of the parenthesis: a condensed result is cut at 200 characters.
+    if untyped:
+        did, first_did = f"{ONLY_CLICKED} {merged}", f"{ONLY_CLICKED} {merged}"
+    else:
+        did, first_did = f"ran at least in part {merged}, {typed}", f"{merged} ran at least in part, {typed}"
     said = (
         f"the first {ran} action(s) of your reply DID run, so do not repeat them; the next one, which opened the "
-        f"page's dialog, ran at least in part {merged}, {typed}; the rest did not run"
+        f"page's dialog, {did}; the rest did not run"
         if ran > 0
-        else f"the action that opened the page's dialog {merged} ran at least in part, {typed}; "
-        "any action after it did not run"
+        else f"the action that opened the page's dialog {first_did}; any action after it did not run"
     )
     return (
         f"Partly executed: {said}. The run paused for a human ({reason}). "

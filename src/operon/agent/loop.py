@@ -39,6 +39,7 @@ from operon.agent.done_proof import (
     GAVE_UP_PREFIX,
     check_proof,
     merge_rows,
+    ran_leaves,
     steps_cited,
     steps_hint,
     unproven_note,
@@ -109,7 +110,7 @@ from operon.agent.policy.verifier import VerifierService
 from operon.agent.prompt_version import prompt_fingerprint
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
-from operon.agent.short_context import ran_first
+from operon.agent.short_context import ONLY_CLICKED, ran_first
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
@@ -962,6 +963,7 @@ class _DialogPause(NamedTuple):
     action_count: int  # actions in the turn (1 for a single action)
     partial: bool = False  # a tool call raised it: it may already have run, so it is never replayed
     controls: bool = False  # that call is or holds act_on_controls
+    untyped: bool = False  # it was a type stopped before any text was sent (KAN-470)
 
 
 class _CreatedRuns:
@@ -1864,7 +1866,11 @@ class AgentLoop:
             ran = self._ran_before_held_calls(run_id)
             self._discard_held_actions(
                 run_id,
-                self._ran_before_text(ran, "Not executed: the user declined repeating it and sent a correction")
+                self._ran_before_text(
+                    ran,
+                    "Not executed: the user declined repeating it and sent a correction",
+                    untyped=self._held_call_untyped(run_id),
+                )
                 if self._held_call_part_ran(run_id)
                 else ran_first(ran, "Not executed: the user declined this action and sent a correction."),
             )
@@ -2014,7 +2020,7 @@ class AgentLoop:
         takes); without held calls the model is told to repeat the action. A tool call is never
         replayed: the model is told to check it. No: the held calls are dropped and the model is
         told the person declined."""
-        kind, message, held, child_index, action_count, partial, controls = pause
+        kind, message, held, child_index, action_count, partial, controls, untyped = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         # Read before the held calls are cut or discarded: a replay's child index counts only what was left.
         ran = self._ran_before_held_calls(run_id, child_index or 0)
@@ -2031,7 +2037,7 @@ class AgentLoop:
                     else "the tool call may already have run, "
                     "so the model checks its result and repeats only what is still needed"
                 )
-                self._discard_held_actions(run_id, self._ran_before_text(ran, f"Not executed again: {why}"))
+                self._discard_held_actions(run_id, self._ran_before_text(ran, f"Not executed again: {why}", untyped=untyped))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
@@ -2042,12 +2048,16 @@ class AgentLoop:
                             ran,
                             "Not executed again: part of the turn already ran, "
                             "so the model repeats only what is still needed",
+                            untyped=untyped,
                         ),
                     )
             if not held and callable(add_hints):
                 again = (
                     "The tool call may already have run: check, and repeat only what is still needed; "
                     if partial and not controls
+                    else "Check the screen, then repeat only the part that opened it, since it ran only its click "
+                    "and no text was typed, not the actions before it; "
+                    if untyped
                     else "Check the screen, then repeat only the part that opened it, since text it typed may "
                     "already be there, not the actions before it; "
                 )
@@ -2060,7 +2070,9 @@ class AgentLoop:
         self._discard_held_actions(
             run_id,
             self._ran_before_text(
-                ran, f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
+                ran,
+                f"Not executed: the person declined the page's {kind} dialog and it was cancelled",
+                untyped=untyped,
             ),
         )
         # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
@@ -2079,10 +2091,18 @@ class AgentLoop:
             )
 
     @staticmethod
-    def _ran_before_text(ran: int, why: str) -> str:
+    def _ran_before_text(ran: int, why: str, *, untyped: bool = False) -> str:
         """``why`` with what ran of a turn a page dialog stopped, so the model does not redo it: the actions before
-        the dialog-raising one, and that one at least in part (KAN-472)."""
+        the dialog-raising one, and that one at least in part (KAN-472), or only its click (``untyped``, KAN-470)."""
         cause = why.removeprefix("Not executed: ").removeprefix("Not executed again: ")
+        if untyped:
+            said = f"{ONLY_CLICKED} (a click and the typing after it count as one). Its dialog was cancelled, and"
+            if not ran:
+                return (
+                    f"Partly executed: the action that opened the page's dialog {said} any action after it "
+                    f"did not run ({cause})."
+                )
+            return ran_first(ran, f"The next one {said} the rest did not run ({cause}).")
         if not ran:
             return (
                 "Partly executed: the action that opened the page's dialog (a click and the typing after it count "
@@ -2118,6 +2138,29 @@ class AgentLoop:
             except Exception as exc:  # the message then says only that the action did not run
                 self._recovered(run_id, "held_call_part_ran", exc)
         return False
+
+    def _held_call_untyped(self, run_id: str) -> bool:
+        for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
+            read = getattr(service, "held_call_untyped", None)
+            try:
+                if callable(read) and read(run_id) is True:
+                    return True
+            except Exception as exc:  # the message then says text may be there
+                self._recovered(run_id, "held_call_untyped", exc)
+        return False
+
+    def _note_dialog_stop(self, ctx: StepContext, reason: str, child_index: int | None) -> bool:
+        """Tell the backend a page dialog stopped the step. Returns whether no text was typed (KAN-470)."""
+        executed = ctx.executed_action
+        # A nested batch that ran a child before the stopped type may have typed in it, so only a first one counts.
+        untyped = (
+            executed is not None
+            and ran_leaves(executed).untyped
+            and not any(executed.inner_stopped_indexes or [])
+        )
+        self._note_not_executed(ctx.run_id, reason, ran=child_index or 0, part_ran=True, untyped=untyped)
+        # A replay: the backend also knows whether the first run of this action may have typed.
+        return untyped and (not self._held_call_part_ran(ctx.run_id) or self._held_call_untyped(ctx.run_id))
 
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
@@ -4025,11 +4068,8 @@ class AgentLoop:
         from_tool = _holds_tool(raised)
         then = "accept it; the tool call is not run again" if from_tool else "accept it and run the action again"
         gate_text = f"{question} Say yes to {then}, or correct/stop."
-        self._note_not_executed(
-            ctx.run_id,
-            f"the page's {kind} dialog was cancelled and the person was asked",
-            ran=child_index or 0,
-            part_ran=True,
+        untyped = self._note_dialog_stop(
+            ctx, f"the page's {kind} dialog was cancelled and the person was asked", child_index
         )
         count = len(children) if children else 1
         # Named only when the held calls really are replayed (not a tool call, not an unclean cut).
@@ -4048,6 +4088,7 @@ class AgentLoop:
             count,
             from_tool,
             _acts_on_controls(raised),
+            untyped,
         )
         pause = ctx.decision.model_copy(
             update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)}
@@ -4078,10 +4119,10 @@ class AgentLoop:
         raised = children[child_index] if child_index is not None and child_index < len(children) else ctx.decision.action
         ran = self._ran_before_held_calls(ctx.run_id, child_index or 0)
         why = f"the page's {kind} dialog was cancelled while the person paused the run"
-        self._note_not_executed(ctx.run_id, why, ran=child_index or 0, part_ran=True)
+        untyped = self._note_dialog_stop(ctx, why, child_index)
         if _holds_tool(raised):
             why += " (the tool call may already have run: check, and repeat only what is still needed)"
-        self._discard_held_actions(ctx.run_id, self._ran_before_text(ran, f"Not executed: {why}"))
+        self._discard_held_actions(ctx.run_id, self._ran_before_text(ran, f"Not executed: {why}", untyped=untyped))
 
     def _absorb_dialog_message(self, ctx: StepContext) -> None:
         """Fold a JS dialog message the executor accepted into this step's perception summary.
@@ -4947,7 +4988,9 @@ class AgentLoop:
             ran = self._ran_before_held_calls(record.run_id)
             self._discard_held_actions(
                 record.run_id,
-                self._ran_before_text(ran, reason) if self._held_call_part_ran(record.run_id) else ran_first(ran, reason),
+                self._ran_before_text(ran, reason, untyped=self._held_call_untyped(record.run_id))
+                if self._held_call_part_ran(record.run_id)
+                else ran_first(ran, reason),
             )
         return decision.model_copy(update={
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
@@ -5330,10 +5373,13 @@ class AgentLoop:
 
         self.executor.batch_child_check = check
 
-    def _note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
+    def _note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
         """Tell the policy a gate stopped its decision before it ran, so a backend
         that answers the model's tool calls does not report it as done. ``part_ran``:
-        a page dialog stopped the action after the first ``ran``, which ran at least in part."""
+        a page dialog stopped the action after the first ``ran``, which ran at least in part.
+        ``untyped``: that action was a type that only clicked (KAN-470)."""
         note = getattr(self.policy_service, "note_not_executed", None)
         if note is None:
             return
@@ -5342,6 +5388,8 @@ class AgentLoop:
             said: dict[str, Any] = {"ran": ran} if ran else {}
             if part_ran:
                 said["part_ran"] = True
+            if untyped:
+                said["untyped"] = True
             note(run_id, reason, **said)
         except Exception as exc:  # a courtesy to the backend, never a blocker
             self._recovered(run_id, "note_not_executed", exc)

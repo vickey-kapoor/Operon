@@ -279,6 +279,7 @@ Names and roles (KAN-653). Helpers are started only when needed; none runs on st
 - Vickey: the Boss (no file). Max: the project chat, the manager (no file).
 - Finn (`scanner`), Cody (`coder`), Mira (`lookalike`), Vera (`verifier`), Rhea (`reviewer`).
 - Tara (`triage`, backlog sorter), Ravi (`researcher`), Sofia (`specwriter`), Penny (`performance`), Lana (`lander`, says if a PR is ready).
+- Project threads with `db_write` light each helper on the page "Operon agents at work" while it runs (pipeline skill, "Record who did what").
 
 ## Infrastructure
 

@@ -7,6 +7,8 @@ import json
 import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -181,3 +183,20 @@ def test_the_benchmarks_caveat_is_said_once_on_its_page_and_not_on_the_list() ->
 def test_a_run_with_no_workflow_link_shows_no_stray_dash() -> None:
     setup = 'state.tasks = []; const g = grounding("g", "20261201T000000Z", 45);'
     assert "|–|" not in _show("runPanel(g, [g])", setup)
+
+
+def test_the_page_loads_vercels_two_scripts_once_and_no_script_from_another_host() -> None:
+    scripts: list[dict[str, str | None]] = []
+
+    class Scripts(HTMLParser):
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "script":
+                scripts.append(dict(attrs))
+
+    Scripts().feed((APP_JS.parent / "index.html").read_text(encoding="utf-8"))
+    for path in ("/_vercel/insights/script.js", "/_vercel/speed-insights/script.js"):
+        loaded = [s for s in scripts if s.get("src") == path]
+        assert len(loaded) == 1, path
+        assert "defer" in loaded[0], path
+    for src in (s["src"] or "" for s in scripts if "src" in s):
+        assert not urlsplit(src).netloc and not urlsplit(src).scheme, src

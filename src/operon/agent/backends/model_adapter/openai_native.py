@@ -291,6 +291,7 @@ class _Conversation:
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
+    not_executed_untyped: bool = False  # it only clicked; read only with the flag above (KAN-470)
     # Per model action of the payload that runs, the action count after it (``calls_run``).
     action_ends: list[int] = field(default_factory=list)
     # Every safety check of the held reply; each call's own are acknowledged with its output.
@@ -664,12 +665,15 @@ class OpenAIComputerUseBackend(AgentBackend):
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._hints.pop(run_id, None)
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
+    def note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
         conv = self._runs.get(run_id)
         if conv is not None and conv.pending:
             conv.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conv.not_executed_ran = ran
             conv.not_executed_part_ran = part_ran
+            conv.not_executed_untyped = untyped
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
         conv = self._runs.get(run_id)
@@ -743,7 +747,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             reason = conv.not_executed_reason
             ran = calls_run(conv.action_ends, conv.not_executed_ran)
             if conv.not_executed_part_ran:
-                return dialog_stop_text(ran, reason)
+                return dialog_stop_text(ran, reason, untyped=conv.not_executed_untyped)
             if ran:
                 return (
                     f"Partly executed: the first {ran} action(s) of your reply DID run, so do "

@@ -65,7 +65,7 @@ def server(chromium):
 
 @pytest.fixture
 def public_name(monkeypatch):
-    real_resolve, real_open = addresses.resolve, guard_proxy._open
+    real_resolve, real_open, real_socket = addresses.resolve, guard_proxy._open, guard_proxy._open_socket
 
     async def resolve(host, port):
         return [PUBLIC_IP] if host == "public.test" else await real_resolve(host, port)
@@ -74,7 +74,11 @@ def public_name(monkeypatch):
         return await real_open("127.0.0.1" if host == PUBLIC_IP else host, port, tls=tls)
 
     monkeypatch.setattr(addresses, "resolve", resolve)
+    async def dial_socket(host, port):
+        return await real_socket("127.0.0.1" if host == PUBLIC_IP else host, port)
+
     monkeypatch.setattr(guard_proxy, "_open", dial)
+    monkeypatch.setattr(guard_proxy, "_open_socket", dial_socket)
     monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {})
 
 
@@ -468,3 +472,34 @@ async def test_a_cancelled_close_leaves_only_a_clean_har(server, public_name, tm
     text = har.read_text(encoding="utf-8")
     assert har.name == "run-cut.har" and json.loads(text)["log"]["entries"]
     assert password not in text and "proxy-authorization" not in text.lower()
+
+
+async def test_a_refused_upload_shows_the_servers_answer(chromium, public_name, tmp_path, monkeypatch):
+    """The server answers 413 and closes with the body unread, as a size limit does."""
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+
+    async def serve(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        status = b"413 Payload Too Large" if head.startswith(b"POST") else b"200 OK"
+        writer.write(b"HTTP/1.1 " + status + b"\r\nContent-Type: text/html\r\nContent-Length: 3\r\n\r\nbig")
+        await writer.drain()
+        writer.close()
+
+    site = await asyncio.start_server(serve, "127.0.0.1", 0)
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-upload")
+    try:
+        page = await executor._current_page()
+        await page.goto(f"http://public.test:{site.sockets[0].getsockname()[1]}/")
+        for size in (300_000, 2_000_000, 20_000_000):
+            answers = await page.evaluate("""async size => {
+                const got = [];
+                for (let i = 0; i < 5; i++)
+                    got.push(await fetch('/up', {method: 'POST', body: new Uint8Array(size)}).then(r => r.status, String));
+                return got;
+            }""", size)
+            assert answers == [413] * 5, size
+    finally:
+        await executor.aclose_run("run-upload")
+        await executor.aclose()
+        site.close()

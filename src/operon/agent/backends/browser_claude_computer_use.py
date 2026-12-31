@@ -120,6 +120,7 @@ class _ConversationState:
     not_executed_ran: int = 0
     # A page dialog stopped the action after those, which ran at least in part (KAN-472).
     not_executed_part_ran: bool = False
+    not_executed_untyped: bool = False  # read only with not_executed_part_ran (KAN-470)
     # The open calls asked the person a question, so none of the others ran (KAN-575).
     asked: bool = False
     # The latest reply was cut off, so none of its calls ran (KAN-509).
@@ -550,12 +551,15 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._advisory_hints.pop(run_id, None)
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
+    def note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
         conversation = self._conversations.get(run_id)
         if conversation is not None and conversation.pending_calls:
             conversation.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conversation.not_executed_ran = ran
             conversation.not_executed_part_ran = part_ran
+            conversation.not_executed_untyped = untyped
 
     async def _next_user_message(
         self,
@@ -600,7 +604,9 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             part_ran = conversation.not_executed_part_ran
             error = (
                 # Only the call on the dialog's action hears this; the calls before and after are answered below.
-                dialog_stop_text(0, conversation.not_executed_reason or "")
+                dialog_stop_text(
+                    0, conversation.not_executed_reason or "", untyped=conversation.not_executed_untyped
+                )
                 if part_ran
                 else f"Not executed: the run paused for a human before this action ran "
                 f"({conversation.not_executed_reason}). Check the screen and propose the next action again."

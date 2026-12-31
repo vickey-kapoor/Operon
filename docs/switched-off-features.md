@@ -58,6 +58,7 @@ Basis: Gemini's 15 tasks cost $0.18 on 2026-12-28 (run 52356994653, switches off
 | `SETTLE_DETECT` | Waits until the screen stops moving, not a fixed time | 15 tasks; compare passes and time | 15 | **Keep, test** |
 | `SMART_CAPTURE` | The same wait, plus small pictures of what moved and a close-up of what changed (adds tokens) | 15 tasks; compare passes and cost | 15 | **Keep, test** |
 | `CHANGE_NOTE` | One line of text about what flashed past | Covered by the `SMART_CAPTURE` test | Free | **Delete** if `SMART_CAPTURE` is kept after its test |
+| `UNCHANGED_NOTE` | Tells the model when its action changed nothing on screen (KAN-613) | 15 tasks; compare passes | 15 | **Keep, test** |
 | `DONE_CHECK` | A second model checks "done" from the last screen | 15 tasks; count wrong "done" | 15 | **Test against `DONE_PROOF`, keep one** |
 | `DONE_PROOF` | "Done" must point to the steps that prove it (no extra call) | 15 tasks; count wrong "done" | 15 | **Test against `DONE_CHECK`, keep one** |
 | `STUCK_MODEL` | A stronger model for one step when a run goes wrong (never tried on real Gemini, RFC 0006) | A task known to get stuck | PC | **Keep, test** |

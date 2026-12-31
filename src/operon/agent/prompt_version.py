@@ -41,6 +41,7 @@ def helper_texts() -> dict[str, str]:
         task_files,
     )
     from operon.agent.actions import zoom
+    from operon.agent.perception import unchanged_note
     from operon.agent.perception.smart_capture import LABEL as SMART_CAPTURE_LABEL
     from operon.clients.gemini import _VERTEX_SYSTEM_INSTRUCTION
     from operon.core import vault
@@ -76,6 +77,7 @@ def helper_texts() -> dict[str, str]:
         "note.subtask_impossible": subtask_planner.impossible_note("{reason}") + subtask_planner.impossible_note(""),
         "note.subtask_solo": subtask_planner.solo_note(plan),
         "note.smart_capture": SMART_CAPTURE_LABEL,
+        "note.unchanged": unchanged_note.NOTE,
         "note.task_files": task_files.task_files_note(given) + task_files.task_files_note(folder),
         "note.given": task_files.given_line(given) + task_files.given_line(folder),
         "note.earlier_task": follow_up.earlier_task_note(SimpleNamespace(earlier_task="{record}")),

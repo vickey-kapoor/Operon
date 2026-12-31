@@ -20,14 +20,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hmac
 import ipaddress
 import logging
 import secrets
+import socket
 import ssl
 import urllib.request
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 import h11
@@ -66,6 +69,39 @@ _HOP_HEADERS = frozenset({
 })
 
 Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+
+
+class _Socket:
+    """Both ends of a plain connection to a server. An asyncio or uvloop stream drops the connection, unread answer
+    included, when one write fails; here the answer can still be read, as a browser does (KAN-356)."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._out = b""
+
+    async def read(self, size: int) -> bytes:
+        return await asyncio.get_running_loop().sock_recv(self._sock, size)
+
+    def write(self, data: bytes) -> None:
+        self._out += data
+
+    async def drain(self) -> None:
+        data, self._out = self._out, b""
+        if data:
+            await asyncio.get_running_loop().sock_sendall(self._sock, data)
+
+    def can_write_eof(self) -> bool:
+        return True
+
+    def write_eof(self) -> None:
+        self._sock.shutdown(socket.SHUT_WR)
+
+    def close(self) -> None:
+        self._sock.close()
+
+
+Reader = asyncio.StreamReader | _Socket
+Writer = asyncio.StreamWriter | _Socket
 
 
 class _Unreachable(OSError):
@@ -110,6 +146,27 @@ async def _open(host: str, port: int, *, tls: bool = False) -> Stream:
         return await asyncio.open_connection(host, port, ssl=context)
 
 
+async def _open_socket(host: str, port: int) -> tuple[_Socket, _Socket]:
+    loop = asyncio.get_running_loop()
+    error: OSError | None = None
+    async with asyncio.timeout(_CONNECT_TIMEOUT_S):
+        for family, kind, proto, _, where in await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.setblocking(False)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                await loop.sock_connect(sock, where)
+            except BaseException as exc:
+                sock.close()
+                if not isinstance(exc, OSError):
+                    raise
+                error = exc
+            else:
+                both = _Socket(sock)
+                return both, both
+    raise error or OSError(f"no address for {host}")
+
+
 async def _route(scheme: str, host: str, port: int) -> tuple[list[str], _Upstream | None]:
     """The checked addresses of ``host``, and the machine's proxy when the request goes through it."""
     try:
@@ -124,20 +181,22 @@ async def _route(scheme: str, host: str, port: int) -> tuple[list[str], _Upstrea
     return addresses, _upstream_for(scheme, host, port) if public else None
 
 
-async def _dial(addresses: list[str], port: int) -> Stream:
+async def _dial[S: (Stream, tuple[_Socket, _Socket])](
+    addresses: list[str], port: int, connect: Callable[[str, int], Coroutine[Any, Any, S]]
+) -> S:
     """Connect to the first of these (checked) addresses that answers. The next one is started when one
     fails or has not answered after ``_NEXT_ADDRESS_S``, so a dead address does not hold the page."""
     loop = asyncio.get_running_loop()
     started = loop.time()
     waiting = list(addresses)
-    running: dict[asyncio.Task[Stream], str] = {}
+    running: dict[asyncio.Task[S], str] = {}
     tried: list[str] = []
-    winner: asyncio.Task[Stream] | None = None
+    winner: asyncio.Task[S] | None = None
     try:
         while winner is None and (waiting or running):
             if waiting:
                 address = waiting.pop(0)
-                running[asyncio.create_task(_open(address, port))] = address
+                running[asyncio.create_task(connect(address, port))] = address
             done, _ = await asyncio.wait(
                 running, timeout=_NEXT_ADDRESS_S if waiting else None, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -161,7 +220,7 @@ async def _dial(addresses: list[str], port: int) -> Stream:
     return winner.result()
 
 
-async def _drop(attempts: list[asyncio.Task[Stream]]) -> None:
+async def _drop[S: (Stream, tuple[_Socket, _Socket])](attempts: list[asyncio.Task[S]]) -> None:
     """End connection attempts nobody needs, closing one that connected in the meantime."""
     for attempt in attempts:
         attempt.cancel()
@@ -188,7 +247,7 @@ async def _tunnel(upstream: _Upstream, host: str, port: int) -> Stream:
     return reader, writer
 
 
-async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _pump(reader: Reader, writer: Writer) -> None:
     while data := await reader.read(_CHUNK):
         writer.write(data)
         await writer.drain()
@@ -198,7 +257,7 @@ async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         writer.close()
 
 
-async def _splice(client: Stream, server: Stream) -> None:
+async def _splice(client: Stream, server: tuple[Reader, Writer]) -> None:
     pumps = [asyncio.create_task(_pump(client[0], server[1])), asyncio.create_task(_pump(server[0], client[1]))]
     try:
         await asyncio.gather(*pumps)
@@ -208,7 +267,7 @@ async def _splice(client: Stream, server: Stream) -> None:
         await asyncio.gather(*pumps, return_exceptions=True)
 
 
-async def _next_event(connection: h11.Connection, reader: asyncio.StreamReader):
+async def _next_event(connection: h11.Connection, reader: Reader):
     while True:
         event = connection.next_event()
         if event is h11.NEED_DATA:
@@ -217,7 +276,7 @@ async def _next_event(connection: h11.Connection, reader: asyncio.StreamReader):
         return event
 
 
-async def _send(connection: h11.Connection, writer: asyncio.StreamWriter, event) -> None:
+async def _send(connection: h11.Connection, writer: Writer, event) -> None:
     data = connection.send(event)
     if data:
         writer.write(data)
@@ -225,7 +284,7 @@ async def _send(connection: h11.Connection, writer: asyncio.StreamWriter, event)
 
 
 async def _upload(
-    client: h11.Connection, reader: asyncio.StreamReader, outgoing: h11.Connection, writer: asyncio.StreamWriter
+    client: h11.Connection, reader: asyncio.StreamReader, outgoing: h11.Connection, writer: Writer
 ) -> None:
     """Send the browser's request body on. Once the server stops taking it, the rest is read and dropped."""
     taken = True
@@ -236,13 +295,13 @@ async def _upload(
         if taken:
             try:
                 await _send(outgoing, writer, event)
-            except OSError:
+            except (OSError, RuntimeError):  # uvloop's word for a stream that is already closed
                 taken = False  # its answer may still be there to read
         if isinstance(event, h11.EndOfMessage):
             return
 
 
-async def _answer_event(outgoing: h11.Connection, reader: asyncio.StreamReader, upload: asyncio.Task[None]):
+async def _answer_event(outgoing: h11.Connection, reader: Reader, upload: asyncio.Task[None]):
     """The next event of the server's answer; a browser that goes away during its upload ends the wait."""
     answer = asyncio.create_task(_next_event(outgoing, reader))
     try:
@@ -251,7 +310,21 @@ async def _answer_event(outgoing: h11.Connection, reader: asyncio.StreamReader, 
             await upload
         return await answer
     finally:
-        answer.cancel()
+        await _end(answer)
+
+
+async def _end(task: asyncio.Task) -> None:
+    """Stop a task and wait until it is gone, so that nothing uses its socket after this."""
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def _discard(client: h11.Connection, reader: asyncio.StreamReader) -> None:
+    """Take the rest of an upload that was already answered: closing on unread data would lose the answer."""
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(_REFUSED_UPLOAD_S):
+            while client.their_state is h11.SEND_BODY:
+                await _next_event(client, reader)
 
 
 async def _reply(
@@ -418,7 +491,7 @@ class GuardProxy:
         self, client: h11.Connection, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, host: str, port: int
     ) -> None:
         addresses, upstream = await _route("http" if port == 80 else "https", host, port)
-        server = await (_tunnel(upstream, host, port) if upstream else _dial(addresses, port))
+        server = await (_tunnel(upstream, host, port) if upstream else _dial(addresses, port, _open))
         try:
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             server[1].write(client.trailing_data[0])
@@ -431,9 +504,13 @@ class GuardProxy:
         request: h11.Request, target: str, host: str, port: int,
     ) -> bool:
         addresses, upstream = await _route("http", host, port)
-        server = await (
-            _open(upstream.host, upstream.port, tls=upstream.tls) if upstream else _dial(addresses, port)
-        )
+        server: tuple[Reader, Writer]
+        if upstream is None:
+            server = await _dial(addresses, port, _open_socket)
+        elif upstream.tls:
+            server = await _open(upstream.host, upstream.port, tls=True)
+        else:
+            server = await _open_socket(upstream.host, upstream.port)
         upload: asyncio.Task[None] | None = None
         try:
             headers = _forward_headers(request)
@@ -473,6 +550,7 @@ class GuardProxy:
                         await upload
                         writer.write(outgoing.trailing_data[0])
                         server[1].write(client.trailing_data[0])
+                        await server[1].drain()
                         await _splice((reader, writer), server)
                         return False
                 elif isinstance(event, h11.Response):
@@ -485,16 +563,13 @@ class GuardProxy:
                     await _send(client, writer, h11.Data(data=event.data))
                 elif isinstance(event, h11.EndOfMessage):
                     await _send(client, writer, h11.EndOfMessage(headers=event.headers))
-                    # Take the rest of a refused upload: closing on unread data would lose the answer.
-                    if not upload.done():
-                        server[1].transport.abort()  # an upload waiting for the server goes on, and is dropped
-                        await asyncio.wait([upload], timeout=_REFUSED_UPLOAD_S)
+                    await _end(upload)
+                    await _discard(client, reader)
                     break
                 else:  # the server closed without an answer
                     raise _Unreachable("the server closed the connection without a response")
             return client.our_state is h11.DONE and client.their_state is h11.DONE
         finally:
             if upload is not None:
-                upload.cancel()
-                await asyncio.gather(upload, return_exceptions=True)
+                await _end(upload)
             server[1].close()

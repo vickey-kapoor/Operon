@@ -161,6 +161,8 @@ class Settings(BaseModel):
     max_step_seconds: float = _env_field("OPERON_MAX_STEP_SECONDS", 300.0)
     # One line of text about what flashed past while the screen settled (KAN-111).
     change_note: bool = _env_field("OPERON_CHANGE_NOTE", False)
+    # Tell the model when an action left the screen exactly as it was (KAN-613).
+    unchanged_note: bool = _env_field("OPERON_UNCHANGED_NOTE", False)
     # Wait for a still screen, and send small frames of a moving one and a close-up of what changed (KAN-571).
     smart_capture: bool = _env_field("OPERON_SMART_CAPTURE", False)
     # The model keeps a short running plan in its own words; Operon only saves it (KAN-388).
@@ -574,6 +576,7 @@ class _Parser:
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),
             settle_max_s=min(15.0, max(0.5, self.number("OPERON_SETTLE_MAX_S", "3.0", float, fatal=False))),
             change_note=self.flag("OPERON_CHANGE_NOTE", "off"),
+            unchanged_note=self.flag("OPERON_UNCHANGED_NOTE", "off"),
             smart_capture=self.flag("OPERON_SMART_CAPTURE", "off"),
             max_task_usd=self.limit("OPERON_MAX_TASK_USD", "1.0"),
             max_task_minutes=self.limit("OPERON_MAX_TASK_MINUTES", "30"),

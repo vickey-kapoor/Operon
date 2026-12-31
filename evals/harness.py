@@ -18,6 +18,7 @@ rather than against what the run claims, so false successes are measurable.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import tempfile
 from collections import Counter
@@ -116,6 +117,7 @@ class Transition:
 
 # A scripted model reply: a dict in the backend's wire shape. A list of replies is
 # consumed one per call made while that screen is showing; the last one repeats.
+# A reply may be ``when_told(...)``: one of two, by what the request in front of the model says.
 Reply = dict[str, Any]
 
 
@@ -205,6 +207,11 @@ def cu_call(name: str, **args: Any) -> Reply:
 def cu_text(text: str) -> Reply:
     """A text-only Computer Use reply (how the model says it is done)."""
     return {"text": text}
+
+
+def when_told(words: str, then: Reply, otherwise: Reply) -> Reply:
+    """``then`` when the newest content sent to the model holds ``words``, else ``otherwise``."""
+    return {"when_told": words, "then": then, "otherwise": otherwise}
 
 
 # ── Fakes ─────────────────────────────────────────────────────────────────
@@ -312,7 +319,11 @@ class FakeComputerUseClient:
     async def generate_turn(self, *, contents: list[dict]) -> dict:
         self.requests.append(list(contents))
         self._world.model_calls += 1
-        return self._payload(self._world.reply(self._world.scenario.model))
+        reply = self._world.reply(self._world.scenario.model)
+        if "when_told" in reply:
+            newest = json.dumps(contents[-1], default=str)
+            reply = reply["then" if reply["when_told"] in newest else "otherwise"]
+        return self._payload(reply)
 
     async def run_step(self, *, prompt: str, screenshot_path: str) -> dict:
         return await self.generate_turn(contents=[{"role": "user", "parts": [{"text": prompt}]}])

@@ -128,6 +128,14 @@ def test_the_reply_is_parsed_and_an_unusable_one_is_refused() -> None:
         assert parse_reply(bad) is None, bad
 
 
+@pytest.mark.parametrize("field", [{"now": "Click \ud800"}, {"reason": "\ud800"},
+                                   {"status": "done", "answer": "\ud800"}], ids=["subtask", "reason", "answer"])
+def test_a_reply_with_a_lone_surrogate_is_unusable(field) -> None:
+    raw = reply(**field)  # json.dumps writes it as the escape, as a model would
+    assert "\\ud800" in raw and parse_reply(raw) is None
+    assert parse_reply(reply(now="Type \U0001f600")) is not None  # a whole pair is a normal character
+
+
 @pytest.mark.parametrize("env, part", [
     ({"OPERON_SUBTASK_PLANNER_MODEL": "gemini-3.5-flash", "ANTHROPIC_API_KEY": "k"}, "not a Claude model"),
     ({}, "ANTHROPIC_API_KEY"),
@@ -593,6 +601,42 @@ async def test_the_cost_is_counted_once_and_a_call_with_no_answer_is_a_gap(monke
     usage = summarize_run_usage(run_id)
     assert usage.request_count == 1 and usage.estimated_cost_usd == 0.25
     assert usage.steps_without_usage == 1
+
+
+@pytest.mark.parametrize("answer", ["not json \ud800", RuntimeError("bad \ud800")], ids=["reply", "error"])
+async def test_a_surrogate_in_the_reply_or_the_error_does_not_fail_the_step(
+        monkeypatch, tmp_path: Path, answer) -> None:
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], Planner(answer))
+    run_id = await start(loop)
+    record = await step(loop, run_id)
+    assert record.status is RunStatus.RUNNING and record.subtask_planner.failures == 1
+    raw = (tmp_path / run_id / "step_1" / "subtask_planner_1_raw.txt").read_text(encoding="utf-8")
+    assert "\\ud800" in raw
+
+
+async def test_a_surrogate_in_the_task_does_not_fail_the_prompt_file(monkeypatch, tmp_path: Path) -> None:
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], Planner())
+    monkeypatch.setattr("operon.agent.loop.earlier_task_note", lambda state: " \ud800")
+    run_id = await start(loop)
+    await step(loop, run_id)
+    prompt = (tmp_path / run_id / "step_1" / "subtask_planner_1_prompt.txt").read_text(encoding="utf-8")
+    assert "\\ud800" in prompt
+
+
+async def test_an_error_after_the_request_is_saved_as_sent_with_its_cost(monkeypatch, tmp_path: Path) -> None:
+    async def broken(client, prompt, screenshot):
+        await client.generate_judgement(prompt)
+        raise RuntimeError("after the reply")
+
+    monkeypatch.setattr("operon.agent.loop.ask_planner", broken)
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], Planner())
+    run_id = await start(loop)
+    await step(loop, run_id)
+    step_dir = tmp_path / run_id / "step_1"
+    assert (step_dir / "subtask_planner_1_raw.txt").read_text(encoding="utf-8") == (
+        "(no answer: RuntimeError: after the reply)")
+    assert (step_dir / "subtask_planner_1_usage.json").exists()
+    assert summarize_run_usage(run_id).estimated_cost_usd == 0.25
 
 
 async def test_with_the_setting_off_nothing_changes(monkeypatch, tmp_path: Path) -> None:

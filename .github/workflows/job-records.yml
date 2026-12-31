@@ -1,0 +1,68 @@
+name: Record finished build jobs (free)
+
+# One row per merged pull request in the eval site's database (KAN-656, evals/job_records.py; columns:
+# docs/benchmarks-reference.md, "Job records"). Its facts come from GitHub's own; its cost from what the job's sessions
+# saved (KAN-661). It calls no model, starts no machine and costs nothing.
+# It runs on a schedule, not on `pull_request: closed`: the merge gate merges with GITHUB_TOKEN, and GitHub starts no
+# workflow from what that token does.
+# This repository and its logs are public: the script prints counts, PR numbers and short facts only.
+
+on:
+  schedule:
+    # An odd minute: GitHub delays or drops many runs asked for on the hour.
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Read and print only; write nothing
+        type: boolean
+        default: false
+      prs:
+        description: Record these merged PRs again (numbers with spaces between)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: job-records
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: Save the job records
+    # The database's secret is used only by main's copy of this file.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Postgres driver
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
+
+      - name: Read the merged pull requests and save them
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PRS: ${{ inputs.prs }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ -n "$PRS" ]; then
+            if ! [[ "$PRS" =~ ^[0-9]{1,9}(\ [0-9]{1,9})*$ ]]; then
+              echo "::error::prs must be PR numbers with one space between them."
+              exit 1
+            fi
+            read -ra numbers <<< "$PRS"
+            args+=(--pr "${numbers[@]}")
+          fi
+          python3 -m evals.job_records "${args[@]}"

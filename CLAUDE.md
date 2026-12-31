@@ -31,7 +31,7 @@ it whole.
 - Work only on Jira stories Vickey approved (her "Approved", or label `spec-approved` or `tech-debt`; her yes on an
   epic or spec covers all its stories, so never ask for each). Never type "Approved" for her. Start every Jira comment with "(from Claude)".
 - Every claim to Vickey names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).
-  Write to her in plain, short, everyday words. Right away, message her only about paid runs or cost.
+  Write to her in plain, short, everyday words. Right away, message her only about paid runs, cost or a leaked secret.
 - All coding runs in Claude Code in the cloud, not on Vickey's PC. Never touch her checkout there.
 
 ## Spend few tokens (Vickey, 2026-12-26: "We are burning tokens like anything")
@@ -39,7 +39,7 @@ it whole.
 Most of the cost is re-reading context, not writing code: every subagent starts from zero, and a long session that has been
 idle for over an hour is sent again in full.
 
-- One story per session. When its PR is merged or parked, stop there; the next story gets a fresh session.
+- One story per session. When its PR is handed over, merged or parked, stop there (a builder comes back only for the reviewer's fixes); the next story gets a fresh session.
 - Keep big output out of the context: pipe tests, logs and API answers through `tail`, `grep` or `--jq`; read the part of a
   file you need, not all of it.
 - Start a subagent only for a pipeline step that calls for one, and give it the exact files, base and head, so it does not
@@ -193,6 +193,7 @@ For the whole repo:
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - Windows mypy passed a Windows-only `subprocess` constant inside a conditional expression, and Linux CI's Type check failed (KAN-281, #492) -> branch on `sys.platform` with an if statement, which mypy narrows per platform, and run `mypy --platform linux` on platform code before pushing; CI's Type check job is the Linux guard [guarded for Windows-only code: `tests/ci/test_nightly_ci.py::test_the_type_check_job_also_checks_windows_code`].
 - A review caught new `noqa` and `type: ignore` suppressions added to make CI pass -> fix the type or the code instead; never add a suppression that hides a CI rule (#498, KAN-367) [guarded for dead, blanket and config-level suppressions (pyproject keys, mypy.ini, nested ruff.toml or pyproject.toml, extra flags on CI's mypy commands, a noqa naming RUF100 or PGH004, any nosec): `tests/test_suppressions.py`; a new live noqa still needs review].
+- A status record shared by parallel helpers of one kind was cleared by the first to finish -> give each run its own key (#824, KAN-653).
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

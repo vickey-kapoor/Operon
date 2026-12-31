@@ -121,7 +121,7 @@ def test_releasing_backend_state_resets_and_keeps_exactly_these_fields() -> None
         "pending_start_url", "secret_site_approved",
         "dialog_pause", "dialog_approved", "dialog_skipped_fp", "planner_given", "planner_fail_asked",
         "small_frames", "last_screen", "failed_checks", "was_looping", "stuck_reason", "strong_step", "file_guard_blocked",
-        "answered_model",
+        "answered_model", "unchanged_before",
     }  # fmt: skip
     kept = {
         "structure_controls_judged", "pending_gate", "approved_gate_action", "pending_audit",
@@ -143,6 +143,7 @@ def test_releasing_backend_state_resets_and_keeps_exactly_these_fields() -> None
         "planner_fail_asked": True, "writing_question": True, "typed_scrubbed": 2,
         "small_frames": [b"f"], "last_screen": "screen", "failed_checks": 1, "was_looping": True,
         "stuck_reason": "loop", "strong_step": True, "file_guard_blocked": True, "answered_model": "gemini-3.8-flash",
+        "unchanged_before": "step_1/before.png",
     }  # fmt: skip
     assert set(filled) == names
     scratch = RunScratch()

@@ -141,11 +141,14 @@ class AgentBackend(ABC):
         """Drop any queued advisory hints. Optional hook."""
         return None
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
+    def note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
         """The last decision was stopped by a gate before it ran. Optional hook for
         backends that answer the model's calls with their outcome. ``ran``: the first
         actions of a stopped batch that did run (a page dialog stopped it). ``part_ran``:
-        the action after those ran at least in part, so it must not be reported as not run."""
+        the action after those ran at least in part, so it must not be reported as not run.
+        ``untyped``: that action was a type that only clicked, with no text sent (KAN-470)."""
         return None
 
     def refuse_last_call(self, run_id: str, reason: str) -> None:
@@ -194,6 +197,10 @@ class AgentBackend(ABC):
         """How many calls of the open turn ran before the held or replayed ones, plus those
         the first ``actions_ran`` of the held actions stand for."""
         return actions_ran
+
+    def held_call_untyped(self, run_id: str) -> bool:
+        """Whether that first held call only clicked: no run of it has typed any text (KAN-470)."""
+        return False
 
     def held_call_part_ran(self, run_id: str) -> bool:
         """Whether the first held call already ran at least in part (a page dialog stopped it)."""

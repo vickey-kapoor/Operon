@@ -8,7 +8,7 @@ import pytest
 
 from evals import harness
 from evals.harness import grade, run_scenario
-from evals.scenarios import SCENARIOS, cu_click_then_done
+from evals.scenarios import SCENARIOS, cu_click_then_done, cu_typed_into_a_window_behind
 from operon.core.settings import get_settings
 
 
@@ -26,6 +26,15 @@ async def test_scenario_outcome(factory) -> None:
     result = await run_scenario(scenario)
 
     assert scenario.accepts(result.outcome), result.summary()
+
+
+async def test_typing_into_a_window_behind_fails_without_the_unchanged_note() -> None:
+    """KAN-613: the scenario guards the note only if it fails with the flag off."""
+    scenario = dataclasses.replace(cu_typed_into_a_window_behind(), env={"OPERON_UNCHANGED_NOTE": "off"})
+
+    result = await run_scenario(scenario)
+
+    assert result.outcome == "false_success", result.summary()
 
 
 def test_scenario_names_are_unique() -> None:

@@ -19,16 +19,21 @@ class PolicyService(ABC):
     ) -> PolicyDecision:
         """Choose the next action from current state and perception."""
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
+    def note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
         """The last decision was stopped by a gate before it ran. Wrappers pass it
         to their delegate; a backend holding open tool calls reports it to the model.
         ``ran``: the first actions of a stopped batch that did run (a page dialog).
-        ``part_ran``: the action after those ran at least in part (the dialog stopped it)."""
+        ``part_ran``: the action after those ran at least in part (the dialog stopped it).
+        ``untyped``: that action was a type that only clicked (KAN-470)."""
         note = getattr(getattr(self, "delegate", None), "note_not_executed", None)
         if note is not None:
             said: dict[str, Any] = {"ran": ran} if ran else {}
             if part_ran:
                 said["part_ran"] = True
+            if untyped:
+                said["untyped"] = True
             note(run_id, reason, **said)
 
     def refuse_last_call(self, run_id: str, reason: str) -> None:

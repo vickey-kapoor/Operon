@@ -98,8 +98,10 @@ class RoutedBackend(AgentBackend):
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self.backend_for(run_id).clear_advisory_hints(run_id=run_id)
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
-        self.backend_for(run_id).note_not_executed(run_id, reason, ran, part_ran=part_ran)
+    def note_not_executed(
+        self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False, untyped: bool = False
+    ) -> None:
+        self.backend_for(run_id).note_not_executed(run_id, reason, ran, part_ran=part_ran, untyped=untyped)
 
     def refuse_last_call(self, run_id: str, reason: str) -> None:
         self.backend_for(run_id).refuse_last_call(run_id, reason)
@@ -121,6 +123,9 @@ class RoutedBackend(AgentBackend):
 
     def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         return self.backend_for(run_id).ran_before_held_calls(run_id, actions_ran)
+
+    def held_call_untyped(self, run_id: str) -> bool:
+        return self.backend_for(run_id).held_call_untyped(run_id)
 
     def held_call_part_ran(self, run_id: str) -> bool:
         return self.backend_for(run_id).held_call_part_ran(run_id)

@@ -33,6 +33,7 @@ from operon.agent.backends.desktop_computer_use import DesktopComputerUseBackend
 from operon.agent.backends.model_adapter.backend import ModelAdapterBackend
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import load_registry
+from operon.agent.perception import unchanged_note
 from operon.agent.prompt_version import helper_texts, prompt_fingerprint
 from operon.clients.anthropic_computer_use import NAVIGATE_TOOL
 from operon.core import vault
@@ -211,6 +212,7 @@ async def test_under_the_subtask_planner_the_plan_note_is_not_hashed(tmp_path: P
         (running_plan, "plan_reminder"),
         (vault, "secrets_hint"),
         (loop_flag, "loop_note"),
+        (unchanged_note, "NOTE"),
         (done_check, "rejection_note"),
         (done_proof, "unproven_note"),
         (done_proof, "steps_hint"),

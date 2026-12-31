@@ -63,6 +63,12 @@ class Site:
         writer.close()
 
 
+def _connect_with(monkeypatch, dial) -> None:
+    """``dial`` opens every connection of the proxy, for tunnels and for plain HTTP."""
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    monkeypatch.setattr(guard_proxy, "_open_socket", dial)
+
+
 class World:
     def __init__(self) -> None:
         self.names: dict[str, list[list[str]]] = {}
@@ -90,7 +96,7 @@ async def world(monkeypatch):
         return await asyncio.open_connection("127.0.0.1", world.port)
 
     monkeypatch.setattr(addresses, "resolve", resolve)
-    monkeypatch.setattr(guard_proxy, "_open", dial)
+    _connect_with(monkeypatch, dial)
     monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {})
     monkeypatch.delenv("OPERON_BROWSER_ALLOW_PRIVATE", raising=False)
     proxy = guard_proxy.GuardProxy()
@@ -201,39 +207,45 @@ async def test_a_request_body_is_forwarded(world) -> None:
     assert head.startswith(b"HTTP/1.1 200") and world.site.requests[0].endswith(b"\r\n\r\nabc")
 
 
-@pytest.mark.parametrize("ends", [False, True])
-async def test_an_answer_before_the_upload_ends_reaches_the_browser(world, monkeypatch, ends) -> None:
+async def _refused_upload(closes: bool, size: int) -> tuple[bytes, bytes]:
+    """What a browser gets for an upload that a server answers with 413 before it has read the body."""
     done = asyncio.Event()
 
     async def refuse(reader, writer):
         await reader.readuntil(b"\r\n\r\n")  # and never the body
         writer.write(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 3\r\n\r\nbig")
         await writer.drain()
-        if ends:
-            writer.write_eof()
-        await done.wait()
-        writer.close()
+        if not closes:
+            await done.wait()
+        writer.close()  # with the body unread, so the connection is reset
 
     site = await asyncio.start_server(refuse, "127.0.0.1", 0)
-
-    async def dial(host, port, *, tls=False):
-        return await asyncio.open_connection("127.0.0.1", site.sockets[0].getsockname()[1])
-
-    monkeypatch.setattr(guard_proxy, "_open", dial)
-    world.names = {"public.example": [[PUBLIC_IP]]}
-    size = 50_000_000  # more than the socket buffers hold
-    reader, writer = await asyncio.open_connection("127.0.0.1", int(world.url.rsplit(":", 1)[1]))
-    writer.write(b"POST http://public.example/f HTTP/1.1\r\nHost: x\r\n" + world.auth
-                 + f"Content-Length: {size}\r\n\r\n".encode() + bytes(size))
+    proxy = guard_proxy.GuardProxy()
+    proxy_port = int((await proxy.start()).rsplit(":", 1)[1])
+    login = base64.b64encode(f"operon:{proxy.password}".encode()).decode()
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
     try:
+        writer.write(f"POST http://127.0.0.1:{site.sockets[0].getsockname()[1]}/f HTTP/1.1\r\nHost: x\r\n"
+                     f"Proxy-Authorization: Basic {login}\r\nContent-Length: {size}\r\n\r\n".encode() + bytes(size))
         async with asyncio.timeout(4):
             await writer.drain()  # the whole upload is taken, so nothing resets the answer
-        head, body = await _response(reader)
+        return await _response(reader)
     finally:
         done.set()
         writer.close()
+        await proxy.aclose()
         site.close()
-    assert head.startswith(b"HTTP/1.1 413") and body == b"big"
+
+
+@pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
+@pytest.mark.parametrize("closes", [False, True])
+@pytest.mark.parametrize("size", [300_000, 2_000_000, 50_000_000])
+def test_an_answer_before_the_upload_ends_reaches_the_browser(monkeypatch, loop, closes, size) -> None:
+    run = asyncio.run if loop == "asyncio" else pytest.importorskip("uvloop").run
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    for _ in range(5):  # a lost answer is a race
+        head, body = run(_refused_upload(closes, size))
+        assert head.startswith(b"HTTP/1.1 413") and body == b"big"
 
 
 async def test_a_redirect_to_a_private_address_is_refused_when_followed(world) -> None:
@@ -283,7 +295,7 @@ async def test_an_unreachable_server_is_a_failed_load_not_a_page(world, monkeypa
         raise ConnectionRefusedError
 
     world.names = {"public.example": [[PUBLIC_IP]]}
-    monkeypatch.setattr(guard_proxy, "_open", refuse)
+    _connect_with(monkeypatch, refuse)
     for url in ("http://public.example/", "http://unknown.example/"):
         reader, writer = await _client(world)
         writer.write(_get(url))
@@ -352,7 +364,7 @@ async def test_a_dead_first_address_does_not_hold_the_page(world, monkeypatch, r
         finally:
             dropped.append(host)
 
-    monkeypatch.setattr(guard_proxy, "_open", dial)
+    _connect_with(monkeypatch, dial)
     world.names = {"public.example": [[*dead, PUBLIC_IP]]}
     head, _ = await _ask(world, request_head)  # gives up after 5 s
     assert head.startswith(b"HTTP/1.1 200")
@@ -368,7 +380,7 @@ async def test_an_address_that_refuses_hands_over_to_the_next_at_once(world, mon
             raise ConnectionRefusedError
         return await answer(host, port, tls=tls)
 
-    monkeypatch.setattr(guard_proxy, "_open", dial)
+    _connect_with(monkeypatch, dial)
     monkeypatch.setattr(guard_proxy, "_NEXT_ADDRESS_S", 60)
     world.names = {"public.example": [["2606:2800:220:1::1", PUBLIC_IP]]}
     head, _ = await _ask(world, _get("http://public.example/"))
@@ -379,20 +391,23 @@ def test_a_real_connection_opens_on_the_servers_own_event_loop() -> None:
     """Uvicorn runs Operon on uvloop where it is installed, and uvloop takes fewer arguments than asyncio."""
     uvloop = pytest.importorskip("uvloop")
 
-    async def main() -> bytes:
+    async def main(connect) -> bytes:
         site = Site()
         server = await asyncio.start_server(site.serve, "127.0.0.1", 0)
         try:
-            reader, writer = await guard_proxy._dial(["127.0.0.1"], server.sockets[0].getsockname()[1])
+            reader, writer = await guard_proxy._dial(
+                ["127.0.0.1"], server.sockets[0].getsockname()[1], connect)
             writer.write(b"ping")
+            await writer.drain()
             async with asyncio.timeout(5):
-                answer = await reader.readexactly(9)
+                answer = await reader.read(9)
             writer.close()
             return answer
         finally:
             server.close()
 
-    assert uvloop.run(main()) == b"echo:ping"
+    for connect in (guard_proxy._open, guard_proxy._open_socket):
+        assert uvloop.run(main(connect)) == b"echo:ping"
 
 
 async def test_an_address_that_loses_the_race_is_closed(monkeypatch) -> None:
@@ -411,9 +426,9 @@ async def test_an_address_that_loses_the_race_is_closed(monkeypatch) -> None:
         await go.wait()  # both connect in the same moment
         return None, writers[host]
 
-    monkeypatch.setattr(guard_proxy, "_open", dial)
+    _connect_with(monkeypatch, dial)
     monkeypatch.setattr(guard_proxy, "_NEXT_ADDRESS_S", 0.01)
-    _, won = await guard_proxy._dial(["first", "second"], 443)
+    _, won = await guard_proxy._dial(["first", "second"], 443, dial)
     assert [writer.closed for writer in writers.values()].count(True) == 1 and not won.closed
 
 

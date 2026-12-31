@@ -300,8 +300,8 @@ after a restart. A done or give-up about a subtask does not end the run unless t
 in charge the Run room shows its subtasks as the plan, the acting model is not asked for a plan of its own
 (`OPERON_RUNNING_PLAN`), and the trust gate and intent check also read the current
 subtask (it can only make the trust gate ask; the intent check reads it as the agent's own words). At most 40
-calls a run; after 3 failures in a row, or the 40th call, the planner is dropped and the acting model finishes
-the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
+calls a run; after 3 failures in a row, or when a 41st call is due, the planner is dropped and the acting model
+finishes the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
 is refused before it is created otherwise. Each call is billed and counted in the run's cost.
 
 ## Recovery
@@ -325,7 +325,7 @@ Two browser upload actions exist, both on `NativeBrowserExecutor`:
 | Action | Mechanism | Headless-safe |
 |---|---|---|
 | `upload_file` | Playwright file-chooser interception (sets the file directly, bypassing the OS picker) | Yes |
-| `upload_file_native` | Clicks the visual target, then drives the native OS picker via `os_picker_macro.py` (type path, Enter) | No (headed only) |
+| `upload_file_native` | Clicks the visual target, then drives the native OS picker via `os_picker_macro.py` (type path, Enter); the run's own browser's file window only, only while it is in front, Windows only | No (headed only) |
 
 `upload_file_native` is a browser action; the OS picker macro uses desktop input
 primitives internally to drive the native file dialog. Failure signals include
@@ -489,6 +489,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SETTLE_DETECT` / `OPERON_SETTLE_MAX_S` | off / 3.0 | Wait for the screen to stop changing instead of a fixed sleep |
 | `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207) |
 | `OPERON_CHANGE_NOTE` | off | One text line about what changed while the screen settled |
+| `OPERON_UNCHANGED_NOTE` | off | One text line to the model when an input action left the screen exactly as it was (KAN-613) |
 | `OPERON_SMART_CAPTURE` | off | Wait for a still screen, send small frames of what moved and a close-up of what changed (KAN-571) |
 | `OPERON_RUNNING_PLAN` | off | The model keeps a short plan in its own words; Operon only saves and shows it (KAN-388) |
 | `OPERON_BROWSER_PROFILE` | on | Browser runs share one persistent profile of Operon's own (KAN-406, KAN-573) |

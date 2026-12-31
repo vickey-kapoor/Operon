@@ -17,7 +17,7 @@ from operon.agent.actions.translation import (
     normalize_computer_use_function_call,
 )
 from operon.agent.loop import AgentLoop
-from operon.agent.policy.trust_gate import TrustGate
+from operon.agent.policy.trust_gate import TrustGate, make_trust_gate
 from operon.agent.structure.backend import RawControl
 from operon.agent.structure.fake import FakeStructureBackend
 from operon.core.runtime import current_runtime
@@ -272,6 +272,19 @@ async def test_a_pay_now_control_needs_approval_with_risk_categories_on(monkeypa
     paused = await loop.step_run(StepRequest(run_id="run-1"))
     assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
     assert "Pay now" in (state.pause_reason or "")
+
+
+@pytest.mark.parametrize("label", ["Pay now", "Pay $20.00"])
+async def test_a_payment_control_needs_approval_with_default_settings(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
+    for name in ("OPERON_TRUST_GATE", "OPERON_TRUST_CONFIRM", "OPERON_TRUST_CATEGORIES"):
+        monkeypatch.delenv(name, raising=False)
+    backend = FakeStructureBackend([SAVE, RawControl("h-pay", "button", label)])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a2", "op": "click"})], backend)
+    loop._trust_gate = make_trust_gate()
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+    assert label in (state.pause_reason or "")
 
 
 async def test_a_control_whose_label_became_pay_now_is_not_clicked_at_act_time(monkeypatch: pytest.MonkeyPatch) -> None:

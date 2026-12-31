@@ -61,6 +61,9 @@ class StepContext:
     active_started: float = 0.0
     deadline: asyncio.Timeout | None = None
 
+    # KAN-613: the last step's before screenshot, when its action seemed to change nothing.
+    unchanged_before: str | None = None
+
     # Capture and the user's correction (consumed before perceive).
     frame: CaptureFrame = field(init=False)
     override_text: str | None = None

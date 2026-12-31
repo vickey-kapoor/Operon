@@ -412,7 +412,7 @@ The three model keys, `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` are not repo secrets: 
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | secrets of the `paid-runs` environment | Every model call. Every paid job waits for Vickey's Approve on that environment (KAN-282) |
 | `RUNNER_ADMIN_TOKEN` | secret of the `paid-runs` environment | OSWorld start-vm only: removes leftover runners and mints the one-job runner (KAN-195, KAN-289) |
 | `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Used by the download step of a paid `osworld-v2` run (KAN-497) |
-| `DATABASE_URL` | secret | Save run results to dashboard import and `cloud-costs.yml` (also set in the Vercel project) |
+| `DATABASE_URL` | secret | Save run results to dashboard import, `cloud-costs.yml` and `job-records.yml` (also set in the Vercel project) |
 | `GCP_BILLING_TABLE` | secret | `cloud-costs.yml`: the billing export table (its name holds the billing account id; KAN-545) |
 | `GCP_COST_SERVICE_ACCOUNT` | variable | `cloud-costs.yml`: the read-only cost reader (it also reads `GCP_WORKLOAD_IDENTITY_PROVIDER`) |
 | `GCP_BILLING_PROJECTS` | secret | `cloud-costs.yml`: optional projects to count |

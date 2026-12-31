@@ -184,7 +184,8 @@ _NO_PICTURE_WAIT_S = 0.5
 # rest of the shutdown (which stops a billed desktop) from running. One deadline covers the run sessions and then
 # the persistent browser, which always gets at least _SHUTDOWN_STEP_LIMIT_S: aclose() takes at most 35 s.
 _SHUTDOWN_CLOSE_LIMIT_S = 30.0
-# Once shutdown gave up on a close, each of its remaining steps gets this long, so the process can still exit.
+# Once shutdown gave up on a close, each of its remaining steps gets this long, so the process can still exit
+# (a context whose HAR is being written gets up to twice this).
 _SHUTDOWN_STEP_LIMIT_S = 5.0
 
 
@@ -978,12 +979,21 @@ class NativeBrowserExecutor(Executor):
                         "upload_file_native requires x,y coordinates",
                         FailureCategory.EXECUTION_TARGET_NOT_FOUND,
                     )
+                # KAN-548: known before the click, so a run that cannot tell its own file window opens none.
+                browser_pid = await self._own_browser_pid(page)
+                if browser_pid is None:
+                    return self._fail(
+                        action,
+                        "upload_file_native failed: Operon could not tell which file window would be its own, "
+                        "so nothing was clicked",
+                        FailureCategory.EXECUTION_ERROR,
+                    )
                 await page.mouse.click(*point)
                 clicked_first = _upload_clicked_note(at)
 
                 # Wait for OS picker to appear, then run deterministic macro.
                 await asyncio.sleep(1.0)
-                macro_result = await asyncio.to_thread(run_os_picker_macro, file_path)
+                macro_result = await asyncio.to_thread(run_os_picker_macro, file_path, browser_pid=browser_pid)
 
                 if macro_result.outcome is PickerOutcome.SUCCESS:
                     # KAN-400: only a successful macro means the file was chosen; the click alone is not input.
@@ -994,6 +1004,7 @@ class NativeBrowserExecutor(Executor):
                 category_map = {
                     PickerOutcome.PICKER_NOT_DETECTED: FailureCategory.PICKER_NOT_DETECTED,
                     PickerOutcome.FILE_NOT_REFLECTED: FailureCategory.FILE_NOT_REFLECTED,
+                    PickerOutcome.NOT_IN_FRONT: FailureCategory.EXECUTION_ERROR,
                     PickerOutcome.UNAVAILABLE: FailureCategory.EXECUTION_ERROR,
                 }
                 why = f"{at.value} failed: {clicked_first}: {macro_result.detail}"
@@ -1638,6 +1649,19 @@ class NativeBrowserExecutor(Executor):
                 raise
             frame = await self.capture()  # _current_page moves the run off a closed page first
         return frame.artifact_path
+
+    async def _own_browser_pid(self, page) -> int | None:
+        """Process id of the browser that shows ``page``, as Chromium itself reports it (KAN-548)."""
+        try:
+            cdp = await page.context.browser.new_browser_cdp_session()
+            try:
+                info = await cdp.send("SystemInfo.getProcessInfo")
+            finally:
+                await cdp.detach()
+            return next((int(p["id"]) for p in info["processInfo"] if p["type"] == "browser"), None)
+        except Exception as exc:
+            logger.debug("could not read the browser's process id: %s", exc)
+            return None
 
     async def _current_page(self, *, foreground: bool = True) -> Page:
         if self._current_run_id is None:

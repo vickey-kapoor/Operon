@@ -42,6 +42,9 @@ def test_failure_category_includes_file_not_reflected() -> None:
 # ---------------------------------------------------------------------------
 
 
+BROWSER_PID = 4321
+
+
 def _make_executor_and_page(
     *,
     run_id: str = "run_test",
@@ -67,6 +70,7 @@ def _make_executor_and_page(
     executor._post_action_delay = 0.0
     executor._artifact_dir = MagicMock()
     executor._sessions = {}
+    executor._own_browser_pid = AsyncMock(return_value=BROWSER_PID)
     return executor, mock_page
 
 
@@ -107,7 +111,7 @@ async def test_browser_native_executor_upload_file_native_clicks_and_runs_macro(
     assert result.success is True
     assert "os_picker_macro" in result.detail
     mock_page.mouse.click.assert_called_once_with(100, 200)
-    mock_macro.assert_called_once_with(r"C:\tmp\test.txt")
+    mock_macro.assert_called_once_with(r"C:\tmp\test.txt", browser_pid=BROWSER_PID)
 
 
 @pytest.mark.asyncio
@@ -287,82 +291,252 @@ async def test_browser_native_executor_upload_file_native_rejects_target_element
 # ---------------------------------------------------------------------------
 
 
+HWND = 1001
+LONG_PATH = "C:\\Users\\someone\\Documents\\a-long-file-name.txt"  # three pieces of 16
+
+
+class _Desktop:
+    """The macro's window seams: which window is the browser's own, and which one is in front."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, front: int = HWND, can_raise: bool = True) -> None:
+        from operon.executor import os_picker_macro
+
+        self.front = front
+        self.can_raise = can_raise
+        self.open = True
+        self.typed: list[str] = []
+        self.gui = MagicMock()
+        self.gui.write.side_effect = lambda text, interval: self.typed.append(text)
+        self.gui.press.side_effect = self._press
+        monkeypatch.setattr(os_picker_macro, "_PYAUTOGUI_IMPORT_ERROR", None)
+        monkeypatch.setattr(os_picker_macro, "pyautogui", self.gui)
+        monkeypatch.setattr(os_picker_macro, "_can_check_windows", lambda: True)
+        monkeypatch.setattr(
+            os_picker_macro, "_find_picker_window",
+            lambda pid: HWND if self.open and pid == BROWSER_PID else None,
+        )
+        monkeypatch.setattr(os_picker_macro, "_is_in_front", lambda hwnd: self.front == hwnd)
+        monkeypatch.setattr(os_picker_macro, "_bring_to_front", self._raise)
+        monkeypatch.setattr(os_picker_macro, "_is_open", lambda hwnd: self.open and hwnd == HWND)
+
+    def _raise(self, hwnd: int) -> None:
+        if self.can_raise:
+            self.front = hwnd
+
+    def _press(self, _key: str) -> None:
+        self.open = False
+
+    def run(self, path: str = LONG_PATH, *, browser_pid: int = BROWSER_PID):
+        from operon.executor.os_picker_macro import run_os_picker_macro
+
+        return run_os_picker_macro(path, browser_pid=browser_pid, appear_timeout_s=0.1, close_timeout_s=0.1)
+
+
 def test_os_picker_macro_unavailable_when_deps_missing() -> None:
-    """Macro returns UNAVAILABLE when pyautogui/pygetwindow can't import."""
+    """Macro returns UNAVAILABLE when pyautogui can't import."""
     from operon.executor.os_picker_macro import PickerOutcome
 
     with (
         patch("operon.executor.os_picker_macro._PYAUTOGUI_IMPORT_ERROR", RuntimeError("no display")),
     ):
         from operon.executor.os_picker_macro import run_os_picker_macro
-        result = run_os_picker_macro(r"C:\tmp\test.txt")
+        result = run_os_picker_macro(r"C:\tmp\test.txt", browser_pid=BROWSER_PID)
 
     assert result.outcome is PickerOutcome.UNAVAILABLE
     assert "unavailable" in result.detail.lower()
 
 
-def test_os_picker_macro_picker_not_detected() -> None:
+def test_os_picker_macro_unavailable_where_windows_cannot_be_told_apart(monkeypatch) -> None:
+    from operon.executor import os_picker_macro
+
+    desktop = _Desktop(monkeypatch)
+    monkeypatch.setattr(os_picker_macro, "_can_check_windows", lambda: False)
+
+    result = desktop.run()
+
+    assert result.outcome is os_picker_macro.PickerOutcome.UNAVAILABLE
+    assert "cannot tell" in result.detail
+    assert desktop.typed == []
+    desktop.gui.press.assert_not_called()
+
+
+def test_os_picker_macro_picker_not_detected(monkeypatch) -> None:
     """Macro returns PICKER_NOT_DETECTED if no picker window appears."""
-    from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
+    from operon.executor.os_picker_macro import PickerOutcome
 
-    with (
-        patch("operon.executor.os_picker_macro._PYAUTOGUI_IMPORT_ERROR", None),
-        patch("operon.executor.os_picker_macro.pygetwindow") as mock_pgw,
-    ):
-        mock_pgw.getAllWindows.return_value = []
-        result = run_os_picker_macro(r"C:\tmp\test.txt", appear_timeout_s=0.1)
+    desktop = _Desktop(monkeypatch)
+    desktop.open = False
 
-    assert result.outcome is PickerOutcome.PICKER_NOT_DETECTED
+    assert desktop.run().outcome is PickerOutcome.PICKER_NOT_DETECTED
+    assert desktop.typed == []
 
 
-def test_os_picker_macro_success() -> None:
+def test_os_picker_macro_success(monkeypatch) -> None:
     """Macro types path and presses Enter when picker window found and closes."""
-    from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
+    from operon.executor.os_picker_macro import PickerOutcome
 
-    mock_window = MagicMock()
-    mock_window.title = "Open File Dialog"
-    mock_window.activate = MagicMock()
+    desktop = _Desktop(monkeypatch)
 
-    call_count = {"n": 0}
-
-    def _mock_get_all_windows():
-        call_count["n"] += 1
-        # First call: picker visible; subsequent: picker closed
-        if call_count["n"] <= 2:
-            return [mock_window]
-        return []
-
-    with (
-        patch("operon.executor.os_picker_macro._PYAUTOGUI_IMPORT_ERROR", None),
-        patch("operon.executor.os_picker_macro.pygetwindow") as mock_pgw,
-        patch("operon.executor.os_picker_macro.pyautogui") as mock_pag,
-    ):
-        mock_pgw.getAllWindows = _mock_get_all_windows
-        result = run_os_picker_macro(r"C:\tmp\test.txt", appear_timeout_s=1.0, close_timeout_s=1.0)
+    result = desktop.run()
 
     assert result.outcome is PickerOutcome.SUCCESS
-    mock_pag.write.assert_called_once_with(r"C:\tmp\test.txt", interval=0.02)
-    mock_pag.press.assert_called_once_with("enter")
+    assert "".join(desktop.typed) == LONG_PATH
+    assert [len(piece) for piece in desktop.typed[:-1]] == [16] * (len(desktop.typed) - 1)
+    desktop.gui.press.assert_called_once_with("enter")
 
 
-def test_os_picker_macro_file_not_reflected() -> None:
+def test_os_picker_macro_file_not_reflected(monkeypatch) -> None:
     """Macro returns FILE_NOT_REFLECTED when picker doesn't close after Enter."""
-    from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
+    from operon.executor.os_picker_macro import PickerOutcome
 
-    mock_window = MagicMock()
-    mock_window.title = "Open File Dialog"
-    mock_window.activate = MagicMock()
+    desktop = _Desktop(monkeypatch)
+    desktop.gui.press.side_effect = None  # the picker stays open
+
+    assert desktop.run().outcome is PickerOutcome.FILE_NOT_REFLECTED
+
+
+def test_os_picker_macro_never_types_into_another_apps_window(monkeypatch) -> None:
+    from operon.executor.os_picker_macro import PickerOutcome
+
+    desktop = _Desktop(monkeypatch, front=2002)
+
+    result = desktop.run(browser_pid=BROWSER_PID + 1)  # the open file window is another program's
+
+    assert result.outcome is PickerOutcome.PICKER_NOT_DETECTED
+    assert desktop.typed == []
+    desktop.gui.press.assert_not_called()
+
+
+def test_os_picker_macro_brings_the_picker_to_the_front_before_typing(monkeypatch) -> None:
+    from operon.executor.os_picker_macro import PickerOutcome
+
+    desktop = _Desktop(monkeypatch, front=2002)
+
+    assert desktop.run().outcome is PickerOutcome.SUCCESS
+    assert "".join(desktop.typed) == LONG_PATH
+
+
+def test_os_picker_macro_types_nothing_when_the_picker_cannot_be_brought_forward(monkeypatch) -> None:
+    from operon.executor import os_picker_macro
+
+    desktop = _Desktop(monkeypatch, front=2002, can_raise=False)
+    monkeypatch.setattr(os_picker_macro, "_FRONT_TIMEOUT_S", 0.1)
+
+    result = desktop.run()
+
+    assert result.outcome is os_picker_macro.PickerOutcome.NOT_IN_FRONT
+    assert "nothing was typed" in result.detail
+    assert desktop.typed == []
+    desktop.gui.press.assert_not_called()
+
+
+def test_os_picker_macro_stops_typing_when_the_picker_loses_the_front(monkeypatch) -> None:
+    from operon.executor.os_picker_macro import PickerOutcome
+
+    desktop = _Desktop(monkeypatch)
+
+    def write(text: str, interval: float) -> None:
+        desktop.typed.append(text)
+        desktop.front = 2002  # another window comes forward during the first piece
+
+    desktop.gui.write.side_effect = write
+
+    result = desktop.run()
+
+    assert result.outcome is PickerOutcome.NOT_IN_FRONT
+    assert "typing stopped part way" in result.detail
+    assert desktop.typed == [LONG_PATH[:16]]
+    desktop.gui.press.assert_not_called()
+
+
+def test_os_picker_macro_presses_no_enter_when_the_front_is_lost_after_typing(monkeypatch) -> None:
+    from operon.executor.os_picker_macro import PickerOutcome
+
+    desktop = _Desktop(monkeypatch)
+
+    def write(text: str, interval: float) -> None:
+        desktop.typed.append(text)
+        desktop.front = 2002
+
+    desktop.gui.write.side_effect = write
+
+    result = desktop.run("C:\\a.txt")  # one piece
+
+    assert result.outcome is PickerOutcome.NOT_IN_FRONT
+    assert "Enter was not pressed" in result.detail
+    assert desktop.typed == ["C:\\a.txt"]
+    desktop.gui.press.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("class_name", "has_file_view", "pid", "owner_pid", "accepted"),
+    [
+        ("#32770", True, BROWSER_PID, BROWSER_PID, True),  # the browser's own
+        ("#32770", True, 7, BROWSER_PID, True),  # a helper process, owned by a browser window
+        ("#32770", True, 7, 7, False),  # another program's file window
+        ("#32770", False, BROWSER_PID, BROWSER_PID, False),  # the browser's own message box
+        ("Chrome_WidgetWin_1", True, BROWSER_PID, BROWSER_PID, False),  # the browser's own window
+    ],
+)
+def test_which_window_is_the_browsers_file_window(class_name, has_file_view, pid, owner_pid, accepted) -> None:
+    from operon.executor.os_picker_macro import _is_browser_picker
+
+    assert _is_browser_picker(class_name, has_file_view, pid, owner_pid, BROWSER_PID) is accepted
+
+
+@pytest.mark.asyncio
+async def test_upload_file_native_clicks_nothing_when_the_browser_pid_is_unknown() -> None:
+    executor, mock_page = _make_executor_and_page()
+    executor._own_browser_pid = AsyncMock(return_value=None)
 
     with (
-        patch("operon.executor.os_picker_macro._PYAUTOGUI_IMPORT_ERROR", None),
-        patch("operon.executor.os_picker_macro.pygetwindow") as mock_pgw,
-        patch("operon.executor.os_picker_macro.pyautogui"),
+        patch.object(executor, "_current_page", AsyncMock(return_value=mock_page)),
+        patch("operon.executor.browser_native.run_os_picker_macro") as macro,
     ):
-        # Picker always visible — never closes
-        mock_pgw.getAllWindows.return_value = [mock_window]
-        result = run_os_picker_macro(r"C:\tmp\test.txt", appear_timeout_s=0.1, close_timeout_s=0.1)
+        result = await executor.execute(
+            AgentAction(action_type=ActionType.UPLOAD_FILE_NATIVE, x=100, y=200, text=r"C:\tmp\test.txt")
+        )
 
-    assert result.outcome is PickerOutcome.FILE_NOT_REFLECTED
+    assert result.success is False
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "could not tell which file window would be its own" in result.detail
+    assert "upload control was clicked" not in result.detail
+    mock_page.mouse.click.assert_not_called()
+    macro.assert_not_called()
+
+
+def _page_with_processes(send: AsyncMock):
+    cdp = MagicMock()
+    cdp.send = send
+    cdp.detach = AsyncMock()
+    page = MagicMock()
+    page.context.browser.new_browser_cdp_session = AsyncMock(return_value=cdp)
+    return page, cdp
+
+
+@pytest.mark.asyncio
+async def test_own_browser_pid_is_the_process_of_type_browser() -> None:
+    executor, _ = _make_executor_and_page()
+    del executor._own_browser_pid
+    page, cdp = _page_with_processes(AsyncMock(return_value={"processInfo": [
+        {"type": "renderer", "id": 9999},
+        {"type": "browser", "id": 1234},
+        {"type": "GPU", "id": 8888},
+    ]}))
+
+    assert await executor._own_browser_pid(page) == 1234
+    cdp.send.assert_awaited_once_with("SystemInfo.getProcessInfo")
+    cdp.detach.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_own_browser_pid_is_none_on_an_error() -> None:
+    executor, _ = _make_executor_and_page()
+    del executor._own_browser_pid
+    page, cdp = _page_with_processes(AsyncMock(side_effect=RuntimeError("target closed")))
+
+    assert await executor._own_browser_pid(page) is None
+    cdp.detach.assert_awaited_once()
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -376,12 +550,13 @@ def test_os_picker_macro_types_less_than_with_xtest_only_on_linux(monkeypatch, p
     gui.write.side_effect = fake.pyautogui.write
     monkeypatch.setattr(os_picker_macro, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(os_picker_macro, "_PYAUTOGUI_IMPORT_ERROR", None)
-    monkeypatch.setattr(os_picker_macro, "pygetwindow", MagicMock())
+    monkeypatch.setattr(os_picker_macro, "_can_check_windows", lambda: True)
+    monkeypatch.setattr(os_picker_macro, "_is_in_front", lambda _: True)
     monkeypatch.setattr(os_picker_macro, "pyautogui", gui)
-    monkeypatch.setattr(os_picker_macro, "_poll_for_picker", lambda _: MagicMock())
-    monkeypatch.setattr(os_picker_macro, "_poll_for_picker_closed", lambda _: True)
+    monkeypatch.setattr(os_picker_macro, "_poll_for_picker", lambda pid, timeout_s: HWND)
+    monkeypatch.setattr(os_picker_macro, "_poll_for_picker_closed", lambda hwnd, timeout_s: True)
 
-    result = os_picker_macro.run_os_picker_macro("/tmp/a<b.txt")
+    result = os_picker_macro.run_os_picker_macro("/tmp/a<b.txt", browser_pid=BROWSER_PID)
     assert result.outcome is os_picker_macro.PickerOutcome.SUCCESS
     if platform == "linux":
         assert fake.calls == [

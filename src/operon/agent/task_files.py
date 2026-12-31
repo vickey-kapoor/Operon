@@ -218,7 +218,8 @@ def inside(path: Path, root: Path) -> bool:
     return any(same_path(part, root) for part in (path, *path.parents))
 
 
-def _operon_folders() -> list[Path]:
+def operon_folders() -> list[Path]:
+    """Operon's own folders, resolved: no work folder may touch them, and no run writes in them (KAN-500)."""
     found = [
         folder()
         for folder in (
@@ -264,7 +265,7 @@ def _refusal(folder: Path) -> str | None:
         return "A whole drive cannot be used; pick a folder inside it."
     if inside(Path.home().resolve(), folder):
         return "The whole home folder, or a folder that holds it, cannot be used; pick a folder inside it."
-    if any(inside(folder, own) or inside(own, folder) for own in _operon_folders()):
+    if any(inside(folder, own) or inside(own, folder) for own in operon_folders()):
         return "That folder holds Operon's own files (keys and past runs), so it cannot be used."
     if _holds_env_file(folder):
         return "That folder holds Operon's .env file (keys and settings), so it cannot be used."

@@ -119,6 +119,30 @@ def test_three_failed_builds_end_the_run(tmp_path: Path, state: str) -> None:
     assert "stays on its last good version" in _summary(tmp_path)
 
 
+@pytest.mark.parametrize("earlier", [[], [["failure"]]], ids=["first-try", "after-a-failed-build"])
+def test_a_used_up_daily_limit_stops_at_once_and_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], earlier: list[list[str]]
+) -> None:
+    fake = Fake(*earlier, ["rate limited"], [])  # a further hook call would get no status, as in run 51734215540
+    real = fake.post_status
+
+    def post_status(sha: str, state: str, context: str = "Vercel") -> None:
+        limited = state == "rate limited"
+        real(sha, "failure" if limited else state, context)
+        if limited:
+            fake.statuses[sha][0]["description"] = "Deployment rate limited \u2014 retry in 24 hours."
+
+    fake.post_status = post_status
+    assert fake.run(tmp_path) == 1
+    assert fake.hook_calls == len(earlier) + 1
+    assert fake.sleeps == [publish.RETRY_GAP_S] * len(earlier)
+    for text in (capsys.readouterr().out, _summary(tmp_path)):
+        assert "free daily limit is used up" in text
+        assert "the next daily run will publish" in text
+        assert "retry in 24 hours" in text
+        assert "Result unknown" not in text
+
+
 def test_an_old_success_on_the_same_commit_is_not_this_publish(tmp_path: Path) -> None:
     fake = Fake([], old=["success"])
     assert fake.run(tmp_path) == 1

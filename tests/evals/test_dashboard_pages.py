@@ -200,3 +200,21 @@ def test_the_page_loads_vercels_two_scripts_once_and_no_script_from_another_host
         assert "defer" in loaded[0], path
     for src in (s["src"] or "" for s in scripts if "src" in s):
         assert not urlsplit(src).netloc and not urlsplit(src).scheme, src
+
+
+@needs_node
+def test_the_grounding_table_has_an_osworld_g_column_only_when_a_run_has_it() -> None:
+    setup = """
+    state.tasks = [];
+    const run100 = (key, sets) => run(key, "20261201T000000Z", 40, 100, { harness_profile: "grounding", per_set: 100 },
+      { grounding: { by_set: sets } }, "grounding");
+    const set = (hit) => ({ hit, error: 0, samples: 100, accuracy: hit / 100 });
+    const usual = run100("u", { pro: set(41), "v2-web": set(42), "v2-desktop": set(43) });
+    const extra = run100("o", { "osworld-g": set(77) });
+    const none = run100("n", {});"""
+    usual = _show("groundingTable([usual])", setup)
+    assert "OSWorld-G" not in usual and "41|42|43" in usual and "Each score is out of 100 pictures." in usual
+    both = _show("groundingTable([usual, extra])", setup)
+    assert "OSWorld-G" in both and "41|42|43|–" in both and "–|–|–|77" in both
+    assert "Each score is out of 100 pictures." in both and " of 100" not in both.replace("out of 100", "")
+    assert "41 of 100" in _show("groundingTable([usual, none])", setup)

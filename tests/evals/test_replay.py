@@ -379,6 +379,60 @@ def test_a_confirmation_pause_replays(tmp_path):
     recording = _record(tmp_path, [risky, done()])
     assert "wait_for_user" in [s["action"]["action_type"] for s in recording["steps"]]
     _replays(recording)
+    pause = next(s["action"] for s in recording["steps"] if s["action"]["action_type"] == "wait_for_user")
+    pause["text"] = "the words this code used to ask with"  # KAN-666
+    _replays(recording)
+
+
+def _pause(text: str | None = "Buy it?", choices: list[str] | None = None) -> dict:
+    return rp.compact_action({"action_type": "wait_for_user", "text": text, "choices": choices})
+
+
+def test_a_pause_question_in_other_words_matches():
+    """KAN-666: inside a batch too."""
+    assert rp.compare("t", [_pause()], [_pause("Proceed?")]).ok
+    assert rp.compare("t", [_batch(_pause())], [_batch(_pause("Proceed?"))]).ok
+
+
+@pytest.mark.parametrize("replayed", [
+    [{"action_type": "click", "x": 1, "y": 2}, {"action_type": "click", "x": 1, "y": 2}],
+    [{"action_type": "click", "x": 1, "y": 2}],
+])
+def test_a_missing_pause_fails_at_its_step(replayed):
+    result = rp.compare("t", [replayed[0], _pause()], replayed)
+    assert not result.ok and result.matched_steps == 1
+    assert "step 2" in result.message or "after 1 step(s)" in result.message
+    assert "Buy it?" in result.message
+
+
+@pytest.mark.parametrize("emptied", [None, ""])
+def test_a_pause_that_lost_its_question_fails(emptied):
+    result = rp.compare("t", [_pause()], [_pause(emptied)])
+    assert not result.ok and "step 1" in result.message
+
+
+def test_other_choices_on_a_reworded_pause_fail_and_are_named():
+    result = rp.compare("t", [_pause(choices=["yes", "no"])], [_pause("Proceed?", choices=["yes"])])
+    assert not result.ok and "(differs in choices)" in result.message
+    assert "'Buy it?'" in result.message and "'Proceed?'" in result.message  # the real words are shown
+
+
+def test_other_typed_text_still_fails():
+    result = rp.compare("t", [{"action_type": "type", "text": "hello"}], [{"action_type": "type", "text": "bye"}])
+    assert not result.ok and "step 1" in result.message
+
+
+def test_the_saved_osworld_runs_keep_their_rarer_actions():
+    """KAN-666: removing out-of-date recordings must not silently lose these."""
+    actions = []
+    for path in rp.recording_paths():
+        if path.stem.startswith("osw_"):
+            for step in json.loads(path.read_text(encoding="utf-8"))["steps"]:
+                action = step.get("action") or {}
+                actions += [action, *(action.get("actions") or [])]
+    kinds = {a.get("action_type") for a in actions}
+    assert {"double_click", "right_click", "drag", "hover"} <= kinds  # hover is a mouse move
+    assert any(a.get("action_type") == "type" and a.get("press_enter") for a in actions)
 
 
 def test_the_run_settings_are_restored(tmp_path, monkeypatch):

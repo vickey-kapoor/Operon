@@ -1298,15 +1298,19 @@ const GROUNDING_SETS = [["pro", "Pro"], ["v2-web", "v2, web"], ["v2-desktop", "v
 function groundingTable(runs) {
   const sets = (r) => (r.summary.grounding && r.summary.grounding.by_set) || {};
   const scored = (set) => set.samples - (set.error || 0);
-  const all = runs.every((r) => GROUNDING_SETS.every(([id]) => sets(r)[id] && scored(sets(r)[id]) === GROUNDING_PER_SET));
+  // OSWorld-G is opt-in: its column is there only when some listed run has it.
+  const columns = runs.some((r) => sets(r)["osworld-g"]) ? [...GROUNDING_SETS, ["osworld-g", "OSWorld-G"]] : GROUNDING_SETS;
+  // A ScreenSpot run is held to all three sets; one with OSWorld-G (maybe alone) to the sets it has.
+  const all = runs.every((r) => (sets(r)["osworld-g"] ? columns.filter(([id]) => sets(r)[id]) : GROUNDING_SETS)
+    .every(([id]) => sets(r)[id] && scored(sets(r)[id]) === GROUNDING_PER_SET));
   const cell = (set) => (!set ? "–" : all ? String(set.hit) : `${set.hit} of ${scored(set)}`);
   const rows = runs.map((r) => {
     const why = counts(r) ? "" : scoreOf(r).why || (scoreOf(r).odd === "zoom" ? "had zoom on" : "small run");
     return [opener(r, setupText(r), [dayText(r), why].filter(Boolean).join(", ")),
-      ...GROUNDING_SETS.map(([id]) => cell(sets(r)[id])), totalText(r)];
+      ...columns.map(([id]) => cell(sets(r)[id])), totalText(r)];
   });
   const said = [all ? `Each score is out of ${GROUNDING_PER_SET} pictures.` : "", repriced(runs)].filter(Boolean).join(" ");
-  return [table("ScreenSpot runs", ["Model", ...GROUNDING_SETS.map(([, name]) => name), "Run cost"], rows, null, "grounding"),
+  return [table("ScreenSpot runs", ["Model", ...columns.map(([, name]) => name), "Run cost"], rows, null, "grounding"),
     said ? note(said) : null, openPanel(runs, runs)];
 }
 function everyTask(run) {

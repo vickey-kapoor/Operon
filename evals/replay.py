@@ -83,6 +83,7 @@ _WORDING_ENVIRONMENTS = ("osworld", "waa")
 # held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
 # change in behavior (KAN-313). They are compared by canonical name in any order ("Shift" and
 # "shift", ctrl+shift and shift+ctrl read the same), like the executors' own key checks (KAN-315).
+# The words of a pause question are the one value not compared as written (see ``_compared``, KAN-666).
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
@@ -965,6 +966,21 @@ def _differing_fields(want: dict | None, got: dict | None) -> str:
     return f" (differs in {', '.join(names)})" if names else ""
 
 
+def _compared(action: dict | None) -> dict | None:
+    """The view of an action that ``compare`` judges: a pause question's words are replaced by a
+    stand-in (batch children too), so a wording-only change does not fail every saved run that
+    paused (KAN-666; the words are checked by the normal pause tests). A pause that lost its
+    question still differs."""
+    if action is None:
+        return None
+    view = dict(action)
+    if view.get("action_type") == "wait_for_user" and view.get("text"):
+        view["text"] = "(a question)"
+    if view.get("actions"):
+        view["actions"] = [_compared(child) for child in view["actions"]]
+    return view
+
+
 def _ending(matched: int, total: int) -> str:
     return f" It matches up to step {matched} of {total}."
 
@@ -980,11 +996,12 @@ def compare(task: str, recorded: list[dict | None], replayed: list[dict | None],
         return ReplayResult(task, ok, message, status, recorded, replayed, matched_steps=matched, total_steps=total)
 
     for index, (want, got) in enumerate(zip(recorded, replayed, strict=False), 1):
-        if want != got:
+        want_view, got_view = _compared(want), _compared(got)
+        if want_view != got_view:
             return result(
                 False,
                 f"{task}: step {index}: the real run did {_describe(want)}, but this code now does "
-                f"{_describe(got)} with the same model answer{_differing_fields(want, got)}."
+                f"{_describe(got)} with the same model answer{_differing_fields(want_view, got_view)}."
                 + _ending(index - 1, total), index - 1)
         if recorded_ok is not None and replayed_ok is not None and index <= len(replayed_ok) \
                 and recorded_ok[index - 1] != replayed_ok[index - 1]:

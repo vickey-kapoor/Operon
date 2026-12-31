@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import hashlib
 import http.client
 import json
@@ -981,6 +982,104 @@ def test_a_failed_grading_keeps_what_it_spent(tmp_path: Path, monkeypatch, capsy
     data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)
     assert data["graded"] is False and data["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
     assert data["grader_cost_usd"] == pytest.approx(2 * m.GRADER_ATTEMPTS * ONE_CALL_USD)
+
+
+def full_disk(monkeypatch, hit) -> None:
+    """Every write that ``hit(path, text)`` picks leaves half the text behind and raises, as on a full disk."""
+    real = Path.write_text
+
+    def write(self, text, *args, **kwargs):
+        if hit(self, text):
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+
+
+def test_kan_673_grades_are_printed_when_the_graded_report_cannot_be_saved(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1", "nolabel1"])
+    full_disk(monkeypatch, lambda path, text: path.parent == report.parent and '"graded": true' in text)
+    assert grade(tmp_path, report, traj, grader, capsys) == 3
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["graded"] is False and "score" not in data["results"][0]
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the graded report could not be saved; the grades follow")
+    kept = json.loads(lines[at + 1])
+    assert kept["grades"] == {"pass1": 1, "fail1": 0, "nolabel1": None}
+    assert "grader_usage" in kept and "grader_cost_usd" in kept
+    assert "error: " in seen.err and "No space left" in seen.err
+    assert KEY not in seen.out + seen.err
+
+
+def test_kan_673_spend_is_printed_when_a_failed_grading_cannot_save_it(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("FAKE_CRASH", "1")
+    full_disk(monkeypatch, lambda path, text: path.parent == tmp_path and '"grader_usage"' in text)
+    data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)  # reads the report as JSON
+    assert data["graded"] is False and "grader_usage" not in data
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the report could not be saved; the grader's spend follows")
+    assert json.loads(lines[at + 1])["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
+    assert KEY not in seen.out + seen.err
+
+
+def grade_with_a_broken_second_try(tmp_path, monkeypatch, ids, how: str) -> tuple[int, Path]:
+    """Grade with the disk or the process start failing for every task that is asked again."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ids)
+    error = OSError(errno.ENOSPC, f"No space left on device {KEY}")
+    real_stage = m.stage_trajectory
+
+    def stage(source, dest, task_text):
+        if how == "copy" and dest.parent.parent.name.startswith("retry"):
+            raise error
+        real_stage(source, dest, task_text)
+
+    def run(cmd, **kwargs):
+        if how == "start" and Path(cmd[cmd.index("--trajectories_dir") + 1]).parent.name.startswith("retry"):
+            raise error
+        return subprocess.run(cmd, **kwargs)
+
+    monkeypatch.setattr(m, "stage_trajectory", stage)
+    code = m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=run)
+    return code, report
+
+
+@pytest.mark.parametrize("how", ["copy", "start"])
+def test_kan_673_a_failed_second_try_keeps_the_grades_already_given(tmp_path: Path, monkeypatch, capsys, how) -> None:
+    code, report = grade_with_a_broken_second_try(tmp_path, monkeypatch, ["pass1", "fail1", "nolabel1"], how)
+    assert code == 0
+    data = json.loads(report.read_text(encoding="utf-8"))
+    by = {r["task_id"]: r for r in data["results"]}
+    assert data["graded"] is True and by["pass1"]["score"] == 1 and by["fail1"]["score"] == 0
+    assert by["nolabel1"]["ungraded"] is True
+    seen = capsys.readouterr()
+    assert "warning: " in seen.err and "No space left" in seen.err
+    assert KEY not in seen.out + seen.err + report.read_text(encoding="utf-8")
+
+
+def test_kan_673_grades_are_printed_when_the_second_try_and_the_save_fail(tmp_path: Path, monkeypatch, capsys) -> None:
+    full_disk(monkeypatch, lambda path, text: path.parent == tmp_path and '"graded": true' in text)
+    code, report = grade_with_a_broken_second_try(tmp_path, monkeypatch, ["pass1", "fail1", "nolabel1"], "copy")
+    assert code == 3 and json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the graded report could not be saved; the grades follow")
+    assert json.loads(lines[at + 1])["grades"] == {"pass1": 1, "fail1": 0, "nolabel1": None}
+    assert KEY not in seen.out + seen.err
+
+
+def test_kan_673_a_failed_second_try_with_no_grade_at_all_fails_the_grading(tmp_path: Path, monkeypatch, capsys) -> None:
+    code, report = grade_with_a_broken_second_try(tmp_path, monkeypatch, ["nolabel1"], "copy")
+    assert code == 3 and json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+    seen = capsys.readouterr()
+    assert KEY not in seen.out + seen.err
 
 
 @pytest.mark.parametrize(("first", "complete"), [("timeout", False), ("drop", False), ("500", True),

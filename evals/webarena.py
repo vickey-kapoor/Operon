@@ -422,11 +422,14 @@ def run_checker(task_id: int, answer: str, har: Path, work: Path, checker_python
         why = f"the checker was stopped after {CHECKER_TIMEOUT_S:.0f} s"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         why = f"{why} ({type(exc).__name__})"
-    keep.mkdir(parents=True, exist_ok=True)
-    for name in ("agent_response.json", "eval_result.json"):
-        source = folder / name
-        if source.is_file():
-            (keep / name).write_text(scrub(source.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+    try:
+        keep.mkdir(parents=True, exist_ok=True)
+        for name in ("agent_response.json", "eval_result.json"):
+            source = folder / name
+            if source.is_file():
+                (keep / name).write_text(scrub(source.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+    except OSError as exc:  # the copies are only for reading later: the verdict still counts (KAN-673)
+        print(f"::warning::task {task_id}: the checker's files were not copied ({type(exc).__name__})")
     if result is None:
         return {"passed": None, "score": None, "ungraded": True, "grade_note": why}
     return read_verdict(result, task_id)

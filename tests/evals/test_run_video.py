@@ -295,3 +295,15 @@ def test_a_long_failed_type_still_reads_as_tried_once_cut() -> None:
     text = AgentAction(action_type=ActionType.TYPE, text="word " * 60)
     caption = run_video._describe(json.loads(_failed(text).model_dump_json()))
     assert run_video._clip(f"Step 1/1: {caption}").startswith('Step 1/1: tried to type "word')
+
+
+@pytest.mark.parametrize(
+    ("index", "caption"),
+    [(0, "tried to run a batch of 4"), (1, "batch: at least 1 of 4 done, then failed")],
+)
+def test_a_batch_that_failed_somewhere_in_a_child_batch_reads_as_failed(tmp_path, index, caption) -> None:
+    """The child batch did not save where it stopped, so the caption neither hides the failure nor says nothing ran."""
+    children = [_CLICK, _CLICK]
+    children.insert(index, batch(_CLICK, _CLICK))
+    append_step_log(tmp_path / "run.jsonl", step_row(_failed(batch(*children), batch_failed_index=index)))
+    assert run_video.actions_of(tmp_path) == {1: caption}

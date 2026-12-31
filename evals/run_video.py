@@ -103,12 +103,14 @@ def _describe(executed: dict[str, Any]) -> str:
     total = len(got.ran) + got.unrun
     if not total:
         return "batch"
-    if not got.ran and got.unfinished is None:
+    if executed.get("failure_category") == "stale_target_before_action":
         return f"tried to run a batch of {total}; nothing was done"
-    if failed and got.unfinished is None and not got.unrun:
-        return f"tried to run a batch of {total}"  # which ones ran is unknown
     if got.unfinished is not None:
         return f"batch: {len(got.ran)} of {total} done, {_tried(got.unfinished, row)}"
+    if failed and got.ran and got.unrun:  # it failed inside a child batch, which may have run in part
+        return f"batch: at least {len(got.ran)} of {total} done, then failed"
+    if failed:
+        return f"tried to run a batch of {total}"  # which ones ran is unknown
     if got.untyped:
         return f"batch: {len(got.ran) - 1} of {total} done, {_untyped(got.ran[-1])}"
     return f"batch: {len(got.ran)} of {total} done" if got.unrun else f"batch of {total}"

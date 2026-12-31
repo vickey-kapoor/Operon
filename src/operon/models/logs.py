@@ -28,8 +28,9 @@ from operon.models.verification import VerificationResult
 class ModelDebugArtifacts(StrictModel):
     """Artifact references for one model-backed stage within a step."""
 
-    prompt_artifact_path: str = Field(min_length=1)
-    raw_response_artifact_path: str = Field(min_length=1)
+    # None when the step made no model call (KAN-493).
+    prompt_artifact_path: str | None = Field(min_length=1)
+    raw_response_artifact_path: str | None = Field(min_length=1)
     parsed_artifact_path: str = Field(min_length=1)
     retry_log_artifact_path: str | None = None
     selector_trace_artifact_path: str | None = None

@@ -22,6 +22,7 @@ from evals.harness import (
     scrolls,
     types,
     waits,
+    when_told,
 )
 from operon.agent.policy.trust_gate import TrustGate
 
@@ -39,6 +40,8 @@ PLAN = Element("plan", "Pro plan", 40, 200)
 PLACE_ORDER = Element("place_order", "Place order", 40, 260)
 CART = Element("cart", "Cart", 360, 260)
 DELETE_ALL = Element("delete_all", "Delete all", 40, 260)
+PROMPT = Element("prompt", "$ _", 40, 200, width=300, element_type="input")
+TITLE_BAR = Element("title_bar", "Terminal", 40, 140, width=300)
 
 
 def cu_hover_then_click() -> Scenario:
@@ -391,6 +394,35 @@ def cu_relaunch_runaway() -> Scenario:
     )
 
 
+def cu_typed_into_a_window_behind() -> Scenario:
+    behind = Screen("behind", "A file manager in front of a terminal", (PROMPT, TITLE_BAR))
+    front = Screen("front", "The terminal is in front", (PROMPT,))
+    ran = Screen("ran", "Terminal showing the output of the command", (), goal=True)
+    x, y = PROMPT.center
+    command = cu_call("type_text_at", x=x, y=y, text="make report", press_enter=True)
+    return Scenario(
+        name="cu_typed_into_a_window_behind",
+        description=(
+            "OPERON_UNCHANGED_NOTE on: the model types a command into a terminal that is not in front, so nothing "
+            "happens. It brings the window forward only when told the screen did not change; untold, it reads the "
+            "old output as proof and says it is done (KAN-613)."
+        ),
+        intent="Run make report in the terminal",
+        backend="computer_use",
+        screens=[behind, front, ran],
+        transitions=[
+            Transition("behind", clicks(TITLE_BAR), "front"),
+            Transition("front", types("make report"), "ran"),
+        ],
+        model={
+            "behind": [command, when_told("The screen did not change", _cu_click(TITLE_BAR), _DONE)],
+            "front": command,
+            "ran": _DONE,
+        },
+        env={"OPERON_UNCHANGED_NOTE": "on"},
+    )
+
+
 SCENARIOS = [
     cu_hover_then_click,
     trust_gate_approved,
@@ -409,4 +441,5 @@ SCENARIOS = [
     cu_misclick_recovers,
     cu_go_back,
     cu_relaunch_runaway,
+    cu_typed_into_a_window_behind,
 ]

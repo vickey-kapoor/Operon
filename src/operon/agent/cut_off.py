@@ -18,6 +18,8 @@ from operon.agent.running_plan import visible_words
 from operon.models.state import AgentState
 
 CUT_OFF_LIMIT = 3
+# Times one turn is asked while its reply misses the tools' format (KAN-539).
+FORMAT_TRIES = 3
 
 CUT_OFF_NOTE = (
     "Your last reply was cut off before it finished, so none of its actions ran. Reply again, and keep it short."
@@ -68,7 +70,8 @@ def bad_format_pause() -> dict[str, Any]:
         "action": {
             "action_type": "wait_for_user",
             "text": (
-                "The model's reply did not match the format of its tools three times in a row, so none of it ran. "
+                f"The model's reply did not match the format of its tools {FORMAT_TRIES} times in a row, "
+                "so none of it ran. "
                 "Check the task and continue, or stop it."
             ),
         },

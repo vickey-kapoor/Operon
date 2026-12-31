@@ -67,7 +67,7 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
     # call, so refuse it at startup instead. A person picks those for one task (KAN-626).
     for mode, cfg in (("DESKTOP", desktop), ("BROWSER", browser)):
         if cfg.backend == "model":
-            errors.extend(f"{mode.lower()} backend=model: {problem}" for problem in _model_profile_problems(mode.lower()))
+            errors.extend(f"{mode.lower()} backend=model: {problem}" for problem in _model_profile_problems(mode.lower(), settings))
             continue  # the acting model comes from the profile, not OPERON_*_MODEL
         model = cfg.primary_model
         if model and not model.strip().lower().startswith("gemini-"):
@@ -80,7 +80,29 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
     return errors
 
 
-def _model_profile_problems(environment: str) -> list[str]:
+def history_edit_problem(model: str, settings: Settings) -> str | None:
+    """Why the server's default ``model`` cannot run with these settings, or None: said at the start, not with a 400
+    mid-run, when a setting would change turns already sent (KAN-539)."""
+    from operon.clients.anthropic import history_is_append_only
+
+    if not history_is_append_only(model):
+        return None
+    on = [
+        name for name, is_on in (
+            ("OPERON_KEEP_SCREENSHOTS", settings.keep_screenshots > 0),
+            ("OPERON_SHORT_CONTEXT", settings.short_context),
+            ("OPERON_SMART_CAPTURE", settings.smart_capture),
+        ) if is_on
+    ]
+    if not on:
+        return None
+    return (
+        f"{model} refuses a request whose earlier turns were changed, and these settings change them: "
+        f"{', '.join(on)}. Turn them off, or use another model."
+    )
+
+
+def _model_profile_problems(environment: str, settings: Settings) -> list[str]:
     import os
 
     from operon.agent.backends.model_adapter.registry import (
@@ -107,6 +129,8 @@ def _model_profile_problems(environment: str) -> list[str]:
     ):
         # Without prices every step costs $0 and the run cost cap never stops a paid run.
         problems.append(f"profile {profile.name} needs pricing (input_per_mtok and output_per_mtok)")
+    if profile.adapter == "claude_native" and (problem := history_edit_problem(profile.model, settings)):
+        problems.append(problem)
     if profile.adapter == "openai_compat":
         try:
             profile.resolved_base_url()

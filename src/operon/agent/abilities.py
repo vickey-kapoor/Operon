@@ -205,8 +205,8 @@ class _Where:
 
 
 def _server_model_is_append_only(base: Settings, environment: str) -> bool:
-    """Whether ``environment`` runs on the server's model profile and that is a Claude sent no extra pictures
-    (KAN-539)."""
+    """Whether ``environment`` uses the server's model profile and its model gets no extra pictures, because its
+    history may only be added to (KAN-539)."""
     backend = base.desktop_backend if environment == "desktop" else base.browser_backend
     if backend != "model" or not base.model_profile:
         return False

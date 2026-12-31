@@ -34,7 +34,12 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.cut_off import CUT_OFF_NOTE, bad_format_pause, cut_off_payload
+from operon.agent.cut_off import (
+    CUT_OFF_NOTE,
+    FORMAT_TRIES,
+    bad_format_pause,
+    cut_off_payload,
+)
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
@@ -81,8 +86,6 @@ _MAX_LONG_EDGE = 1280
 _NOT_EXECUTED = "Not executed: an earlier computer action in this turn failed."
 # Zoom turns answered within one step before the step goes on without them.
 _MAX_ZOOMS = 3
-# Times one turn is asked while its reply misses the tools' format (KAN-539).
-_FORMAT_TRIES = 3
 _CUT_OFF_STOPS = ("max_tokens", "model_context_window_exceeded")
 _CUT_OFF_PLACEHOLDER = "(cut off)"
 _ZOOM_NOT_RUN = (
@@ -342,7 +345,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                     bad_replies += 1
                     record_call()
                     await bg_writer.flush()  # a process killed during the next try keeps what this one cost
-                    if bad_replies < _FORMAT_TRIES:
+                    if bad_replies < FORMAT_TRIES:
                         continue
                     content, calls, cut_off = [], [], False
                     break
@@ -498,7 +501,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
         """The stored conversation as it is sent: older screenshots dropped (OPERON_KEEP_SCREENSHOTS), then
         older turns condensed (OPERON_SHORT_CONTEXT). With both off, ``messages`` itself."""
-        if self.full_history:
+        if self.full_history or history_is_append_only(self.model_label or ""):
             return messages
         settings = get_settings()
         sent = claude_messages_for_model(messages, settings.keep_screenshots)

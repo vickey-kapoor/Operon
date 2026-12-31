@@ -40,7 +40,7 @@ class AnthropicClientError(ModelClientError):
 _THINKING_ALWAYS_ON = ("claude-opus-5-5", "claude-fable-", "claude-mythos-")
 # Claude 5.6: thinking is always on too, and a request that changes anything before a replayed thinking block is
 # refused with a 400 (KAN-539).
-_CLAUDE_5_6 = re.compile(r"claude-(?:opus|sonnet)-5-6")
+_CLAUDE_5_6 = re.compile(r"claude-(?:opus|sonnet)-5-6(?!\d)")  # a dated id matches, "5-60" does not
 
 
 def history_is_append_only(model: str) -> bool:

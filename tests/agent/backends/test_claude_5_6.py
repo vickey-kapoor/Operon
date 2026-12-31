@@ -23,6 +23,7 @@ from operon.agent.backends.model_adapter.registry import (
 )
 from operon.agent.perception.smart_capture import ExtraImage
 from operon.api.runtime.services import build_chosen_backend, build_model_backend
+from operon.api.runtime_config import validate_modes
 from operon.clients.anthropic import (
     _reply_outcome,
     history_is_append_only,
@@ -118,7 +119,7 @@ async def test_three_schema_failures_pause_and_are_never_done(tmp_path: Path, ba
     decision = await _decide(backend, tmp_path, state)
 
     assert decision.action.action_type is ActionType.WAIT_FOR_USER
-    assert "three times in a row" in (decision.action.text or "")
+    assert "3 times in a row" in (decision.action.text or "")
     assert decision.rationale == "" and not decision.cut_off and decision.words_only is None
     assert len(client.requests) == 3
     usage = backend.latest_debug_artifacts().usage
@@ -193,7 +194,7 @@ def test_claude_5_6_thinking_is_never_turned_off(model: str) -> None:
     assert history_is_append_only(model)
 
 
-@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-haiku-5-5"])
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-haiku-5-5", "claude-sonnet-5-60"])
 def test_older_claude_models_are_not_append_only(model: str) -> None:
     assert not history_is_append_only(model)
 
@@ -222,6 +223,34 @@ def test_the_refusal_names_every_setting_that_is_on(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ModelRegistryError) as refused:
         build_model_backend("browser", profile=resolve_profile("claude-opus-5-6"), client=Client())
     assert all(name in str(refused.value) for name, _ in _SETTINGS)
+
+
+@pytest.mark.parametrize(("name", "value"), _SETTINGS)
+def test_the_start_up_check_reports_the_same_refusal(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setenv("OPERON_BROWSER_BACKEND", "model")
+    monkeypatch.setenv("OPERON_DESKTOP_BACKEND", "computer_use")
+    monkeypatch.setenv("OPERON_MODEL_PROFILE", "claude-opus-5-6")
+    assert validate_modes() == []
+
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ModelRegistryError) as refused:
+        build_model_backend("browser")
+    assert validate_modes() == [f"browser backend=model: {refused.value}"]
+
+    monkeypatch.setenv("OPERON_MODEL_PROFILE", "claude-opus-5-5")
+    assert validate_modes() == []
+
+
+@pytest.mark.parametrize("model", [*MODELS_56, "claude-sonnet-5-6-20270101", "claude-opus-5-5"])
+def test_a_backend_built_any_way_sends_5_6_its_history_unchanged(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    monkeypatch.setenv("OPERON_KEEP_SCREENSHOTS", "1")
+    client = Client()
+    client.model = model
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}
+    messages = [{"role": "user", "content": [image]}, {"role": "user", "content": [image]}]
+    sent = _backend(client)._messages_to_send(messages, "run-1")
+    assert (sent == messages) is (model != "claude-opus-5-5")
 
 
 @pytest.mark.parametrize(("model", "extra"), [("claude-opus-5-6", 0), ("claude-opus-5-5", 1)])

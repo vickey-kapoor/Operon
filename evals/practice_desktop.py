@@ -48,8 +48,9 @@ from evals.bench_runner import (
 )
 from evals.osworld import make_env
 
+# planning off: no --running-plan, --planner or --done-proof here, since operon_env would not pass them on (KAN-541).
 SPEC = dataclasses.replace(sanity.SPEC, prog="practice", benchmark="operon-practice-desktop",
-                           title="Practice (desktop)")
+                           title="Practice (desktop)", planning=False)
 VM_DIR = "/home/user/practice"
 SERVER_PORT = 8766
 CHROME_PROFILE = "/tmp/practice-chrome"  # outside VM_DIR, whose files the probe reads

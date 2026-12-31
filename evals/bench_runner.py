@@ -106,6 +106,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
     "OPERON_GIVE_UP_LINE": "off",
+    "OPERON_DONE_PROOF": "off",  # KAN-541: it changes the prompt and how a run ends; --done-proof turns it on
     "OPERON_STUCK_MODEL": "",  # KAN-574: no step goes to a model the label does not name
     "OPERON_ASK_USER": "off",  # KAN-575: nobody can answer a benchmark's question
     "OPERON_WAIT_BEFORE_GIVING_UP": "off",  # KAN-634: nobody can help a benchmark, and its give-up is its result
@@ -221,10 +222,12 @@ def current_gemini_model(name: str) -> str:
     return GEMINI_ALIASES.get(name, name)
 
 
-def planning_settings(running_plan: bool, planner: str) -> dict[str, str]:
-    """OSWorld's two planning switches (KAN-516) as settings that win over the shared ones; empty when both are off.
-    ``planner`` is a PLANNER_MODELS id."""
+def planning_settings(running_plan: bool, planner: str, done_proof: bool = False) -> dict[str, str]:
+    """OSWorld's planning switches (KAN-516) and free proof check (KAN-541) as settings that win over the shared ones;
+    empty when all are off. ``planner`` is a PLANNER_MODELS id."""
     settings = {"OPERON_RUNNING_PLAN": "on"} if running_plan else {}
+    if done_proof:
+        settings["OPERON_DONE_PROOF"] = "on"
     if planner:
         settings |= {"OPERON_SUBTASK_PLANNER": "on", "OPERON_SUBTASK_PLANNER_MODEL": planner}
     return settings
@@ -271,7 +274,7 @@ class BenchSpec:
     desktop_min_bytes: int  # the smallest screenshot that counts as a drawn desktop
     hybrid: bool  # has --hybrid, and "hybrid" in its report
     none_reset_is_error: bool  # reset returning None means it failed
-    planning: bool = False  # has --running-plan and --planner, and "running_plan" and "planner" in its report
+    planning: bool = False  # has --running-plan, --planner and --done-proof, and their three fields in its report
 
 
 def operon_command(spec: BenchSpec, instruction: str, max_steps: int, python: str | None = None) -> list[str]:
@@ -1526,9 +1529,9 @@ def add_list_flag(parser: argparse.ArgumentParser) -> None:
 
 def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_help: str,
                   job_minutes_help: str, task_cap_flag: bool = True) -> None:
-    """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan`` and
-    ``--planner`` only if the spec has them. ``task_cap_flag`` off is for a runner with its own reserve rule, which
-    gets no ``--max-task-cost-usd``."""
+    """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan``,
+    ``--planner`` and ``--done-proof`` only if the spec has them. ``task_cap_flag`` off is for a runner with its own
+    reserve rule, which gets no ``--max-task-cost-usd``."""
     parser.add_argument("--limit", type=int, default=0, help=limit_help)
     parser.add_argument("--only", default="", help="run only the task whose id starts with this")
     parser.add_argument("--max-steps", type=int, default=50)
@@ -1552,6 +1555,9 @@ def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_hel
     if spec.planning:
         parser.add_argument("--running-plan", choices=("on", "off"), default="off",
                             help="OPERON_RUNNING_PLAN: the screen model keeps its own plan (KAN-388)")
+        parser.add_argument("--done-proof", choices=("on", "off"), default="off",
+                            help="OPERON_DONE_PROOF: the model says which step shows each part, and a free check of its "
+                            "done may send it back (KAN-332)")
         parser.add_argument("--planner", default="", help="planner model over the screen model, OPERON_SUBTASK_PLANNER "
                             "(" + ", ".join(PLANNER_MODELS) + "); empty = none. Spends Anthropic credits and needs "
                             "ANTHROPIC_API_KEY: needs Vickey's OK")
@@ -1642,16 +1648,19 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         hybrid = spec.hybrid and args.hybrid == "on"
         running_plan = spec.planning and args.running_plan == "on"
         planner = args.planner if spec.planning else ""
+        done_proof = spec.planning and args.done_proof == "on"
         name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
                   "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   **({"hybrid": hybrid} if spec.hybrid else {}),
-                  **({"running_plan": running_plan, "planner": planner} if spec.planning else {}),
+                  **({"running_plan": running_plan, "planner": planner, "done_proof": done_proof}
+                     if spec.planning else {}),
                   "label": f"{name} · {spec.title}" + (" · hybrid" if hybrid else "")
                   + (" · running plan" if running_plan else "")
                   + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")
+                  + (" · done proof" if done_proof else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).

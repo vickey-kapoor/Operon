@@ -82,6 +82,11 @@ on:
         type: choice
         default: ""
         options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5]
+      done_proof:
+        description: "OPERON_DONE_PROOF (KAN-541): a free check of the model's done. No extra model call of its own, but a done it sends back makes extra steps"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
       dry_run:
         description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call (KAN-282 gate check)"
         type: choice
@@ -106,6 +111,8 @@ on:
       running_plan: {type: string, default: "off"}
       # A planner model (KAN-516): a Claude model id, or empty for none. Spends Anthropic credits.
       planner: {type: string, default: ""}
+      # The free proof check of the model's done (KAN-541): "on" or "off".
+      done_proof: {type: string, default: "off"}
       # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
       artifact_suffix: {type: string, default: ""}
       # benchmark.yml keeps the videos of all its cells in one release itself, so it passes "false".
@@ -152,6 +159,7 @@ jobs:
       HYBRID: ${{ inputs.hybrid }}
       RUNNING_PLAN: ${{ inputs.running_plan }}
       PLANNER: ${{ inputs.planner }}
+      DONE_PROOF: ${{ inputs.done_proof }}
     outputs:
       runner_label: ${{ steps.label.outputs.label }}
       minutes: ${{ steps.minutes.outputs.minutes }}
@@ -173,6 +181,7 @@ jobs:
           fi
           case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$DONE_PROOF" in (on | off) ;; (*) echo "::error::done_proof must be on or off"; exit 1;; esac
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           case "$RUNNING_PLAN" in (on | off) ;; (*) echo "::error::running_plan must be on or off"; exit 1;; esac
@@ -257,6 +266,7 @@ jobs:
       HYBRID: ${{ inputs.hybrid }}
       RUNNING_PLAN: ${{ inputs.running_plan }}
       PLANNER: ${{ inputs.planner }}
+      DONE_PROOF: ${{ inputs.done_proof }}
       OPERON_TEST_SAFE_MODE: "false"
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
@@ -287,6 +297,7 @@ jobs:
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           args+=(--done-check "$DONE_CHECK")
+          args+=(--done-proof "$DONE_PROOF")
           args+=(--hybrid "$HYBRID")
           args+=(--running-plan "$RUNNING_PLAN")
           if [ -n "$PLANNER" ]; then args+=(--planner "$PLANNER"); fi

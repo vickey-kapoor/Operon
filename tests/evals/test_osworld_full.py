@@ -250,7 +250,8 @@ def _write(tmp_path: Path, name: str, rows: list[tuple[int, str]], **changes) ->
                 "score": float(status == "passed"), "run_id": f"{name}{i}", "cost_usd": 0.5} for i, status in rows]
     report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.6-flash", "done_check": False,
               "max_steps": 50, "task_timeout": 1500.0, "task_list_sha256": osworld_full.list_hash(TASKS),
-              "osworld_commit": SHA, "git_sha": "a" * 40, "results": results, "summary": {}, **changes}
+              "osworld_commit": SHA, "password_line": True, "git_sha": "a" * 40, "results": results, "summary": {},
+              **changes}
     path = tmp_path / f"{name}.json"
     path.write_text(json.dumps(report), encoding="utf-8")
     return path
@@ -465,6 +466,27 @@ def test_merge_refuses_two_scores_and_mixed_runs(tmp_path, capsys) -> None:
     _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(c)]), "max_steps")
 
 
+def test_kan_540_a_report_from_before_the_password_line_is_not_joined_with_a_new_one(repo, tmp_path,
+                                                                                     capsys) -> None:
+    old = _write(tmp_path, "a", [(0, "passed")])
+    older = _write(tmp_path, "b", [(1, "passed")])
+    for path in (old, older):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        del report["password_line"]
+        path.write_text(json.dumps(report), encoding="utf-8")
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", "--resume", str(old), operon=operon), "password_line")
+    _refused(capsys, lambda: osworld_full.main(["run", "--list", "--resume", str(old)]), "password_line")
+    assert not operon.envs
+    new = _write(tmp_path, "c", [(2, "passed")])
+    for pair in ([old, new], [new, old]):
+        _refused(capsys, lambda: osworld_full.main(["merge", *map(str, pair)]), "password_line")
+    assert osworld_full.merge([str(old), str(older)])["password_line"] is None
+    assert osworld_full.merge([str(new)])["password_line"] is True
+    _run(repo, tmp_path / "run", "--limit", "1")
+    assert _report(tmp_path / "run")["password_line"] is True
+
+
 def _part_report(repo: Path, tmp_path: Path) -> dict:
     _run(repo, tmp_path / "out", "--part", "2/4", "--limit", "2")
     return _report(tmp_path / "out")
@@ -548,7 +570,8 @@ def _as_main_wrote(tmp_path: Path) -> Path:
               "results": [row(0, "passed", None), row(90, "failed", "api_error")], "tasks_planned": 2,
               "suite_size": 360, "complete": True, "budget_stop": None, "max_steps": 50, "task_timeout": 1500.0,
               "task_list_sha256": "e6263178958a38a003170add657f992af033a602417b7949baa036043f9f4af2",
-              "osworld_commit": "61d031b59b60e8fa350181fbcb522d116552a789", "part": "1/90", "time_stop": None}
+              "osworld_commit": "61d031b59b60e8fa350181fbcb522d116552a789", "part": "1/90", "time_stop": None,
+              "password_line": True}  # added after main wrote this shape: a report without it is refused (KAN-540)
     path = tmp_path / "from-main.json"
     path.write_text(json.dumps(report), encoding="utf-8")
     return path

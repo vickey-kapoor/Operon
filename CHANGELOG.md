@@ -11,6 +11,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Changed
+- OSWorld benchmark runs now tell Operon the test machine's public password after the task text, as OSWorld's own
+  agents are told (KAN-540). Their scores are not compared with earlier runs, and an earlier full-list run cannot be
+  resumed.
 - Operon now asks before clicks such as "Delete all" and "Send" by default (`OPERON_TRUST_CATEGORIES`, KAN-551).
   It also reads the words Gemini gives with each click and button names written without quotes. Set it to `off` to
   stop the questions. Benchmark runs keep it off: start the server with `OPERON_BENCHMARK=on` for the live benchmarks.

@@ -35,8 +35,9 @@ Enter or Return, alone or in a combination). Typed values are never judged by th
 custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule, not the risk
 categories (their own setting). Under computer use a click has no name, so by default this
 depends on the model's words (its stated reason and, for Gemini, each call's ``intent``)
-unless ``OPERON_CLICK_TEXT`` is on. A GPT click carries no words, so it is covered only when
-the reply's text names the button.
+unless ``OPERON_CLICK_TEXT`` is on. A GPT click carries no words of its own, and a Claude or
+open-weight reply may have none, so such a click is caught only when the reply's text names
+the button.
 
 Config:
     OPERON_TRUST_CATEGORIES     on | off        named risk categories (payment, send, delete,

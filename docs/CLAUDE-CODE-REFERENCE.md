@@ -107,7 +107,7 @@ Approve), `~/.operon` and a local `.env`.
   - Aim: the typical wait from a merge (GitHub) to the next start (a story's move to In Progress) is under 15 minutes.
 - At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
   from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count.
-  A PR waiting for Operon reviewer, or being checked by it, does not count either (KAN-670): a job counts only while a build session is working on it, and
+  A PR waiting for Operon reviewer, or being checked by it, does not count either (Vickey, 2026-12-31, on a card: "Don't count them"; KAN-670): a job counts only while a build session is working on it, and
   that includes fixing what the reviewer sent back. A fix never goes over the five: it takes the next free place, before any new story. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.

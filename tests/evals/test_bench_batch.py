@@ -45,6 +45,26 @@ def test_grounding_defaults() -> None:
     assert parse_line("grounding ref=main", 1).label == "Gemini · Grounding · main"
 
 
+def test_a_grounding_cell_can_name_one_set() -> None:
+    cell = parse_line("grounding set=OSWorld-G per_set=564", 1)
+    assert (cell.set_name, cell.per_set) == ("osworld-g", 564)
+    assert cell.label == "Gemini · Grounding · OSWorld-G · 564 per set"
+    assert parse_line("grounding per_set=564 set=osworld-g", 1).per_set == 564  # whatever the word order
+    assert parse_line("grounding zoom set=pro pr=7", 1).label == "Gemini · Grounding · pro · zoom dense · PR #7"
+    assert parse_line("grounding", 1).set_name == ""
+    (row,) = matrices([cell])["grounding"]["include"]
+    assert row["set"] == "osworld-g" and matrices(parse_batch("grounding"))["grounding"]["include"][0]["set"] == ""
+    parse_batch("grounding\ngrounding set=pro\ngrounding set=osworld-g", 0)  # different cells
+    with pytest.raises(BatchError, match="twice"):
+        parse_batch("grounding set=pro\ngrounding set=pro cap=1", 0)
+
+
+def test_the_batch_names_the_same_sets_as_the_grounding_eval() -> None:
+    from evals import grounding
+
+    assert bench_batch.GROUNDING_SETS == grounding.ALL_SETS
+
+
 def test_a_leading_bench_word_is_refused_like_any_unknown_word() -> None:
     with pytest.raises(BatchError, match="unknown word '/bench'"):
         parse_line("/bench grounding gemini thin", 1)
@@ -109,6 +129,15 @@ def test_ref_keeps_its_case() -> None:
         ("grounding cap=lots", "cap="),
         ("grounding pr=1 ref=main", "not both"),
         ("grounding turbo", "unknown word"),
+        ("grounding set=v2-mobile", "set= must be one of v2-desktop, v2-web, pro, osworld-g"),
+        ("grounding set=", "set= must be one of"),
+        ("grounding set=pro set=v2-web", "one set="),
+        ("grounding set=pro per_set=501", "from 1 to 500"),
+        ("grounding set=osworld-g per_set=565", "from 1 to 564"),
+        ("osworld set=pro", "set= is for grounding cells"),
+        ("mind2web set=pro", "set= is for grounding cells"),
+        ("webarena set=osworld-g", "set= is for grounding cells"),
+        ("webgames set=pro", "set= is for grounding cells"),
     ],
 )
 def test_bad_lines_are_refused_with_their_line(line: str, message: str) -> None:
@@ -176,7 +205,7 @@ def test_matrices_split_grounding_from_osworld_and_give_unique_artifact_names() 
     out = matrices(parse_batch("osworld limit=5 only=3e5a steps=30 cap=1.5\ngrounding zoom=always per_set=20 ref=abc\nosworld limit=0"))
     assert out["has_grounding"] and out["has_osworld"] and out["total_cap"] == "7.5"
     assert out["grounding"]["include"] == [
-        {"label": "Gemini · Grounding · zoom always · 20 per set · abc", "ref": "abc", "zoom": "always", "per_set": "20", "cap": "3", "suffix": "-cell2"}
+        {"label": "Gemini · Grounding · zoom always · 20 per set · abc", "ref": "abc", "zoom": "always", "per_set": "20", "set": "", "cap": "3", "suffix": "-cell2"}
     ]
     assert out["osworld"]["include"] == [
         {"label": "Gemini 3.5 Flash-Lite · OSWorld · task 3e5a · 30 steps", "limit": "5", "only": "3e5a", "steps": "30", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "running_plan": "off", "planner": "", "done_proof": "off", "cap": "1.5", "suffix": "-cell1"},
@@ -227,7 +256,7 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         assert jobs[job]["with"]["artifact_suffix"] == "${{ matrix.suffix }}"
         assert inputs["artifact_suffix"]["default"] == ""
     # Every matrix field the workflow reads is one the parser writes.
-    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "done_proof", "cap", "suffix"),
+    fields = {"grounding": ("label", "ref", "zoom", "per_set", "set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "done_proof", "cap", "suffix"),
               "mind2web": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
               "webarena": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
               "webgames": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
@@ -1147,3 +1176,16 @@ def test_kan_507_a_batch_cap_that_would_not_cap_is_refused(monkeypatch, capsys, 
     with pytest.raises(SystemExit) as refused:
         bench_batch.main(["--max-total-usd", value, "--github-output", "", "--summary", ""])
     assert refused.value.code == 2 and "0 or a number above 0" in capsys.readouterr().err
+
+
+def test_the_grounding_workflow_passes_the_set_to_the_command() -> None:
+    wf = _workflow("grounding.yml")
+    inputs = wf[True]["workflow_dispatch"]["inputs"]["set"]
+    assert (inputs["type"], inputs["default"], inputs["options"]) == (
+        "choice", "screenspot", ["screenspot", *bench_batch.GROUNDING_SETS])
+    assert "" not in inputs["options"]  # actionlint refuses an empty choice option
+    assert wf[True]["workflow_call"]["inputs"]["set"] == {"type": "string", "default": ""}
+    step = next(s for s in wf["jobs"]["grounding"]["steps"] if s.get("name") == "Run the click-accuracy test")
+    assert step["env"]["SET"] == "${{ inputs.set != 'screenspot' && inputs.set || '' }}"
+    assert '${SET:+--set "$SET"}' in step["run"] and "inputs." not in step["run"]
+    assert _workflow("benchmark.yml")["jobs"]["batch-grounding"]["with"]["set"] == "${{ matrix.set }}"

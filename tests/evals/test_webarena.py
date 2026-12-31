@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -497,6 +498,28 @@ def test_a_checker_failure_leaves_the_task_ungraded(tmp_path: Path, private_tmp:
     row = report["results"][0]
     assert row["passed"] is None and row["ungraded"] is True and row["grade_note"]
     assert report["graded"] is False and report["summary"]["ungraded"] == [row["task_id"]]
+    assert_nothing_left(tmp_path, private_tmp)
+
+
+@pytest.mark.parametrize("checker", ["ok", "nothing"])
+def test_kan_673_a_failed_copy_of_the_checkers_files_keeps_the_verdict(tmp_path: Path, private_tmp: Path, monkeypatch,
+                                                                       capsys, checker: str) -> None:
+    real = Path.write_text
+
+    def write(self, text, *args, **kwargs):
+        if self.name == "eval_result.json" or self.name == "agent_response.json":
+            if self.parent.parent.name == "eval":  # only the kept copy, on a full disk
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    _, report, _ = run_main(tmp_path, FakeRun(checker=checker))
+    row = report["results"][0]
+    if checker == "ok":
+        assert row["passed"] is True and row["score"] == 1.0 and row["ungraded"] is False
+    else:
+        assert row["ungraded"] is True and row["grade_note"].startswith("the checker wrote no readable result")
+    assert f"::warning::task {row['task_id']}: the checker's files were not copied (OSError)" in capsys.readouterr().out
     assert_nothing_left(tmp_path, private_tmp)
 
 

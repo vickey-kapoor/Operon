@@ -26,8 +26,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ### Fixed
 - A stored secret no longer stays half readable in the text of a failed check of the model's action, and is now
-  masked in JSON written inside JSON when it holds a quote, a backslash, a line break or non-English letters
-  (KAN-504).
+  masked in JSON written inside JSON when it holds a quote, a backslash, a line break or non-English letters.
+  `operon runs` masks the task text it prints (KAN-504).
 - A failed, stopped or timed-out call of a Gemini or open-weight model now leaves a gap mark on the run's cost and
   counts towards the dollar limit, including one cut off by the step's time limit (KAN-637, KAN-596).
 - A second task can no longer start on this PC's desktop while another desktop task has not ended. The Run room

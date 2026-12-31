@@ -3687,7 +3687,10 @@ class AgentLoop:
                 self._recovered(run_id, "lessons_save", exc)
             raise
         # The call's files before the next await: its cost is kept even if the lesson cannot be saved.
-        self._save_lesson_call(step_dir, result)
+        try:
+            self._save_lesson_call(step_dir, result)
+        except Exception as exc:  # the files are a record only: the lesson is still kept (KAN-487)
+            self._recovered(run_id, "lessons_save", exc)
         text = lesson_store.clean_line(result.lesson, lesson_store.MAX_LESSON_CHARS)
         saved_id = None
         if text and text not in sent:  # one the run already had did not help: not written anew
@@ -3994,7 +3997,10 @@ class AgentLoop:
                         raise
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
-            self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            try:
+                self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            except Exception as exc:  # the files are a record only: the verdict below still counts (KAN-487)
+                self._recovered(ctx.run_id, "done_check_save", exc)
             if result.verdict == "accepted":
                 ctx.verification = verification.model_copy(
                     update={

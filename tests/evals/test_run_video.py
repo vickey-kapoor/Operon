@@ -255,10 +255,6 @@ def _failed(action: AgentAction, detail: str = "refused", **fields) -> ExecutedA
         (_failed(_CLICK, failure_category="stale_target_before_action"), "tried to click at (10, 20); nothing was done"),
         (untyped(_TYPE), "stopped before typing"),
         (untyped(_TYPE_AT), "click at (1, 2), stopped before typing"),
-        (
-            ExecutedAction(action=_CLICK, success=True, detail="Paused for user: ok?", handed_over=True),
-            "waiting for a person before click at (10, 20)",
-        ),
     ],
 )
 def test_a_step_that_did_not_finish_is_not_captioned_as_done(tmp_path, executed, caption) -> None:
@@ -281,10 +277,6 @@ def test_a_step_that_did_not_finish_is_not_captioned_as_done(tmp_path, executed,
         (
             _failed(batch(_CLICK, _CLICK), failure_category="stale_target_before_action"),
             "tried to run a batch of 2; nothing was done",
-        ),
-        (
-            ExecutedAction(action=batch(_CLICK, _CLICK), success=True, detail="Paused for user: ok?", handed_over=True),
-            "waiting for a person before a batch of 2",
         ),
     ],
 )

@@ -30,12 +30,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from evals.demo_gif import FramesWithheld, frames_of, task_of
-from operon.agent.done_proof import (
-    ran_leaves,
-    sent_chars,
-    step_outcome,
-    typed_part_uncounted,
-)
+from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
 from operon.agent.task_note import enter_failed, tried_to
 from operon.core.secret_text import clean_text, secret_needles
 from operon.core.vault import SecretError
@@ -100,8 +95,6 @@ def _describe(executed: dict[str, Any]) -> str:
     failed = executed.get("success") is False
     if action.get("action_type") != "batch":
         text = _asked(action)
-        if text and action.get("action_type") != "wait_for_user" and step_outcome(row)["action_ok"] is None:
-            return f"waiting for a person before {text}"
         if got.untyped:
             return _untyped(action)
         if not failed:
@@ -110,8 +103,6 @@ def _describe(executed: dict[str, Any]) -> str:
     total = len(got.ran) + got.unrun
     if not total:
         return "batch"
-    if step_outcome(row)["action_ok"] is None:
-        return f"waiting for a person before a batch of {total}"
     if not got.ran and got.unfinished is None:
         return f"tried to run a batch of {total}; nothing was done"
     if failed and got.unfinished is None and not got.unrun:

@@ -63,7 +63,7 @@ session and subagent): read it when you build a story. It adds what used to live
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
    model and cost settings, every `.claude/` file): only if the PR touches paid runs, costs or the merge check (`docs/merging.md`, "When the verifier and Fable run"; otherwise Codex is the only review), run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
-   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
+   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). The build session fixes every note, on a draft again; then re-verify, ask Codex again and run one more review
    on the new head (Codex only when Fable passed and the fix is wording-only: `docs/merging.md`, "A wording-only fix after Fable passed"); if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
    asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `docs/merging.md`. Right before that,
    post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
@@ -96,6 +96,7 @@ another story, and say so.
   merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
 
 ## Broken main
+The fix or undo PR follows the split too: its builder opens it as a draft and Operon reviewer checks it, before any other PR.
 The one owner named by the project chat fixes the real cause in a normal PR, or undoes the whole merge that broke main in one
 (Vickey, 2026-12-30); anyone else only reports it. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
@@ -106,6 +107,8 @@ cause is outside the code or needs a paid run, and file a Jira story titled "Mai
 Open a `main-broken` issue only if one is not open already.
 
 ## Dependabot
+Operon reviewer checks these. Dependabot opens them ready and they may stay ready: no session of ours wrote them, and the gate cannot merge one
+until its description has a "Real check:" line, which the reviewer adds after its own check. If one needs a change of ours, the reviewer turns it to a draft and Operon coder makes the change.
 Handled without asking Vickey. Minor or patch bumps with green CI and no breaking notes that touch Operon go through the
 normal pipeline (light is fine); a major bump or a breaking note is held and she is told in one line. Split bumps that must move together
 (CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7). So do security bumps of the graders' requirement files in `evals/`.

@@ -40,7 +40,7 @@ Approve), `~/.operon` and a local `.env`.
     jobs, count the review findings on the PR), hours to merge and review rounds (the `job_records` table, `docs/benchmarks-reference.md`, "Job
     records"), bugs traced back to it later, and the estimated cost, or "not known" while `est_cost_usd` is empty (KAN-661).
     Five against five is a hint, not proof, so the comparison says so. KAN-658 stays open until Vickey has it and decides: keep it, drop it or
-    split further. Until then the split applies to every job.
+    split further. Until then the split applies to every job except the ones in the next line.
   - The builds the planning project already had running, and KAN-660, do not change hands: the planning project takes those all the way.
 - Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is

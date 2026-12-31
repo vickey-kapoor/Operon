@@ -274,7 +274,7 @@ async def test_a_pay_now_control_needs_approval_with_risk_categories_on(monkeypa
     assert "Pay now" in (state.pause_reason or "")
 
 
-@pytest.mark.parametrize("label", ["Pay now", "Pay $20.00"])
+@pytest.mark.parametrize("label", ["Pay now", "Pay $20.00", "Complete order", "Proceed to pay", "Pay bill"])
 async def test_a_payment_control_needs_approval_with_default_settings(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
     for name in ("OPERON_TRUST_GATE", "OPERON_TRUST_CONFIRM", "OPERON_TRUST_CATEGORIES"):
         monkeypatch.delenv(name, raising=False)

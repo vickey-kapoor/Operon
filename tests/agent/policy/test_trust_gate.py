@@ -311,11 +311,13 @@ _PAY_BUTTONS = (
     "Start subscription", "Confirm subscription", "Pay", "Pay $20", "Pay $20.00", "Pay   \u20ac1,299.50",
     "Subscribe", "SUBSCRIBE TODAY", "Subscribe for $9.99/month", "Subscribe $5 per month", "Buy",
     "Purchase", "Donate INR 500", "Pay 20 USD", "Pay with PayPal", "Buy with Apple Pay",
-    "Send $50", "Transfer \u00a3200",
+    "Send $50", "Transfer \u00a3200", "Complete order", "Proceed to pay", "Pay bill", "Complete order $20.00",
+    "Pay bill now",
 )
 _NOT_PAY_BUTTONS = (
     "Unsubscribe", "Payment history", "Buy again", "Subscribed", "Subscribers", "Pay stubs",
     "Subscribe to updates", "Purchase history", "Transfer", "Send", "Send 2", "Cancel payment",
+    "Complete order history", "Proceed to payment options", "Proceed to payment", "Pay bills",
 )
 
 
@@ -410,11 +412,13 @@ def test_a_reason_naming_a_payment_button_asks_for_a_click_or_enter(
         "click the blue unsubscribe button",
         "open the payment history button",
         "the repay with " + "a" * 51 + " button",  # the look-back must not cut "repay" to "pay"
+        "I'll fill in the address, then proceed to pay",
+        "I can see the complete order summary",
     ),
 )
 def test_plain_prose_does_not_ask_while_a_named_button_does(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
     gate = _default_gate(monkeypatch)
-    assert gate.evaluate(_click(), stated_reason="Click the Pay button").verdict is TrustVerdict.CONFIRM
+    assert gate.evaluate(_click(), stated_reason="Click the Pay bill button").verdict is TrustVerdict.CONFIRM
     assert gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.ALLOW
 
 
@@ -436,6 +440,10 @@ def test_a_typed_value_is_not_judged_as_a_payment_button(monkeypatch: pytest.Mon
     assert gate.evaluate(_control("Subscribe")).matched == "subscribe"
     assert gate.evaluate(_control("Search", "type", "Subscribe")).verdict is TrustVerdict.ALLOW
     assert gate.evaluate(_action(text="Pay $20")).verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_control("Pay bill")).matched == "pay bill"
+    for typed in ("Pay bill on Friday", "Pay bill"):
+        assert gate.evaluate(_control("Search", "type", typed)).verdict is TrustVerdict.ALLOW
+        assert gate.evaluate(_action(text=typed)).verdict is TrustVerdict.ALLOW
 
 
 def test_auto_mode_skips_and_a_custom_list_or_gate_off_drops_the_button_rule(monkeypatch: pytest.MonkeyPatch) -> None:

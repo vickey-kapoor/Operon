@@ -51,7 +51,8 @@ const noTable = () => {
 
 // Every table exists; queries come from `rowsFor`.
 function database(rowsFor) {
-  answer = (sql, params) => (/FROM lost_calls/.test(sql) ? { rows: [] } : rowsFor(sql, params)); // lostcalls.test.js tests its rows
+  // lostcalls.test.js and reviews.test.js test the rows of the tables written by hand.
+  answer = (sql, params) => (/FROM (lost_calls|run_reviews)/.test(sql) ? { rows: [] } : rowsFor(sql, params));
 }
 
 test("runs: lists every run with the newest import time", async () => {
@@ -148,7 +149,7 @@ test("a database error is a 500 with a plain message and no detail", async () =>
 
 test("every route reads through the read-only connection string, ahead of the owner's", async () => {
   database(() => ({ rows: [{ key: "k", at: null }] }));
-  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["report", "/api/report?key=k"]]) {
+  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["reviews"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
   assert.ok(calls.length >= 5);
@@ -157,7 +158,7 @@ test("every route reads through the read-only connection string, ahead of the ow
 
 test("no route sends anything but a SELECT", async () => {
   database(() => ({ rows: [{ key: "k", at: null }] }));
-  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["report", "/api/report?key=k"]]) {
+  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["reviews"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
   for (const c of calls) {
@@ -221,7 +222,7 @@ test("only a missing table reads as empty: any other database error is a 500", a
 test("each route asks the database only for what it sends", async () => {
   database(() => ({ rows: [{ key: "k" }] }));
   const all = [];
-  for (const [route, count, url] of [["runs", 1], ["tasks", 1], ["freescore", 1], ["judge", 1], ["report", 2, "/api/report?key=k"]]) {
+  for (const [route, count, url] of [["runs", 1], ["tasks", 1], ["freescore", 1], ["judge", 1], ["reviews", 1], ["report", 2, "/api/report?key=k"]]) {
     calls = [];
     await call(route, url);
     assert.equal(calls.length, count, route);
@@ -287,7 +288,7 @@ test("caching: a changed body gets a new ETag even with the same imported_at", a
 test("caching: ten minutes for what only the import writes, one for what is typed by hand, nothing for errors", async () => {
   database(() => ({ rows: [{ key: "k" }] }));
   for (const [route, age, url] of [["runs", 600], ["tasks", 600], ["report", 600, "/api/report?key=k"], ["freescore", 600],
-    ["judge", 600], ["runcosts", 60], ["bill", 60]]) {
+    ["judge", 600], ["runcosts", 60], ["bill", 60], ["reviews", 60]]) {
     const { headers } = await call(route, url);
     assert.equal(headers["Cache-Control"], `private, max-age=${age}`, route);
     assert.ok(headers.ETag, route);

@@ -78,8 +78,9 @@ Approve), `~/.operon` and a local `.env`.
   only to work that fixes or hardens what exists (a bug, a review finding, a missing test, a docs fix), is small or
   medium and free, has no `decision` or `paid-run` label, and that she has neither commented on with anything but
   "Approved" nor removed the label from. It adds `spec-approved` only after her approval of the spec or of the epic, and then to every story the epic covers,
-  stories added later too, without asking her.
-  When it adds either label it comments where her yes is (the spec page, the epic, or this `tech-debt` rule), and a story with a
+  stories added later too, without asking her. The one exception is a small spec ("A small spec starts without waiting",
+  under "Planning and scope").
+  When it adds either label it comments where her yes is (the spec page, the epic, the small-spec rule, or this `tech-debt` rule), and a story with a
   label but no such comment is not started. The story search only sees labelled stories, so add the label and the comment
   in the same turn as her yes (her reply to the 6 PM review or her "Approved"), and when creating a story in an epic her yes covers. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
@@ -88,7 +89,7 @@ Approve), `~/.operon` and a local `.env`.
   repo-wide).
 - **The project chat's role (Vickey, 2026-12-27)** is on one Confluence page, the
   [Project chat role card](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20480245), the one exception to
-  "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her. It decides the rest, including
+  "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her; a small spec may start without her yes ("A small spec starts without waiting", under "Planning and scope"). It decides the rest, including
   extra review rounds and when to merge, without skipping any check (her spoken yes, 2026-12-27).
   It approves small reviews and suggestions for her once checks and reviews pass, never on its own read alone, and she can
   undo any with one word. Small means no money, no change to security, secrets or the merge gate, and no data deleted;
@@ -142,11 +143,11 @@ Approve), `~/.operon` and a local `.env`.
 - **An epic yes covers all its stories (Vickey, 2026-12-30: "Yes, epic covers all").** Her yes on an epic, or her
   approval date on its spec, covers every story in it, including stories, bugs and follow-ups added later. They are built
   without asking her: Claude adds `spec-approved` and the comment saying where her yes is, and the 6 PM digest lists the
-  stories added. She is still asked about a new epic or spec, anything paid, anything that weakens the paid-run safeguards
+  stories added. She is still asked about a new epic or spec (except a small spec, below), anything paid, anything that weakens the paid-run safeguards
   or raises a cost cap, deleting data, and a brand-new feature the spec does not mention; a story of one of those kinds
   gets no label until her yes. Her comment on a story other than "Approved", or her removing its label, still stops it.
   KAN-585 and KAN-380 are catch-all epics, not covered by this rule.
-- **A code audit comes before any ask for epic or spec approval (Vickey, 2026-12-30: "like any principal engineer would do
+- **A code audit comes before any ask for epic or spec approval, and before a small spec starts (Vickey, 2026-12-30: "like any principal engineer would do
   rather than going head on with development").** Claude checks six things across the whole codebase, confirming each
   finding in the code (`file:line`): (1) is it already there: built, half built, a story or a PR; (2) which open bugs or
   stories it fixes; (3) what it touches: the files and every other place that uses them or does the same thing; (4) what it
@@ -161,6 +162,18 @@ Approve), `~/.operon` and a local `.env`.
   in Jira or on the Confluence page with a "(from Claude)" comment quoting her reply, so she never has to open Jira or date
   a page. An unanswered one is listed again the next day. Claude never assumes a yes. Paid runs do not change: her OK for that
   run and its cost, then her own Approve in GitHub.
+- **A small spec starts without waiting (Vickey, 2026-12-30).** For small specs only, this replaces every line that says a
+  new spec or epic waits for a yes, or that Claude adds `spec-approved` only after one. A spec is small only if all of these are true:
+  - It has three stories or fewer, and it improves or fixes something Operon already does.
+  - It costs $0: no paid run, no new service, no cost cap raised.
+  - It does not touch security, secrets, paid-run safety, the merge gate, or the rules the agents follow.
+  - It deletes no data.
+  - The code audit (above) says "build" with low risk.
+
+  If Claude is unsure about any of these, the spec is not small: it goes in the 6 PM review and waits. At most two small
+  specs start in a week. Each is listed in that day's 6 PM review under "Started without asking", with what it builds and a
+  link. If Vickey says stop, Claude stops it and undoes anything already merged. Its stories get `spec-approved`, with a
+  "(from Claude)" comment naming this rule. Everything else about approvals stays the same.
 - **When a build hits something unexpected (Vickey, 2026-12-30: "yes" to the edge-case table).** If the next step is free
   and can be undone, Claude decides and lists it in the 6 PM review. Otherwise it waits there for her yes. This changes
   nothing she is always asked about (above).

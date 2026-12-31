@@ -17,7 +17,8 @@ with the same model answers, the replay says at which step and what changed.
 
 Recordings that CI replays live in ``evals/recordings/`` (``tests/evals/test_replay.py``).
 Add one by copying it there from a batch artifact. Their screenshots are never
-kept: a recording holds only the model's text and actions.
+kept: a recording holds only the model's text and actions, and how each action ended. Of a tool
+call it keeps the tool's name and whether it worked, not what the tool answered (KAN-448).
 
     python -m evals.replay record .var/runs/<run_id> --task NAME --mode desktop > rec.json
     python -m evals.replay check evals/recordings/*.json
@@ -291,6 +292,63 @@ def recordable_settings(settings: dict) -> dict[str, str]:
     return out
 
 
+def _planned_controls(action: Any) -> set[tuple[str, str]]:
+    """The ``(id, op)`` pairs the model's own ``act_on_controls`` calls name, nested batches included."""
+    if not isinstance(action, dict):
+        return set()
+    if action.get("action_type") == "batch":
+        children = action.get("actions")
+        return {pair for child in children for pair in _planned_controls(child)} if isinstance(children, list) else set()
+    args = action.get("tool_args")
+    items = args.get("actions") if action.get("tool") == "act_on_controls" and isinstance(args, dict) else None
+    return {
+        (str(item.get("id", "")).strip(), str(item.get("op", "")).strip().lower())
+        for item in (items if isinstance(items, list) else []) if isinstance(item, dict)
+    }
+
+
+def recordable_tool_outputs(executed: dict) -> list[dict]:
+    """What a recording keeps of the tool calls a step ran (KAN-448): each tool's name and whether it worked.
+
+    Never the answer itself: it can hold a file, a command's output or a page, so be long or hold a secret. The
+    done check (``agent/done_proof.py``) reads one more thing, the ``a1 click: ok`` lines of ``act_on_controls``;
+    those are written again from the ids and ops the model asked for, without the note after them."""
+    from operon.agent.done_proof import _STRUCTURE_OK
+
+    planned = _planned_controls(executed.get("action"))
+    kept = []
+    for output in executed.get("tool_outputs") or []:
+        lines = []
+        if output["tool"] == "act_on_controls":
+            found = [(m.group(1), m.group(2).lower()) for m in _STRUCTURE_OK.finditer(output.get("output") or "")]
+            lines = [f"{cid} {op}: ok" for cid, op in found if (cid, op) in planned]
+        kept.append({"tool": output["tool"], "ok": bool(output["ok"]), "output": "\n".join(lines)})
+    return kept
+
+
+# How ``executor/batch_detail.py`` starts the detail of a batch (nested ones too) that failed on a tool call.
+_FAILED_ON_TOOL = re.compile(r"(?:Batch failed on batch: )*Batch failed on tool: ")
+
+
+def recordable_detail(executed: dict) -> str:
+    """The step's detail, without the answer of a failed tool call it quotes (KAN-448).
+
+    The done check reads two things there, both kept: whether the call was refused before it ran, and, in a run
+    file without the typed field, where a nested batch stopped."""
+    from operon.agent.done_proof import _fail_indexes, _refused_before_running
+
+    detail = executed.get("detail") or "done"
+    if executed.get("success", True):
+        return detail  # a tool that worked says only "ran"
+    failed = _FAILED_ON_TOOL.match(detail)
+    if failed is None and (executed.get("action") or {}).get("action_type") != "tool":
+        return detail
+    start = failed.group() if failed else ""
+    refused = _refused_before_running({**executed, "detail": detail[len(start):]})
+    marks = "".join(f"; inner batch failed at {index}" for index in _fail_indexes(executed)) if failed else ""
+    return f"{start}the tool call failed{'; nothing was done' if refused else ''}{marks}"
+
+
 def logged_steps(run_dir: Path) -> list[dict]:
     """Each logged step's action and execution outcome, as the replay compares them."""
     steps = []
@@ -301,9 +359,11 @@ def logged_steps(run_dir: Path) -> list[dict]:
             "step": step["step_index"],
             "action": compact_action(executed.get("action")),
             "success": bool(executed.get("success", True)),
-            "detail": executed.get("detail") or "done",
+            "detail": recordable_detail(executed),
             "failure_category": executed.get("failure_category"),
             **{name: executed.get(name) for name in _PROGRESS_FIELDS},
+            # Only on a step that ran a tool, so every other step is recorded as before.
+            **({"tool_outputs": outputs} if (outputs := recordable_tool_outputs(executed)) else {}),
             # The captured monitor's origin (a secondary monitor's is not 0, 0).
             "monitor_origin": [int(origin[0]), int(origin[1])],
         })
@@ -803,11 +863,13 @@ class ReplayExecutor:
                             monitor_left=int(left), monitor_top=int(top))
 
     async def execute(self, action):
-        from operon.models.execution import ExecutedAction
+        from operon.models.execution import ExecutedAction, ToolOutput
 
         self.actions.append(action)
         outcome = self._outcomes.pop(0) if self._outcomes else {}
         progress = {name: outcome.get(name) for name in _PROGRESS_FIELDS}  # None in older recordings
+        # Which tools worked, as the done check reads them (KAN-448); None in older recordings.
+        progress["tool_outputs"] = [ToolOutput(**out) for out in outcome.get("tool_outputs") or []] or None
         if outcome.get("success", True):
             recorded = str(outcome.get("detail") or "")
             detail = recorded if any(mark in recorded.lower() for mark in _STOP_MARKS) else "replayed"

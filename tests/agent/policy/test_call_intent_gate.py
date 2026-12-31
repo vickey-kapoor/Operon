@@ -132,6 +132,10 @@ def test_no_intent_recorded_under_evals_asks() -> None:
         "Click Send link",
         "Click the post title, then the back button",
         "Scroll the post to reveal the reply button",
+        # One rule each: "then", the end of a sentence, and more than five words.
+        "Scroll to post then tap reply button",
+        "Open post. Click reply button",
+        "Scroll post title to go back home button",
     ],
 )
 def test_an_ordinary_intent_does_not_pause(intent: str) -> None:
@@ -145,13 +149,13 @@ def test_place_order_pauses_with_categories_off(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_each_action_of_a_batch_is_judged_by_its_own_intent() -> None:
-    search = _click("Click the search button")
-    assert _pause([_type("Type 'delete' in the search box"), search]) is None
-    text = _pause([search, _click("Click the Send button")])
-    assert text is not None and text.startswith("Send:")
-    # The pause is on the second click, the one the words are about.
-    send_first = _pause([_click("Click the Send button", x=900), search])
-    assert send_first is not None and send_first.startswith("Send:")
+    # A hover is not judged; its words must not be lent to the click after it.
+    hover = {"name": "move", "args": {"x": 700, "y": 5, "intent": "Hover over the Send button"}}
+    assert _pause([hover, _click("Click the search field")]) is None
+    search, send = _click("Click the search button"), _click("Click the Send button", x=900)
+    for calls in ([send, search], [search, send]):
+        text = _pause(calls)
+        assert text is not None and text.startswith("Send: approve click at (900, 5)"), text
 
 
 def test_a_key_press_is_not_judged_by_the_click_before_it() -> None:
@@ -176,13 +180,15 @@ def test_intents_stay_aligned_with_the_actions() -> None:
 
 
 def test_when_the_counts_differ_every_action_gets_all_the_words() -> None:
-    decision = _decision([_click("Click the box"), _click("Click Delete all")])
-    short = decision.model_copy(update={"call_intents": ("Click Delete all",)})
+    decision = _decision([_click("Click the box"), _click("Click the list")])
+    # Three sets of words for two actions, the risky one last: paired off in order, it would be dropped.
+    uneven = decision.model_copy(update={"call_intents": ("Click the box", "Click the list", "Click Delete all")})
     loop = AgentLoop(
         capture_service=Mock(), perception_service=Mock(), run_store=Mock(root_dir="/tmp"), policy_service=Mock(),
         executor=Mock(), verifier_service=Mock(), recovery_manager=Mock(),
     )
-    assert loop._pre_execution_gate_text(short, intent="x", run_id="r") is not None
+    text = loop._pre_execution_gate_text(uneven, intent="x", run_id="r")
+    assert text is not None and text.startswith("Delete:")
 
 
 @pytest.mark.parametrize("before", [[], [_click("Click the list")]], ids=["alone", "in a batch"])
@@ -194,6 +200,10 @@ def test_a_click_merged_into_its_typing_is_still_judged(monkeypatch: pytest.Monk
     monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
     text = _pause([*before, _click("Click the 'Place order' button"), _type("Type the code")])
     assert text is not None and "place order" in text
+
+
+def test_a_merged_click_is_judged_by_its_own_words_not_the_turns_text() -> None:
+    assert _pause([_click("Click the search box"), _type("x")], "Click the Delete all button") is None
 
 
 def test_auto_mode_lists_the_merged_click_for_the_intent_check() -> None:
@@ -210,7 +220,7 @@ def test_the_intents_are_never_saved_in_a_decision() -> None:
 
 
 def test_a_long_hostile_reason_is_judged_quickly() -> None:
-    started = time.perf_counter()
+    started = time.process_time()
     for reason in (
         "click the " * 8_000 + " button",
         "a button " * 8_000,
@@ -225,4 +235,4 @@ def test_a_long_hostile_reason_is_judged_quickly() -> None:
         "click " + "y" * 200_000,
     ):
         match_reason_category(reason, ALL)
-    assert time.perf_counter() - started < 15.0
+    assert time.process_time() - started < 15.0

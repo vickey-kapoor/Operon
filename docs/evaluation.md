@@ -82,6 +82,8 @@ Every live suite spends real model credits, so none of them run on pushes or mer
 
 Start the server for the browser suites (and `evals.live_view_check`) with `OPERON_BROWSER_PROFILE=off`, so no task
 starts with the sign-ins another one left. They stop unless the server reports it off (KAN-573).
+Start it with `OPERON_BENCHMARK=on` too: `evals.live_bench`, `evals.live_smoke` and `evals.live_view_check` stop unless
+the server reports that it does not ask before named risks (`OPERON_TRUST_CATEGORIES`, KAN-551).
 `evals.live_bench`, `evals.live_smoke` and `evals.live_view_check` also stop unless the server reports `OPERON_LESSONS` off, in every mode, so no
 task learns from another (KAN-572).
 They need `OPERON_WAIT_BEFORE_GIVING_UP=off` too, and stop unless the server reports it off: nobody is there to help a task

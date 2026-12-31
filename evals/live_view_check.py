@@ -6,10 +6,10 @@ arriving, do they keep arriving during a takeover (``/takeover``, ``/input``,
 ``/handback``), and does the run end with a report (``/report``). A ``result.json``
 lands in ``--out``.
 
-Needs a running API with a real GEMINI_API_KEY and ``OPERON_BROWSER_PROFILE=off`` (KAN-573) and no
-``OPERON_STUCK_MODEL`` (KAN-574); it spends a few cents of model calls::
+Needs a running API with a real GEMINI_API_KEY and ``OPERON_BROWSER_PROFILE=off`` (KAN-573), with
+``OPERON_BENCHMARK=on`` (KAN-551) and no ``OPERON_STUCK_MODEL`` (KAN-574); it spends a few cents of model calls::
 
-    API_KEYS=check-key OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --port 8080 &
+    API_KEYS=check-key OPERON_BENCHMARK=on OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --port 8080 &
     .venv/bin/python -m evals.live_view_check --key check-key
 """
 
@@ -65,6 +65,7 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
         require_no_browser_profile,
         require_no_give_up_wait,
         require_no_lessons,
+        require_no_risk_categories,
         require_no_stuck_model,
     )
     from evals.local_apps import build_apps
@@ -73,6 +74,7 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
     async with httpx.AsyncClient(base_url=api, headers={"X-API-Key": key}, timeout=30.0) as http:
         await require_no_browser_profile(http)
         await require_no_lessons(http)
+        await require_no_risk_categories(http)
         await require_no_stuck_model(http)
         await require_no_give_up_wait(http)
     out.mkdir(parents=True, exist_ok=True)

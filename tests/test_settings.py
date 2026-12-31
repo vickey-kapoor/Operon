@@ -195,7 +195,7 @@ _EXPERIMENTAL_OFF = [
     ("structure", False),
     ("structure_read", False),
     ("focus_guard", False),
-    ("trust_categories", False),
+    ("trust_categories", True),
     ("secrets", False),
     ("capture_backend", "mss"),
     ("dpi_aware", False),

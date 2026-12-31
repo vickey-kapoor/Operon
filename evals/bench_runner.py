@@ -90,6 +90,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_DONE_CHECK_MODEL": DONE_CHECK_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
+    "OPERON_TRUST_CATEGORIES": "off",  # KAN-551: on by default; set, never inherited (run_room_live turns it on)
     "OPERON_LESSONS": "off",
     "OPERON_LESSON_MODEL": LESSON_MODEL,
     "OPERON_SUBTASK_PLANNER": "off",

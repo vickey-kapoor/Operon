@@ -424,6 +424,16 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
+def _leaf_intents(decision: PolicyDecision) -> dict[int, str]:
+    """The model's own words per action the decision runs, by the leaf's ``id()`` (KAN-551). Should the two
+    counts differ, every leaf gets all of the words, so the gate asks rather than misses."""
+    leaves = _leaf_actions(decision.action)
+    said = getattr(decision, "call_intents", ())
+    if len(said) != len(leaves):
+        said = ("\n".join(part for part in said if part),) * len(leaves)
+    return {id(leaf): words for leaf, words in zip(leaves, said)}
+
+
 def _yes_runs(named: list[str]) -> str:
     """What a yes will run, for the end of a question."""
     return f"A yes runs{', in order' if len(named) > 1 else ''}: {'; '.join(named)}"
@@ -4711,7 +4721,9 @@ class AgentLoop:
         1. Confidence: the operator's threshold (UI slider) is above the decision's
            confidence. Skips WAIT_FOR_USER and STOP, which already pause or end the run.
         2. Trust gate (RFC 0001 Move 5): deny/confirm policy; a no-op unless
-           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. The run's
+           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. For an action
+           that names no element it reads the model's words: the rationale, the plan's
+           doing-now line and that action's own ``call_intents`` entry (KAN-551). The run's
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
@@ -4726,8 +4738,6 @@ class AgentLoop:
         using a file inside the work folder).
         """
         action = decision.action
-        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only.
-        stated_reason = "\n".join(part for part in (decision.rationale, plan_now) if part)
         fingerprint = self._gate_fingerprint(action)
         approved = self._approved_gates(run_id, action)
         self._trust_approved[run_id] = "trust" in approved
@@ -4751,6 +4761,7 @@ class AgentLoop:
         # A batch runs each of its actions straight through the executor, so the
         # trust gate and file guard judge every one of them, not the container.
         leaves = self._with_structure_controls(run_id, _leaf_actions(action))
+        said = _leaf_intents(decision)
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
@@ -4758,7 +4769,9 @@ class AgentLoop:
                 self._trust_gate.evaluate(
                     leaf,
                     current_url=current_url,
-                    stated_reason=stated_reason,
+                    # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
+                    # KAN-551: so does the model's own word for this action, never another action's.
+                    stated_reason="\n".join(part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part),
                     click_text=click_text if leaf is action else None,
                     intent=intent,
                 )
@@ -5100,10 +5113,13 @@ class AgentLoop:
         if frame is not None and frame.width and frame.height:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
-        # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
+        # The agent's words, as the trust gate judged them (rationale, the plan's doing-now line, KAN-413, and
+        # each call's own intent, KAN-551).
         # Each is shown as one JSON string on one line, so it cannot forge a header (KAN-407, Fable on #554).
         own_words = " | ".join(
-            _one_line(json.dumps(part, ensure_ascii=False)) for part in (decision.rationale, plan_now) if part
+            _one_line(json.dumps(part, ensure_ascii=False))
+            for part in (decision.rationale, plan_now, *getattr(decision, "call_intents", ()))
+            if part
         )
         if own_words:
             lines.append(

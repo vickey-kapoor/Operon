@@ -313,3 +313,22 @@ async def test_a_batch_that_failed_part_way_says_how_many_ran(tmp_path: Path, in
     error = _last_answer(client)["parts"][0]["function_response"]["response"]["error"]
     said = f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. "
     assert error == (said if ran else "") + executed.detail
+
+
+async def test_the_calls_intents_reach_the_decision_and_a_held_replay(tmp_path: Path) -> None:
+    # KAN-551: the gates read what the model said with each call; it is never saved in a decision.
+    calls = [{"name": "click", "args": {"x": 500, "y": 500, "intent": "Click the Send button"}},
+             {"name": "click", "args": {"x": 600, "y": 500}}]
+    reply = {**_click_reply(), "function_call": calls[0], "function_calls": calls,
+             "model_content": {"parts": [{"function_call": c} for c in calls]}}
+    client = ScriptedClient([reply])
+    backend = _backend(client)
+
+    first = await _step(backend, _frame(tmp_path, "a.png"), _state())
+    backend.note_not_executed("run-1", "high-risk action needs approval")
+    replay = await _step(backend, _frame(tmp_path, "b.png"), _state())
+
+    for decision in (first, replay):
+        assert decision.call_intents == ("Click the Send button", "")
+        assert "call_intents" not in decision.model_dump(mode="json")
+    assert len(client.turns) == 1  # the replay asked no model

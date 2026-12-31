@@ -90,11 +90,14 @@ async def observer_settings() -> dict:
     The benchmarks record ``trust_gate`` so a gate-on run is never compared with gate-off ones,
     and ``tools`` (RFC 0002) so a run with tools is never compared with one without. The live benchmark
     refuses browser tasks when ``browser_profile`` is on (KAN-573), every task when ``lessons`` is on (KAN-572),
-    any run when ``stuck_model`` is on (KAN-574), or ``wait_before_giving_up`` (KAN-634)."""
+    any run when ``stuck_model`` is on (KAN-574), ``wait_before_giving_up`` (KAN-634), or ``trust_categories``
+    (KAN-551)."""
     from operon.agent.tools import enabled_tools
 
+    gate = make_trust_gate()
     return {
-        "trust_gate": "on" if make_trust_gate().enabled else "off",
+        "trust_gate": "on" if gate.enabled else "off",
+        "trust_categories": "on" if gate.enabled and gate.categories else "off",
         "tools": ",".join(enabled_tools()) or "off",
         "browser_profile": "on" if get_settings().browser_profile else "off",
         "lessons": "on" if get_settings().lessons else "off",

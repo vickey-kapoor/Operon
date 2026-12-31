@@ -79,7 +79,7 @@ def _env_field(env: str, default: Any = None, **kwargs: Any) -> Any:
 class Settings(BaseModel):
     """Operon's effective settings, parsed from the environment."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     # --- API and CLI --------------------------------------------------------------
     api_keys: tuple[str, ...] = _env_field("API_KEYS", ())
@@ -145,6 +145,8 @@ class Settings(BaseModel):
     browser_har_dir: Path | None = _env_field("OPERON_BROWSER_HAR_DIR")
     # Headers added to every request to every site; empty is off (KAN-496). The values are secrets.
     browser_extra_headers: dict[str, str] = _env_field("OPERON_BROWSER_EXTRA_HEADERS", {})
+    # KAN-356: whether the browser may open local and private addresses. Cloud-metadata ones never open.
+    browser_allow_private: bool = _env_field("OPERON_BROWSER_ALLOW_PRIVATE", False)
     # Look at the screen again just before a pointer action; skip it if the spot changed (KAN-207).
     fresh_look: bool = _env_field("OPERON_FRESH_LOOK", False)
     # Gemini's own content filter: "default" sends no safetySettings, "high_only" relaxes it to
@@ -568,6 +570,7 @@ class _Parser:
             browser_profile=self.flag_or_default("OPERON_BROWSER_PROFILE", True),
             browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
             browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
+            browser_allow_private=self.flag_or_default("OPERON_BROWSER_ALLOW_PRIVATE", False),
             fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),
             gemini_safety=gemini_safety,
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),

@@ -378,7 +378,7 @@ class Needles(list[str]):
         self.short = frozenset(values)
         if not self.short:
             return
-        forms = {form for value in self.short for form in (value, json.dumps(value)[1:-1])}
+        forms = {form for value in self.short for form in (value, *_json_forms(value))}
         alternation = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
         # The closing quote may be escaped (a JSON string inside a JSON string). Bounded, so linear.
         self.short_quoted = re.compile(r"""(?<=["'])(?:""" + alternation + r""")(?=\\{0,8}["'])""")
@@ -456,6 +456,17 @@ def _repr_forms(value: str) -> list[str]:
     return ["".join("\\" + c if c == quote else repr(c)[1:-1] for c in value) for quote in ("'", '"')]
 
 
+def _json_forms(value: str) -> set[str]:
+    """``value`` as it reads inside a JSON string, also JSON inside JSON up to 3 levels deep (KAN-504). Each level
+    may have been written with either ``ensure_ascii``, which differs for non-ASCII text."""
+    forms: set[str] = set()
+    level = {value}
+    for _ in range(3):
+        level = {json.dumps(form, ensure_ascii=ascii_only)[1:-1] for form in level for ascii_only in (True, False)}
+        forms |= level
+    return forms
+
+
 def _pattern_chunks(value: str) -> list[str]:
     """The pieces of ``value`` that each get a pattern for their encoded forms. One pattern for a 20 KB value would
     cost text length times 20 KB per scan, so a long value is cut into pieces (KAN-464). The last piece is its LAST
@@ -477,7 +488,7 @@ def build_needles(values: Iterable[str]) -> Needles:
         b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()
         forms = (
             value,
-            json.dumps(value)[1:-1],
+            *_json_forms(value),
             urllib.parse.quote(value, safe=""),
             urllib.parse.quote_plus(value),
             _lower_hex(urllib.parse.quote(value, safe="")),

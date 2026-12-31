@@ -335,6 +335,7 @@ def test_a_passing_task_is_graded_and_leaves_no_network_log(tmp_path: Path, priv
     assert json.loads(env["OPERON_BROWSER_EXTRA_HEADERS"]) == {"X-M2-Admin-Auto-Login": "admin:admin1234"}
     assert Path(env["OPERON_BROWSER_HAR_DIR"]).is_relative_to(private_tmp)
     assert env["OPERON_DONE_CHECK"] == "off"
+    assert env["OPERON_BROWSER_ALLOW_PRIVATE"] == "true"  # the shop is on localhost (KAN-356)
     assert "GEMINI_API_KEY" not in fake.checker_env
     everything = "".join(p.read_text(encoding="utf-8", errors="replace")
                          for p in (tmp_path / "out").rglob("*") if p.is_file() and "runs" not in p.parts)

@@ -188,7 +188,8 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     never taken from the shell (KAN-401)."""
     return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=False,
                          gemini_base_url=gemini_base_url,
-                         extra={"OPERON_BENCHMARK": "on"})
+                         # KAN-356: live public sites, so no page may send the browser to the runner's own network.
+                         extra={"OPERON_BENCHMARK": "on", "OPERON_BROWSER_ALLOW_PRIVATE": "false"})
 
 
 def _flatten(action: dict[str, Any], failed: int | None, inner: list[int] | None) -> list[dict[str, Any]]:

@@ -446,6 +446,8 @@ _ON_SCREEN_ACTIONS = frozenset({
 _MAX_SCREEN_ASKS = 2
 # Between the extra frames that tell a small animation from a real change.
 _MOVING_FRAME_GAP_S = 0.25
+# KAN-538: an extra screenshot: its bytes, its monitor's left and top, and when it was taken.
+_Look = tuple[bytes, tuple[int, int], float | None]
 
 
 def _on_screen(action: AgentAction) -> bool:
@@ -460,6 +462,11 @@ def _on_screen(action: AgentAction) -> bool:
 def _address_digest(url: str | None) -> str | None:
     """A page address as a shown screen keeps it: a digest, since the address can hold a token."""
     return hashlib.sha256(url.encode("utf-8", "surrogatepass")).hexdigest() if url else None
+
+
+def _elapsed(then: float | None, now: float | None) -> float | None:
+    """The seconds between two pictures; None when either time is unknown."""
+    return None if then is None or now is None else now - then
 
 
 def _window_area(window: tuple[str, tuple[int, int, int, int]] | None, origin: tuple[int, int]) -> tuple[int, int, int, int] | None:
@@ -1991,6 +1998,16 @@ class AgentLoop:
         ):
             asked_by = (pending[1], pending[2], pending[3]) if pending else ("trust", "", TrustVerdict.CONFIRM.value)
             self._scratch(run_id).approved_screen = (shown[0], shown[1], asked_by)
+        elif (
+            shown is None
+            and not reviewing
+            and start_url is None
+            and pending is not None
+            and pending[1] in ("trust", "confidence")
+        ):
+            # KAN-538: a question saved with no screen (an older version's) cannot be compared, so an
+            # on-screen action is asked about once more, with the picture of now.
+            self._scratch(run_id).approved_screen = (pending[0], ShownScreen(), (pending[1], pending[2], pending[3]))
         record.pending_approval = None  # used up here: a later restart must not bring it back
         open_start_url = None
         if start_url is not None:
@@ -2776,6 +2793,7 @@ class AgentLoop:
         _trace("  1 CAPTURE", "taking screenshot via CaptureService")
         _t0 = time.perf_counter()
         ctx.frame = await self.capture_service.capture(ctx.record)
+        ctx.captured_at = time.time()
         _trace("  1 CAPTURE OK", f"{ctx.record_stage('capture', _t0):.2f}s  frame={type(ctx.frame).__name__}")
         url, ctx.window = await self._place(ctx.run_id)
         ctx.address = _address_digest(url)
@@ -3393,6 +3411,7 @@ class AgentLoop:
         origin = _origin(ctx.frame)
         return fingerprint, ShownScreen(
             picture=ctx.frame.artifact_path,
+            at=ctx.captured_at,
             address=ctx.address,
             window=ctx.window[0] if ctx.window else None,
             area=_window_area(ctx.window, origin),
@@ -3450,7 +3469,7 @@ class AgentLoop:
             )
             if self._peek(run_id).dialog_approved is not None:
                 text = f"{text} A yes also accepts the page's dialog."
-            picture, origin = self._save_approval_screen(ctx, look)
+            picture, origin, taken_at = self._save_approval_screen(ctx, look)
             gate, category, verdict = asked_by
             key = self._gate_fingerprint(action)
             self._scratch(run_id).pending_gate = (key, gate, category, verdict)
@@ -3460,6 +3479,7 @@ class AgentLoop:
                 key,
                 ShownScreen(
                     picture=picture,
+                    at=taken_at,
                     address=_address_digest(url),
                     window=window[0] if window else None,
                     area=_window_area(window, origin),
@@ -3492,28 +3512,35 @@ class AgentLoop:
         shown: ShownScreen,
         url: str | None,
         window: tuple[str, tuple[int, int, int, int]] | None,
-    ) -> tuple[str | None, tuple[bytes, tuple[int, int]] | None]:
-        """What changed since ``shown``, in plain words, or None; and the fresh picture with its monitor's origin
-        (None: no picture). A screen that cannot be compared counts as changed."""
+    ) -> tuple[str | None, _Look | None]:
+        """What changed since ``shown``, in plain words, or None; and the fresh picture (None: no picture).
+        A screen that cannot be compared counts as changed."""
         peek = getattr(self.executor, "peek_frame", None)
-        look: tuple[bytes, tuple[int, int]] | None = None
+        look: _Look | None = None
         if inspect.iscoroutinefunction(peek):
             look = await self._look(ctx.run_id, peek)
         else:
             try:  # the step's own screenshot was taken after the yes
-                look = await asyncio.to_thread(Path(ctx.frame.artifact_path).read_bytes), _origin(ctx.frame)
+                picture = await asyncio.to_thread(Path(ctx.frame.artifact_path).read_bytes)
+                look = picture, _origin(ctx.frame), ctx.captured_at
             except OSError as exc:
                 self._recovered(ctx.run_id, "approved_screen", exc)
-        if shown.address is not None and _address_digest(url) != shown.address:
-            return "The page address changed.", look
-        if shown.window is not None:
-            now = None if window is None else (window[0], _window_area(window, shown.origin))
-            if now != (shown.window, shown.area):
-                return "The window in front changed.", look
         cannot = "I could not compare the screen."
+        # Known on one side only: nothing to compare with. Unknown on both: an executor that never has one.
+        address = _address_digest(url)
+        if (shown.address is None) != (address is None):
+            return cannot, look
+        if address != shown.address:
+            return "The page address changed.", look
+        if (shown.window is None) != (window is None):
+            return cannot, look
+        if window is not None and (window[0], _window_area(window, shown.origin)) != (shown.window, shown.area):
+            return "The window in front changed.", look
         if shown.picture is None or look is None or look[1] != shown.origin:
             return cannot, look
-        boxes = await asyncio.to_thread(screen_changed, shown.picture, look[0], shown.area)
+        boxes = await asyncio.to_thread(
+            screen_changed, shown.picture, look[0], shown.area, elapsed=_elapsed(shown.at, look[2])
+        )
         if boxes and inspect.iscoroutinefunction(peek):
             # Something differs: two more frames tell a small animation from a real change.
             frames = [look]
@@ -3525,38 +3552,41 @@ class AgentLoop:
                 frames.append(extra)
             if len(frames) == 3:
                 look = frames[-1]
-                moving = await asyncio.to_thread(moving_regions, [frame for frame, _ in frames])
-                boxes = await asyncio.to_thread(screen_changed, shown.picture, look[0], shown.area, moving)
+                moving = await asyncio.to_thread(moving_regions, [frame[0] for frame in frames], shown.picture)
+                boxes = await asyncio.to_thread(
+                    screen_changed, shown.picture, look[0], shown.area, moving, _elapsed(shown.at, look[2])
+                )
         if boxes is None:
             return cannot, look
         return ("Something on the screen changed." if boxes else None), look
 
-    async def _look(self, run_id: str, peek: Callable[[], Awaitable[Any]]) -> tuple[bytes, tuple[int, int]] | None:
-        """One extra screenshot as bytes, with its monitor's origin; None when there is none. Never raises."""
+    async def _look(self, run_id: str, peek: Callable[[], Awaitable[Any]]) -> _Look | None:
+        """One extra screenshot; None when there is none. Never raises."""
         if self._peek_stuck(run_id, "approved_screen_stuck"):
             return None
         try:
             async with self._peeked(peek) as fresh:
                 if fresh is None:
                     return None
-                return await asyncio.to_thread(Path(fresh.artifact_path).read_bytes), _origin(fresh)
+                taken_at = time.time()
+                return await asyncio.to_thread(Path(fresh.artifact_path).read_bytes), _origin(fresh), taken_at
         except Exception as exc:
             self._recovered(run_id, "approved_screen", exc)
             return None
 
     def _save_approval_screen(
-        self, ctx: StepContext, look: tuple[bytes, tuple[int, int]] | None
-    ) -> tuple[str, tuple[int, int]]:
+        self, ctx: StepContext, look: _Look | None
+    ) -> tuple[str, tuple[int, int], float | None]:
         """The picture the repeat question is about, saved in the step's folder; the step's own when it cannot be."""
         if look is not None:
             path = Path(ctx.before_artifact_path).with_name("approval_screen.png")
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(look[0])
-                return str(path), look[1]
+                return str(path), look[1], look[2]
             except OSError as exc:
                 self._recovered(ctx.run_id, "approved_screen_save", exc)
-        return ctx.before_artifact_path, _origin(ctx.frame)
+        return ctx.before_artifact_path, _origin(ctx.frame), ctx.captured_at
 
     def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:
         """The model's question plus the calls a backend holds for a yes (Gemini's require_confirmation);
@@ -3701,6 +3731,7 @@ class AgentLoop:
         # in its log (KAN-218, KAN-219).
         ctx.executed_action = self._relocate_after_artifact(ctx.run_id, executed_action, ctx.after_artifact_path)
         ctx.after_captured = ctx.executed_action.artifact_path is not None
+        ctx.after_at = time.time() if ctx.after_captured else None
 
     async def _fresh_look_stale(self, ctx: StepContext) -> ExecutedAction | None:
         """OPERON_FRESH_LOOK (KAN-207): a failed result when the target spot changed since the model saw it.
@@ -4555,6 +4586,7 @@ class AgentLoop:
         origin = _origin(ctx.frame)
         return self._gate_fingerprint(action) if action is not None else None, ShownScreen(
             picture=ctx.after_artifact_path if ctx.after_captured else None,
+            at=ctx.after_at,
             address=_address_digest(url),
             window=window[0] if window else None,
             area=_window_area(window, origin),

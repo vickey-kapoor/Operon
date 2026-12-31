@@ -67,6 +67,9 @@ class StepContext:
 
     # Capture and the user's correction (consumed before perceive).
     frame: CaptureFrame = field(init=False)
+    # KAN-538: when the before and after screenshots were taken (epoch seconds).
+    captured_at: float | None = None
+    after_at: float | None = None
     # KAN-538: where the screenshot was taken: a digest of the page address, and the window in front.
     address: str | None = None
     window: tuple[str, tuple[int, int, int, int]] | None = None

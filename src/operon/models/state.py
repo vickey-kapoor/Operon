@@ -33,6 +33,7 @@ class ShownScreen(StrictModel):
     origin: tuple[int, int] = (0, 0)  # the captured monitor's left and top
     gates: list[str] = Field(default_factory=list)  # gates already approved for this action
     asks: int = 0  # how many times it was asked again because the screen changed
+    at: float | None = None  # when the picture was taken, epoch seconds: a clock moves on with it
 
 
 class PendingApproval(StrictModel):

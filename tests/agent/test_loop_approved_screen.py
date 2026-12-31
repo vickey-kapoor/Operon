@@ -114,7 +114,7 @@ async def test_a_still_screen_runs_the_approved_action_once(monkeypatch, tmp_pat
     [
         (lambda s: setattr(s, "url", "https://shop.test/pay?token=other"), "The page address changed."),
         (lambda s: setattr(s, "window", ("43:7", WINDOW[1])), "The window in front changed."),
-        (lambda s: setattr(s, "window", None), "The window in front changed."),
+        (lambda s: setattr(s, "window", None), "I could not compare the screen."),
         (lambda s: setattr(s, "image", screen(button="red")), "Something on the screen changed."),
         (lambda s: setattr(s, "image", screen(total="449.00")), "Something on the screen changed."),
         (lambda s: setattr(s, "image", screen().resize((400, 250))), "I could not compare the screen."),
@@ -518,3 +518,115 @@ async def test_a_dialog_yes_survives_a_restart_with_its_screen(monkeypatch, tmp_
     record = await _yes_then_step(again, run_id)
 
     assert executor.executed == [] and record.pause_reason.startswith("The page changed since you said yes")
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (screen(label="Book 10:30", button="#eeeeee"), screen(label="Book 14:30", button="#eeeeee")),
+        (screen(label="Book 10:30", button="#eeeeee"), screen(label="Book 10:45", button="#eeeeee")),
+        (screen(clock="10:30"), screen(clock="14:30")),
+        (screen(clock="10:30"), screen(clock="10:45")),
+    ],
+    ids=["at-the-button-hours", "at-the-button-minutes", "elsewhere-hours", "elsewhere-minutes"],
+)
+async def test_a_booked_time_that_changed_asks_again(monkeypatch, tmp_path, before, after) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    scene.image = before
+    await _asked(loop, run_id)
+    scene.image = after
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [] and "Something on the screen changed." in record.pause_reason
+
+
+async def test_an_amount_still_counting_up_asks_again(monkeypatch, tmp_path) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    scene.image = screen(total="149.00")
+    await _asked(loop, run_id)
+    scene.image = screen(total="187.20")
+    scene.peeks = [screen(total=t) for t in ("187.20", "301.55", "449.00")]
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [] and "Something on the screen changed." in record.pause_reason
+
+
+async def test_a_clock_moved_on_by_a_long_wait_does_not_ask(monkeypatch, tmp_path) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    scene.image = screen(clock="10:41")
+    await _asked(loop, run_id)
+    loop._peek(run_id).shown_screen[1].at -= 12 * 60
+    scene.image = screen(clock="10:53")
+
+    await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [BUY]
+
+
+async def test_a_clock_that_jumped_asks_again(monkeypatch, tmp_path) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    scene.image = screen(clock="10:41")
+    await _asked(loop, run_id)
+    scene.image = screen(clock="10:53")
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [] and "Something on the screen changed." in record.pause_reason
+
+
+async def test_an_arc_spinner_does_not_ask(monkeypatch, tmp_path) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    scene.image = screen(spinner=0)
+    await _asked(loop, run_id)
+    scene.image = screen(spinner=90)
+    scene.peeks = [screen(spinner=start) for start in (90, 190, 290)]
+
+    await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [BUY] and scene.peeks == []
+
+
+async def test_a_question_saved_with_no_screen_asks_once_more(monkeypatch, tmp_path) -> None:
+    """A run paused by a version that kept no screen: its yes cannot be compared."""
+    loop, _executor, scene, run_id = _build(monkeypatch, tmp_path)
+    record = await _asked(loop, run_id)
+    record.pending_approval.screen = record.pending_approval.screen_fingerprint = None
+    await loop.run_store.save_state(record)
+    again, executor = build_loop(monkeypatch, tmp_path / "runs", [BUY])
+    scene.attach(again)
+
+    record = await _yes_then_step(again, run_id)
+
+    assert executor.executed == [] and "I could not compare the screen." in record.pause_reason
+    assert record.pending_approval.screen.asks == 1
+
+    await _yes_then_step(again, run_id)
+
+    assert executor.executed == [BUY]
+
+
+@pytest.mark.parametrize("known", ["when-asked", "after-the-yes"])
+@pytest.mark.parametrize("what", ["url", "window"])
+async def test_what_is_known_on_one_side_only_asks_again(monkeypatch, tmp_path, what, known) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    value = getattr(scene, what)
+    if known == "after-the-yes":
+        setattr(scene, what, None)
+    await _asked(loop, run_id)
+    setattr(scene, what, value if known == "after-the-yes" else None)
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [] and "I could not compare the screen." in record.pause_reason
+
+
+async def test_an_executor_with_no_address_and_no_window_is_fine(monkeypatch, tmp_path) -> None:
+    loop, executor, scene, run_id = _build(monkeypatch, tmp_path)
+    scene.url = scene.window = None
+    await _asked(loop, run_id)
+
+    await _yes_then_step(loop, run_id)
+
+    assert executor.executed == [BUY]

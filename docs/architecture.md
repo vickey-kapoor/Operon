@@ -177,9 +177,13 @@ action.
 **A yes is tied to the screen (KAN-538).** A trust or confidence question, the model's own confirmation while its
 backend holds calls, or a page dialog (not one a tool call raised, which is never replayed), about an action on the screen (pointer and keyboard actions, uploads, `act_on_controls`) keeps the
 screenshot, a digest of the page address and, on Windows, the window in front. After a yes and just before the action
-runs, the loop takes one extra screenshot and compares all of them (`agent/perception/approved_screen.py`; one text
-caret, a clock time and a small animation do not count). A change, or a screen that cannot be compared, asks again with
-the new picture; after two repeats the run pauses with nothing to approve. The loop never moves or retries the action.
+runs, the loop takes one extra screenshot and compares all of them (`agent/perception/approved_screen.py`). One text
+caret does not count. A clock counts as unchanged only when both pictures read as a time (`perception/digits.py`) that
+moved on by the time that passed between them; a jump between two multiples of five minutes counts as a booked slot. An
+animation counts as unchanged only when it does not look like text (a ring, or solid blobs), so a count-up counts. A
+change, or a screen that cannot be compared (also: no saved screen, or an address or window known on one side only),
+asks again with the new picture; after two repeats the run pauses with nothing to approve. The loop never moves or
+retries the action.
 
 **Page dialogs (KAN-172).** A JavaScript `alert` is accepted and its text kept. A `confirm`,
 `prompt` or `beforeunload` dialog is a question for the person, so the browser executor cancels

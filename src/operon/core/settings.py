@@ -44,13 +44,12 @@ logger = logging.getLogger(__name__)
 _KEYRING_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
 _TRUE = {"1", "true", "yes", "on"}
 
-# KAN-235 (decision D7): the default of OPERON_CLICK_TEXT (click-label OCR) and OPERON_TRUST_CATEGORIES for a
-# real-PC run. False until the OCR time per click is measured on the Windows VM (KAN-235's timing step, needs
-# Vickey's OK for the VM); flipping both features on by default is this one line. A benchmark run (see
-# ``Settings.is_benchmark_run``) always resolves both to off, and an explicit on or off in the environment wins.
-# Before flipping this to True: set OPERON_BENCHMARK=on for evals/live_bench.py and the free e2e tests (nothing sets it
-# today), or they would start reading click labels and judging risk categories too.
-REAL_PC_CLICK_SAFETY_DEFAULT = False
+# KAN-235 (decision D7): the default of OPERON_CLICK_TEXT (click-label OCR) for a real-PC run. False until the OCR time
+# per click is measured on the Windows VM (KAN-235's timing step, needs Vickey's OK for the VM).
+REAL_PC_CLICK_TEXT_DEFAULT = False
+# KAN-551: the default of OPERON_TRUST_CATEGORIES (ask before Delete all, Send and other named risks) for a real-PC run.
+# For both: a benchmark run (see ``Settings.is_benchmark_run``) resolves to off, and an explicit on or off wins.
+REAL_PC_TRUST_CATEGORIES_DEFAULT = True
 
 
 def benchmark_run(benchmark: bool, environment: str) -> bool:
@@ -212,19 +211,20 @@ class Settings(BaseModel):
     short_context: bool = _env_field("OPERON_SHORT_CONTEXT", False)
     trust_gate: bool = _env_field("OPERON_TRUST_GATE", True)
     # The trust gate reads the text under a click from the screenshot (KAN-163; needs [ocr]).
-    # Unset: REAL_PC_CLICK_SAFETY_DEFAULT on a real-PC run, off on a benchmark run (KAN-235); an explicit value wins.
+    # Unset: REAL_PC_CLICK_TEXT_DEFAULT on a real-PC run, off on a benchmark run (KAN-235); an explicit value wins.
     click_text: bool = _env_field("OPERON_CLICK_TEXT", False)
     trust_deny: tuple[str, ...] = _env_field("OPERON_TRUST_DENY", ())
     # Empty: the gate's built-in confirm list.
     trust_confirm: tuple[str, ...] = _env_field("OPERON_TRUST_CONFIRM", ())
     trust_allow_domains: tuple[str, ...] = _env_field("OPERON_TRUST_ALLOW_DOMAINS", ())
-    # Named risk categories (KAN-103). Unset: same default rule as click_text (KAN-235).
+    # Named risk categories (KAN-103). Unset: REAL_PC_TRUST_CATEGORIES_DEFAULT (on, KAN-551) on a real-PC run, off on a
+    # benchmark run; an explicit value wins.
     trust_categories: bool = _env_field("OPERON_TRUST_CATEGORIES", False)
     # Secrets vault (KAN-103): experimental, off by default.
     secrets: bool = _env_field("OPERON_SECRETS", False)
     # Model API keys from the OS credential store (KAN-186): auto (Windows and macOS only), on, or off.
     keyring: str = _env_field("OPERON_KEYRING", "auto")
-    # Empty: all five categories.
+    # Empty: all seven categories.
     trust_category_list: tuple[str, ...] = _env_field("OPERON_TRUST_CATEGORY_LIST", ())
     # "" when unset or not a known mode: the server default (risky).
     permission_mode: str = _env_field("OPERON_PERMISSION_MODE", "")
@@ -530,7 +530,7 @@ class _Parser:
 
         environment = (self.raw("OPERON_ENVIRONMENT") or "").strip().lower() or "live"
         benchmark = self.flag("OPERON_BENCHMARK", "off")
-        click_safety_default = REAL_PC_CLICK_SAFETY_DEFAULT and not benchmark_run(benchmark, environment)
+        real_pc = not benchmark_run(benchmark, environment)
 
         values: dict[str, Any] = dict(
             benchmark=benchmark,
@@ -613,11 +613,11 @@ class _Parser:
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
             short_context=self.flag("OPERON_SHORT_CONTEXT", "off"),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},
-            click_text=self.flag_or_default("OPERON_CLICK_TEXT", click_safety_default),
+            click_text=self.flag_or_default("OPERON_CLICK_TEXT", REAL_PC_CLICK_TEXT_DEFAULT and real_pc),
             trust_deny=_split(self.text("OPERON_TRUST_DENY"), lower=True),
             trust_confirm=_split(self.text("OPERON_TRUST_CONFIRM"), lower=True),
             trust_allow_domains=_split(self.text("OPERON_TRUST_ALLOW_DOMAINS"), lower=True),
-            trust_categories=self.flag_or_default("OPERON_TRUST_CATEGORIES", click_safety_default),
+            trust_categories=self.flag_or_default("OPERON_TRUST_CATEGORIES", REAL_PC_TRUST_CATEGORIES_DEFAULT and real_pc),
             secrets=self.flag("OPERON_SECRETS", "off"),
             keyring=self.choice(
                 "OPERON_KEYRING", _KEYRING_ALIASES.get(keyring_raw, keyring_raw), {"auto", "on", "off"}, "auto"

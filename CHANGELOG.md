@@ -11,6 +11,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Changed
+- Operon now asks before clicks such as "Delete all" and "Send" by default (`OPERON_TRUST_CATEGORIES`, KAN-551).
+  It also reads the words Gemini gives with each click and button names written without quotes. Set it to `off` to
+  stop the questions. Benchmark runs keep it off: start the server with `OPERON_BENCHMARK=on` for the live benchmarks.
 - The browser refuses local and private addresses (also through redirects, links and page scripts) unless
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 

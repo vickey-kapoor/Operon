@@ -4,10 +4,11 @@ The offline eval (``python -m evals``) scripts the model. This runs the
 real agent on real pages and grades each run the same way: a run's own claim
 ("succeeded") is compared with what a judge model sees on the final screenshot.
 It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks, with
-``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573), and, for the suites served by
-this command on 127.0.0.1, ``OPERON_BROWSER_ALLOW_PRIVATE=true`` (KAN-356)::
+``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573), with ``OPERON_BENCHMARK=on``,
+so it does not ask before named risks (KAN-551), and, for the suites served by this command on 127.0.0.1,
+``OPERON_BROWSER_ALLOW_PRIVATE=true`` (KAN-356)::
 
-    OPERON_BROWSER_PROFILE=off OPERON_FRESH_LOOK=watch OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BENCHMARK=on OPERON_BROWSER_PROFILE=off OPERON_FRESH_LOOK=watch OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:
@@ -526,6 +527,19 @@ async def require_no_lessons(client: httpx.AsyncClient) -> None:
     if value != "off":
         found = "keeps lessons between tasks" if value == "on" else "did not say whether it keeps lessons between tasks"
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_LESSONS=off for benchmarks.")
+
+
+async def require_no_risk_categories(client: httpx.AsyncClient) -> None:
+    """A benchmark does not ask before Send or Delete (``OPERON_TRUST_CATEGORIES``, on by default, KAN-551), or its
+    scores would not compare with earlier ones. As for lessons, only the running server's own "off" lets a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("trust_categories") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "asks before named risks" if value == "on" else "did not say whether it asks before named risks"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BENCHMARK=on for benchmarks.")
 
 
 async def require_no_give_up_wait(client: httpx.AsyncClient) -> None:
@@ -1483,6 +1497,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 if any(isinstance(t, LOCAL_TASKS) for t in tasks):
                     await require_browser_allow_private(client)
             await require_no_lessons(client)
+            await require_no_risk_categories(client)
             await require_no_stuck_model(client)
             await require_no_give_up_wait(client)
             await require_watch_fresh_look(client)

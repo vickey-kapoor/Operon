@@ -430,6 +430,16 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
+def _leaf_intents(decision: PolicyDecision) -> dict[int, str]:
+    """The model's own words per action the decision runs, by the leaf's ``id()`` (KAN-551). Should the two
+    counts differ, every leaf gets all of the words, so the gate asks rather than misses."""
+    leaves = _leaf_actions(decision.action)
+    said = getattr(decision, "call_intents", ())
+    if len(said) != len(leaves):
+        said = ("\n".join(part for part in said if part),) * len(leaves)
+    return {id(leaf): words for leaf, words in zip(leaves, said)}
+
+
 def _yes_runs(named: list[str]) -> str:
     """What a yes will run, for the end of a question."""
     return f"A yes runs{', in order' if len(named) > 1 else ''}: {'; '.join(named)}"
@@ -4743,6 +4753,24 @@ class AgentLoop:
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
 
+    def _judge_merged_click(
+        self, result: TrustResult, leaf: AgentAction, words: str | None, *, current_url: str | None, intent: str
+    ) -> TrustResult:
+        """A click merged into the TYPE after it is still pressed first (KAN-551), and the gate reads no
+        words for a TYPE. So when ``result`` lets a TYPE with a point through, judge that click too, by
+        its own words alone; its verdict stands when it is not ALLOW."""
+        if (
+            result.verdict is not TrustVerdict.ALLOW
+            or not words
+            or leaf.action_type is not ActionType.TYPE
+            or leaf.x is None
+            or leaf.y is None
+        ):
+            return result
+        click = AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y)
+        pressed = self._trust_gate.evaluate(click, current_url=current_url, stated_reason=words, intent=intent)
+        return result if pressed.verdict is TrustVerdict.ALLOW else pressed
+
     def _pre_execution_gate_text(
         self,
         decision: PolicyDecision,
@@ -4766,7 +4794,9 @@ class AgentLoop:
         1. Confidence: the operator's threshold (UI slider) is above the decision's
            confidence. Skips WAIT_FOR_USER and STOP, which already pause or end the run.
         2. Trust gate (RFC 0001 Move 5): deny/confirm policy; a no-op unless
-           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. The run's
+           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. For an action
+           that names no element it reads the model's words: the rationale, the plan's
+           doing-now line and that action's own ``call_intents`` entry (KAN-551). The run's
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
@@ -4781,8 +4811,6 @@ class AgentLoop:
         using a file inside the work folder).
         """
         action = decision.action
-        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only.
-        stated_reason = "\n".join(part for part in (decision.rationale, plan_now) if part)
         fingerprint = self._gate_fingerprint(action)
         approved = self._approved_gates(run_id, action)
         self._trust_approved[run_id] = "trust" in approved
@@ -4806,15 +4834,26 @@ class AgentLoop:
         # A batch runs each of its actions straight through the executor, so the
         # trust gate and file guard judge every one of them, not the container.
         leaves = self._with_structure_controls(run_id, _leaf_actions(action))
+        said = _leaf_intents(decision)
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
             raw_results = [
-                self._trust_gate.evaluate(
+                self._judge_merged_click(
+                    self._trust_gate.evaluate(
+                        leaf,
+                        current_url=current_url,
+                        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
+                        # KAN-551: so does the model's own word for this action, never another action's.
+                        stated_reason="\n".join(
+                            part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part
+                        ),
+                        click_text=click_text if leaf is action else None,
+                        intent=intent,
+                    ),
                     leaf,
+                    said.get(id(leaf)),
                     current_url=current_url,
-                    stated_reason=stated_reason,
-                    click_text=click_text if leaf is action else None,
                     intent=intent,
                 )
                 for leaf in leaves
@@ -5155,10 +5194,13 @@ class AgentLoop:
         if frame is not None and frame.width and frame.height:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
-        # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
+        # The agent's words, as the trust gate judged them (rationale, the plan's doing-now line, KAN-413, and
+        # each call's own intent, KAN-551).
         # Each is shown as one JSON string on one line, so it cannot forge a header (KAN-407, Fable on #554).
         own_words = " | ".join(
-            _one_line(json.dumps(part, ensure_ascii=False)) for part in (decision.rationale, plan_now) if part
+            _one_line(json.dumps(part, ensure_ascii=False))
+            for part in (decision.rationale, plan_now, *getattr(decision, "call_intents", ()))
+            if part
         )
         if own_words:
             lines.append(

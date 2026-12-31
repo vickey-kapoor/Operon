@@ -164,8 +164,39 @@ async def test_a_drag_broken_part_way_is_a_failure_and_a_finished_one_ran(execut
     finished = await executor.execute(action)
 
     assert broken.success is False
-    assert broken.detail == "Drag failed: move exploded"
+    assert broken.detail == f"Drag failed: {_MAY_HAVE_DRAGGED}: move exploded"
     _assert_ran(finished, "drag")
+
+
+_MAY_HAVE_DRAGGED = "the mouse button went down, so something may have been dragged or dropped"
+_DRAG = AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["mouseDown", "mouseUp", "keyUp"])
+async def test_kan_469_a_drag_broken_after_the_button_went_down_says_so(executor, gui, monkeypatch, call) -> None:
+    action = _DRAG
+    if call == "keyUp":  # the gesture finished; releasing the held key is what failed
+        action = _DRAG.model_copy(update={"modifiers": ["ctrl"]})
+        monkeypatch.setattr(_desktop, "_release_held", MagicMock(side_effect=RuntimeError("exploded")))
+    else:
+        getattr(gui, call).side_effect = RuntimeError("exploded")
+
+    result = await executor.execute(action)
+
+    assert result.success is False
+    assert result.detail == f"Drag failed: {_MAY_HAVE_DRAGGED}: exploded"
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+
+
+@pytest.mark.asyncio
+async def test_kan_469_a_drag_that_never_pressed_the_button_keeps_the_plain_words(executor, gui) -> None:
+    gui.moveTo.side_effect = RuntimeError("move exploded")
+
+    result = await executor.execute(_DRAG)
+
+    assert result.detail == "Drag failed: move exploded"
+    gui.mouseDown.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -38,7 +38,7 @@ from operon.agent.structure.runner import (
     requested_items,
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, REPORTED_REASON
-from operon.agent.task_note import enter_failed, tried_to
+from operon.agent.task_note import enter_failed, tried_to, typed_before_failing
 from operon.agent.tools import (
     FILE_TOOLS,
     HTTP_GET,
@@ -622,7 +622,8 @@ def finished_summary(
 ) -> dict[str, Any]:
     """The Run room's summary card (KAN-394) for a run that ended, or that nothing runs any more
     (KAN-583), from the saved steps alone: no model call. Every text goes through the one masker, as the step feed does; a typed value is
-    shown only from a step that is not a secret step, and none when the secret steps are unknown."""
+    shown only from a step that is not a secret step, and none when the secret steps are unknown. A failed
+    type shows only the part known to have gone in (KAN-467)."""
     rows = [s for s in steps if s.get("checked_by") != "retried"]
     done: list[str] = []
     for step in rows:
@@ -644,9 +645,14 @@ def finished_summary(
             texts = [text for text in ctx.batch_typed.get(step_no, []) if text] if isinstance(step_no, int) else []
         else:
             text = step.get("text")
-            if step.get("action_type") != "type" or not step.get("ok") or not text:
+            if step.get("action_type") != "type" or not text:
                 continue
-            if str(step.get("detail") or "").startswith("Stopped before typing"):
+            if not step.get("ok"):
+                executed = ctx.acted.get(step["step"], (None, None))[0]
+                text = typed_before_failing(executed, text)
+                if not text:
+                    continue
+            elif str(step.get("detail") or "").startswith("Stopped before typing"):
                 continue  # the focus click opened a dialog; no text was sent
             texts = [text]
         for text in texts:

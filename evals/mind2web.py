@@ -201,7 +201,8 @@ def _flatten(action: dict[str, Any], failed: int | None, inner: list[int] | None
         if failed is not None and i > failed:
             break
         if failed is not None and i == failed:
-            # The child that failed did not run; a nested batch that failed midway ran its earlier children.
+            # The child that failed did not finish (``step_actions`` adds what a type got in); a nested batch that
+            # failed midway ran its earlier children.
             if child.get("action_type") == "batch" and inner:
                 out.extend(_flatten(child, inner[-1], inner[:-1]))
             break
@@ -282,17 +283,29 @@ def _stop_indexes(executed: dict[str, Any]) -> list[int]:
     return [*deeper, index]
 
 
+def _typed_anyway(executed: dict[str, Any], typing: dict[str, Any]) -> str:
+    """The action string for text a failed type is known to have put in the field, or "". Never says Enter was
+    pressed."""
+    from operon.agent.task_note import enter_failed, typed_before_failing
+
+    part = typed_before_failing(executed, typing.get("text"))
+    if not part:
+        return ""
+    return f'type "{part}" ({"Enter failed" if enter_failed(executed) else "stopped part-way"})'
+
+
 def step_actions(row: dict[str, Any]) -> list[str]:
     """The action strings of one run.jsonl step row: only what ran (a failed action and the batch children after a
-    failure add nothing; a batch a dialog stopped keeps the children through the stopping one). A fresh-look skip
-    ran nothing either."""
+    failure add nothing, except text a failed type is known to have put in the field (KAN-467); a batch a dialog
+    stopped keeps the children through the stopping one). A fresh-look skip ran nothing either."""
     executed = row.get("executed_action") or {}
     action = executed.get("action") or {}
-    if not executed.get("success") and action.get("action_type") != "batch":
+    if not executed.get("success") and action.get("action_type") not in ("batch", "type"):
         return []
     if "stale_target_before_action" in str(executed.get("failure_category") or ""):
         return []
     no_text = executed.get("stopped_before_typing") is True
+    broken = ""  # what a failed type still got in
     if executed.get("success"):
         stops = _stop_indexes(executed)
         if action.get("action_type") == "batch" and stops:
@@ -301,12 +314,19 @@ def step_actions(row: dict[str, Any]) -> list[str]:
             leaves = _flatten_stopped({"actions": [action]}, [0], True)
         else:
             leaves = _flatten(action, None, None)
+    elif action.get("action_type") == "type":
+        leaves, broken = [], _typed_anyway(executed, action)
     else:
         failed = executed.get("batch_failed_index")
         if failed is None:
             return []
         leaves = _flatten(action, failed, executed.get("inner_failed_indexes"))
-    texts = (describe(a) for a in leaves)
+        from operon.agent.done_proof import ran_leaves
+
+        leaf = ran_leaves(executed).unfinished
+        if leaf and leaf.get("action_type") == "type":
+            broken = _typed_anyway(executed, leaf)
+    texts = [describe(a) for a in leaves] + [broken]
     return [t for t in texts if t]
 
 

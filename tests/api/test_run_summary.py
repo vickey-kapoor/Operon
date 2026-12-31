@@ -21,6 +21,7 @@ from operon.api.server import app
 from operon.core import vault
 from operon.core.runtime import current_runtime
 from operon.models.common import StepRequest, StopReason
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
@@ -374,3 +375,24 @@ def test_the_cleaned_bundle_holds_the_whole_of_an_answer_the_page_cuts(monkeypat
         name = next(n for n in bundle.namelist() if n.endswith("run.jsonl"))
         saved = json.loads(bundle.read(name).decode("utf-8"))
     assert saved["executed_action"]["action"]["text"] == answer
+
+
+@pytest.mark.parametrize(("text", "detail", "chars", "secret", "shown"), [
+    ("Bright Smile", "type ran but Enter failed: boom", None, set(), "Bright Smile"),
+    ("Bright Smile", "Type failed after typing at least 6 of 12 characters", 6, set(), "Bright"),
+    ("Bright Smile", "Type failed: it broke off part-way", None, set(), None),
+    ("Bright Smile", "type ran but Enter failed: boom", None, {2}, None),
+    ("pin [secret] x", "Type failed after typing at least 12 of 14 characters", 12, set(), "pin"),
+])
+def test_a_failed_type_shows_the_text_that_went_in(text, detail, chars, secret, shown) -> None:
+    action = AgentAction(action_type=ActionType.TYPE, text=text, x=1, y=2, press_enter=True)
+    executed = ExecutedAction(action=action, success=False, detail=detail, typed_prefix_chars=chars)
+    ctx = _ctx(secret)
+    ctx.acted[2] = (executed, {})
+    label = step_feed.step_label(action, executed=executed)
+    card = _card([_step(2, "type", label, ok=False, text=text, detail=detail)], ctx=ctx)
+
+    assert card["values"] == ([] if shown is None else [{"step": 2, "value": shown}])
+    assert card["could_not"] == [f"Step 2: {label} ({detail})"]
+    if detail.startswith("type ran"):
+        assert "Enter" in card["could_not"][0]

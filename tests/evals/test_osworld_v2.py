@@ -1566,7 +1566,7 @@ def test_setup_asks_only_for_the_disk_space_a_run_needs(tmp_path: Path, free_gb:
 
 def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
     assert runner.MIN_RUN_FREE_GB * 1_000_000_000 >= runner.ASSET_LIMIT_BYTES + 10_000_000_000
-    assert runner.ASSET_LIMIT_BYTES > 4_920_057_674  # all task folders at ASSETS_COMMIT (read 2026-12-31)
+    assert runner.ASSET_LIMIT_BYTES > 4_920_057_674  # all files at ASSETS_COMMIT (read 2026-12-31)
     assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()
 
 

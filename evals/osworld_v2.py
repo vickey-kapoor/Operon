@@ -129,7 +129,7 @@ CHILD_ENV_ALLOW = (
 _NUMBER_RE = re.compile(r"[0-9]{3}")
 _FOLDER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
-ASSET_LIMIT_BYTES = 6_000_000_000  # every task folder at ASSETS_COMMIT together is 4.9 GB
+ASSET_LIMIT_BYTES = 6_000_000_000  # all files at ASSETS_COMMIT together are 4.9 GB
 
 
 class SetupTimeout(RuntimeError):

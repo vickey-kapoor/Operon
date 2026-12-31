@@ -732,6 +732,34 @@ async def test_a_lost_run_is_matched_by_its_masked_text(tmp_path, monkeypatch) -
         assert await live_bench.find_lost_run(client, "  type hunter2 ", 5.0) == "lost"
 
 
+@pytest.mark.parametrize("poll", [
+    {"text": "<html>"}, {"json": ["run"]}, {"json": {"step_count": 1}},
+    {"json": {"status": "running"}}, {"json": {"status": "running", "step_count": "1"}},
+], ids=["not-json", "a-list", "no-status", "no-step-count", "text-step-count"])
+async def test_an_unreadable_poll_reply_stops_the_run(tmp_path, monkeypatch, poll) -> None:
+    """KAN-445: it takes the API error path instead of ending the whole benchmark with the run going."""
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-err", "status": "running"})
+        if request.url.path == "/stop":
+            return httpx.Response(200, json={})
+        return httpx.Response(200, **poll)
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=60, approve_pauses=0)
+
+    assert calls[-1] == "POST /stop"
+    assert result.status == "error" and result.error.startswith("DecodingError")
+
+
 async def test_a_refused_stop_is_reported(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
     monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())

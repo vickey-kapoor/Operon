@@ -662,17 +662,23 @@ class _Skipped(Exception):
     """The task was not run (its desktop could not be reset)."""
 
 
+def read_reply(response: httpx.Response, **fields: type) -> dict:
+    """A reply's JSON with each of ``fields`` of its type and no empty text. Anything else raises
+    ``DecodingError``, so it takes the same path as other lost replies (KAN-445)."""
+    try:
+        data = response.json()
+        if not all(isinstance(data[key], kind) and data[key] != "" for key, kind in fields.items()):
+            raise ValueError("an empty field or a wrong type")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise httpx.DecodingError(f"unreadable reply: {exc!r}", request=response.request) from exc
+    return data
+
+
 def started_run(response: httpx.Response, *also: str) -> dict:
     """A start's reply, with ``run_id`` and the ``also`` fields as text. A refusal raises ``HTTPStatusError``, and
     a reply that cannot be read raises ``DecodingError``: the run may have started (KAN-445)."""
     response.raise_for_status()
-    try:
-        data = response.json()
-        if not all(isinstance(data[key], str) and data[key] for key in ("run_id", *also)):
-            raise ValueError("an empty or non-text field")
-    except (ValueError, KeyError, TypeError) as exc:
-        raise httpx.DecodingError(f"unreadable start reply: {exc!r}", request=response.request) from exc
-    return data
+    return read_reply(response, **dict.fromkeys(("run_id", *also), str))
 
 
 async def find_lost_run(client: httpx.AsyncClient, intent: str, since: float) -> str | None:
@@ -779,7 +785,8 @@ async def run_task(
                 await asyncio.sleep(2)
                 response = await client.get(f"{prefix}/run/{run_id}")
             response.raise_for_status()
-            status, steps = response.json()["status"], response.json()["step_count"]
+            reply = read_reply(response, status=str, step_count=int)
+            status, steps = reply["status"], reply["step_count"]
             if status == "waiting_for_user" and pauses < approve_pauses:
                 pauses += 1
                 (await client.post(f"{prefix}/resume", json={"run_id": run_id})).raise_for_status()

@@ -37,8 +37,8 @@ export async function rowsOrNull(sql, params) {
   }
 }
 
-// The rows of a table written by hand (dashboard/schema/typed_costs.sql), or null without a database or before the
-// table exists.
+// The rows of a table written by hand (dashboard/schema/typed_costs.sql, run_reviews.sql), or null without a database
+// or before the table exists.
 export async function typedRows(sql) {
   return databaseUrl() ? rowsOrNull(sql) : null;
 }

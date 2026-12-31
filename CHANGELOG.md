@@ -21,6 +21,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- The Linux desktop container can be started with no internet, on Linux hosts, for tests that show it harmful web
+  pages (`LinuxContainerProvider(no_internet=True)`; no setting turns it on) (KAN-484).
 - `OPERON_FRESH_LOOK=watch` takes the look before each click but never skips it: the run report says how many actions
   would have been skipped and how much time the look added. Benchmarks now run this way (KAN-537).
 - The API compares two ended runs side by side (answer, steps, time, cost, what was changed and where the steps

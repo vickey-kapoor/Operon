@@ -719,6 +719,119 @@ def test_a_wrong_file_is_refused_and_not_downloaded_again(tmp_path: Path, monkey
     assert len(calls) == 1 and waits == []
 
 
+def saved_copy(tmp_path: Path, body: bytes = b"grader") -> Path:
+    """A saved folder holding ``body`` as the one pinned file of ``one_grader_file``."""
+    saved = tmp_path / "saved"
+    (saved / "src").mkdir(parents=True)
+    (saved / "src" / "run.py").write_bytes(body)
+    return saved
+
+
+def test_a_saved_copy_is_used_while_every_download_is_busy(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(*[http_error(503) for _ in range(4)])
+    m.fetch_grader(tmp_path / "g", opener, saved_copy(tmp_path))
+    m.verify_grader(tmp_path / "g")
+    assert calls == [] and waits == []
+
+
+@pytest.mark.parametrize("cmd", ["grade", "check-grader"])
+def test_the_command_line_uses_the_saved_copy_while_github_is_busy(tmp_path: Path, monkeypatch, capsys, cmd) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    saved = saved_copy(tmp_path, (grader / "src" / "run.py").read_bytes())
+    (grader / "src" / "run.py").unlink()
+    asked: list[str] = []
+    waits: list[float] = []
+
+    def busy(url: str, timeout: float):
+        asked.append(url)
+        raise http_error(503)
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", busy)
+    sleep = m.time.sleep  # the process runner sleeps too: only the download's retry waits count
+    monkeypatch.setattr(m.time, "sleep", lambda s: waits.append(s) if s in m.GRADER_RETRY_WAITS else sleep(s))
+    argv = [cmd, "--fetch", "--saved-dir", str(saved), "--grader-dir", str(grader), "--grader-python", sys.executable,
+            "--grader-model", "gpt-test"]
+    if cmd == "grade":
+        report, traj = report_for(tmp_path, ["pass1"])
+        argv += ["--report", str(report), "--trajectories", str(traj)]
+    assert m.main(argv) == 0
+    assert asked == [] and waits == []
+
+
+def test_a_wrong_saved_copy_is_downloaded_instead_and_repaired(tmp_path: Path, monkeypatch, capsys) -> None:
+    one_grader_file(monkeypatch)
+    saved = saved_copy(tmp_path, b"tampered")
+    opener, calls = answering(b"grader")
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: _Reply(opener(url)))
+    m.prepare_grader(tmp_path / "g", True, saved)
+    assert len(calls) == 1 and (tmp_path / "g" / "src" / "run.py").read_bytes() == b"grader"
+    assert [p.name for p in (saved / "src").iterdir()] == ["run.py"]
+    assert (saved / "src" / "run.py").read_bytes() == b"grader"
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "src/run.py" in lines[0] and "does not match its pin" in lines[0]
+
+
+def test_a_wrong_saved_copy_never_reaches_the_grader_folder(tmp_path: Path, monkeypatch) -> None:
+    one_grader_file(monkeypatch)
+    saved = saved_copy(tmp_path, b"tampered")
+    opener, _ = answering(http_error(404))
+    with pytest.raises(urllib.error.HTTPError):
+        m.fetch_grader(tmp_path / "g", opener, saved)
+    assert not (tmp_path / "g" / "src" / "run.py").exists()
+
+
+def test_only_the_files_missing_from_the_saved_folder_are_downloaded(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(m, "GRADER_SHA256", {rel: hashlib.sha256(b"grader").hexdigest() for rel in ("src/run.py", "b.py")})
+    opener, calls = answering(b"grader")
+    m.fetch_grader(tmp_path / "g", opener, saved_copy(tmp_path))
+    m.verify_grader(tmp_path / "g")
+    assert len(calls) == 1 and calls[0].endswith("/b.py")
+
+
+def test_an_extra_file_in_the_saved_folder_never_reaches_the_grader_folder(tmp_path: Path, monkeypatch) -> None:
+    one_grader_file(monkeypatch)
+    saved = saved_copy(tmp_path)
+    (saved / "src" / "json.py").write_text("raise SystemExit", encoding="utf-8")
+    m.fetch_grader(tmp_path / "g", answering()[0], saved)
+    assert [p.name for p in (tmp_path / "g").rglob("*") if p.is_file()] == ["run.py"]
+
+
+def test_nothing_is_saved_when_a_download_fails_its_pin(tmp_path: Path, monkeypatch) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: _Reply(b"tampered"))
+    with pytest.raises(m.GraderError, match="sha256"):
+        m.prepare_grader(tmp_path / "g", True, tmp_path / "saved")
+    assert not (tmp_path / "saved").exists()
+
+
+def test_a_saved_folder_that_cannot_be_written_only_warns(tmp_path: Path, monkeypatch, capsys) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: _Reply(b"grader"))
+    (tmp_path / "saved").write_text("a file, not a folder", encoding="utf-8")
+    m.prepare_grader(tmp_path / "g", True, tmp_path / "saved")
+    m.verify_grader(tmp_path / "g")
+    assert "were not saved" in capsys.readouterr().err
+
+
+def test_fetch_grader_needs_no_key_and_uses_the_saved_copy_while_github_is_busy(tmp_path: Path, monkeypatch,
+                                                                               capsys) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def busy(url: str, timeout: float):
+        raise http_error(503)
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", busy)
+    argv = ["fetch-grader", "--grader-dir", str(tmp_path / "g"), "--saved-dir", str(saved_copy(tmp_path))]
+    assert m.main(argv) == 0
+    assert (tmp_path / "g" / "src" / "run.py").read_bytes() == b"grader"
+    assert capsys.readouterr().out.startswith("grader files ok:")
+    assert m.main(["fetch-grader", "--grader-dir", str(tmp_path / "none"), "--saved-dir", str(tmp_path / "empty")]) == 2
+    assert "error: " in capsys.readouterr().err
+
+
 def test_the_pinned_table_names_the_expected_files() -> None:
     assert m.GRADER_COMMIT == "1a8db93168d5d7870402b7f453160e1c557153c8"
     assert {"src/run.py", "src/utils.py", "src/methods/webjudge_online_mind2web.py", "requirements.txt", "LICENSE"} <= set(m.GRADER_SHA256)

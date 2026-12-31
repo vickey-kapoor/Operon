@@ -161,7 +161,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_mind2web == 'true' }}
-    # The called grade job downloads the run's artifact with gh (actions: read); a caller must grant what a called job asks for.
+    # The called check-grader and grade jobs download artifacts with gh (actions: read); a caller must grant what a called job asks for.
     permissions:
       contents: read
       actions: read

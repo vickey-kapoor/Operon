@@ -492,6 +492,11 @@ async def _begin_run(
         # KAN-358: the run was saved, so it fails with its cause instead of staying "running".
         detail = await fail_started_run(loop if loop is not None else _loop_for_environment(environment), exc)
         raise FrontDoorError(error_for_api(detail), 500) from exc
+    if response.status in TERMINAL:  # no await between the start's return and this look
+        # KAN-676: a stop or a step ended the run while the start was still working. It is not put on screen;
+        # this closes what the start opened after the stop's own cleanup, and frees a parallel run's slot.
+        await _tasks.cleanup_cancelled_run(loop, response.run_id)
+        return response
     try:
         close_apps = getattr(loop.executor, "close_apps_when_done", None) if close_apps_when_done else None
         if close_apps is not None:

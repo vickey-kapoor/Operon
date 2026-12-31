@@ -100,7 +100,7 @@ IMAGE_BYTES = 14_891_811_084
 IMAGE_SHA256 = "14b08aa7ba6c023ecb91d46de8df5de32af4d1d6bd75ea925519caf9677fc8b3"
 IMAGE_FILE = "osworld-v2-ubuntu-x86.qcow2"
 MIN_FREE_GB = 60  # the zip, the unpacked image and the container's writable disk
-MIN_RUN_FREE_GB = 30  # before every run: the assets (ASSET_LIMIT_BYTES at most) and a task's container
+MIN_RUN_FREE_GB = 16  # before every run: the assets (ASSET_LIMIT_BYTES at most) and 10 GB for a task's container
 WORKER_FILE = "worker"  # which session the child leads, so --cleanup can stop it if the parent was killed
 MANIFEST = "manifest.json"
 WORK_FOLDERS = ("raw", "cache", "tmp", "cwd", "operon", "config")  # made new for every run
@@ -129,7 +129,7 @@ CHILD_ENV_ALLOW = (
 _NUMBER_RE = re.compile(r"[0-9]{3}")
 _FOLDER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
-ASSET_LIMIT_BYTES = 20_000_000_000
+ASSET_LIMIT_BYTES = 6_000_000_000  # every task folder at ASSETS_COMMIT together is 4.9 GB
 
 
 class SetupTimeout(RuntimeError):

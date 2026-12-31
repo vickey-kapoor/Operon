@@ -1592,14 +1592,17 @@ def test_running_plan_and_planner_runs_are_their_own_cells() -> None:
     """KAN-516: one cell per arm and per planner model; a report without the fields keeps today's cell."""
     arms = [{}, {"running_plan": True, "planner": ""}, {"running_plan": False, "planner": "claude-opus-5-5"},
             {"running_plan": False, "planner": "claude-sonnet-5-5"},
-            {"planner": "claude-opus-5-5", "hybrid": True, "done_check": True}]
+            {"planner": "claude-opus-5-5", "hybrid": True, "done_check": True}, {"done_proof": True},
+            {"planner": "claude-opus-5-5", "done_proof": True, "done_check": True}]
     rows = [to_rows(prepare(_full_osworld_report(**arm), {}))[0] for arm in arms]
     assert [r["harness_profile"] for r in rows] == [
         "thin", "thin-plan", "thin-planner-claude-opus-5-5", "thin-planner-claude-sonnet-5-5",
-        "thin-hybrid-planner-claude-opus-5-5-donecheck"]
+        "thin-hybrid-planner-claude-opus-5-5-donecheck", "thin-doneproof",
+        "thin-planner-claude-opus-5-5-doneproof-donecheck"]
     assert len({r["key"] for r in rows}) == len(rows)
     assert [(r["config"]["running_plan"], r["config"]["planner"]) for r in rows[:3]] == [
         (False, ""), (True, ""), (False, "claude-opus-5-5")]
+    assert [r["config"]["done_proof"] for r in rows] == [False] * 5 + [True, True]
 
 
 def test_kan_540_a_password_line_run_is_its_own_cell_and_an_old_report_keeps_its_cell() -> None:
@@ -1634,9 +1637,13 @@ def test_the_page_names_every_osworld_switch() -> None:
         "thin-hybrid-planner-claude-sonnet-5-5-donecheck":
             "G \u00b7 thin, with tools and structure, planner Claude Sonnet 5.5, done check",
         "thin-planner-claude-next": "G \u00b7 thin, planner claude-next",
+        "thin-doneproof": "G \u00b7 thin, done proof",
+        "thin-plan-doneproof-donecheck": "G \u00b7 thin, running plan, done proof, done check",
+        "thin-planner-claude-opus-5-5-doneproof": "G \u00b7 thin, planner Claude Opus 5.5, done proof",
         "thin-planner-claude-opus-5-5-100steps-5usd":
             "G \u00b7 thin, planner Claude Opus 5.5 \u00b7 100 steps, $5 a task",
         "thin-password": "G \u00b7 thin, password line",
+        "thin-password-doneproof": "G \u00b7 thin, password line, done proof",
         "thin-password-hybrid-donecheck": "G \u00b7 thin, password line, with tools and structure, done check",
         "thin-password-100steps-5usd": "G \u00b7 thin, password line \u00b7 100 steps, $5 a task",
         "full": "G", "thin-other": "G",

@@ -662,12 +662,12 @@ async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pyte
     monkeypatch.setattr(current_runtime(), "browser_loop", loop)
     monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
 
-    await ws_stream._handle_control({"type": "override", "hint": "go elsewhere"})
+    await ws_stream._handle_control({"type": "override", "run_id": "run-1", "hint": "go elsewhere"})
     assert "error" in events[-1]
     assert queued_hint("run-1") is None
 
     run_control.set_override_hint("run-1", "earlier note")
-    await ws_stream._handle_control({"type": "override", "hint": "again"})
+    await ws_stream._handle_control({"type": "override", "run_id": "run-1", "hint": "again"})
     assert queued_hint("run-1") == "earlier note"
 
     finish.set()

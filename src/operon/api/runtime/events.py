@@ -196,13 +196,12 @@ def _build_step_event(response: RunResponse, row: dict | None, frame_size: tuple
 
 
 def publish_run_completed(run_id: str, run_status: RunStatus) -> None:
-    if _ws_stream.active_run_id() == run_id:  # another run may be on screen
-        _ws_stream.set_active_run(None)
     _ws_stream.publish_event({
         "type": "run_completed",
         "run_id": run_id,
         "status": run_status.value,
     })
+    _ws_stream.run_ended(run_id)  # after the event: the screen may go to another run
 
 
 @dataclass

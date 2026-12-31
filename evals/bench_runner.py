@@ -106,6 +106,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
     "OPERON_GIVE_UP_LINE": "off",
+    "OPERON_DONE_PROOF": "off",  # KAN-541: it changes the prompt and how a run ends; --done-proof turns it on
     "OPERON_STUCK_MODEL": "",  # KAN-574: no step goes to a model the label does not name
     "OPERON_ASK_USER": "off",  # KAN-575: nobody can answer a benchmark's question
     "OPERON_WAIT_BEFORE_GIVING_UP": "off",  # KAN-634: nobody can help a benchmark, and its give-up is its result
@@ -135,16 +136,98 @@ _KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_RO
                                              "browser": {"OPERON_BROWSER_ALLOW_PRIVATE": "true"}}
 
 
+# Saved and printed error texts (KAN-504): the masker matches whole values, so the text is masked before it is cut.
+_WITHHELD = "(withheld: the secrets could not be read to mask this text)"  # secret_text.WITHHELD; a test checks it
+# Operon's secret settings (core.settings.SECRET_VARIABLES; a test checks it), for a runner without Operon.
+_MASKED_SETTINGS = (
+    "ANTHROPIC_API_KEY", "API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "OPENAI_API_KEY",
+    "OPENWEIGHT_API_KEY", "OPERON_BROWSER_EXTRA_HEADERS", "OPERON_PHONE_NOTIFY_URL",
+)
+
+
+def _secret_text() -> Any:
+    """``operon.core.secret_text``, or None. The dashboard import job has no Operon install (only the database driver),
+    but that module imports only the standard library at load time, so it is loaded by file path when the package is
+    not importable."""
+    try:
+        from operon.core import secret_text
+    except ImportError:
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "src" / "operon" / "core" / "secret_text.py"
+        spec = importlib.util.spec_from_file_location("_operon_secret_text", path)
+        if spec is None or spec.loader is None:
+            return None
+        try:
+            secret_text = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(secret_text)
+        except (OSError, ImportError, SyntaxError):
+            return None
+    return secret_text
+
+
+def _environ_values() -> list[str]:
+    """The masked settings' values in this process, also stripped and as comma-separated parts, and each extra
+    browser header's value on its own."""
+    values: list[str] = []
+    for name in _MASKED_SETTINGS:
+        if raw := os.environ.get(name, ""):
+            values.append(raw)
+            parts = (raw.strip(), *(part.strip() for part in raw.split(",")))
+            values += [part for part in parts if part != raw and len(part) >= 6]  # a short part masks ordinary text
+    # The headers are a JSON object; as core.secret_text does, mask each value, decoded (KAN-496).
+    headers: Any = None
+    with contextlib.suppress(ValueError, RecursionError):  # not JSON: only the raw value and its parts
+        headers = json.loads(os.environ.get("OPERON_BROWSER_EXTRA_HEADERS", ""))
+    if isinstance(headers, dict):
+        for value in headers.values():
+            if isinstance(value, str):
+                values += [form for form in (value, value.strip()) if len(form) >= 6]
+    return values
+
+
+def _masked(text: str) -> str:
+    try:
+        from operon.core.secret_text import saved_text
+    except ImportError:
+        module = _secret_text()
+        if module is None:
+            return _WITHHELD
+        return str(module.clean_text(text, module.build_needles(_environ_values())))
+    return saved_text(text)
+
+
+def cut_text(text: str, limit: int, *, tail: bool = False) -> str:
+    """The first ``limit`` characters (the last, with ``tail``) of ``text`` after ALL of it is masked: stored and
+    configured secrets and secret shapes. Never raises; if it cannot be masked, it is withheld."""
+    try:
+        masked = _masked(text)
+    except Exception:  # fail closed: callers are except handlers, and the raw text must not get out
+        masked = _WITHHELD
+    return masked[-limit:] if tail else masked[:limit]
+
+
+def error_text(exc: BaseException, limit: int = 300) -> str:
+    """``"TypeName: message"`` masked and cut to ``limit``. The type name stays when the message is withheld."""
+    try:
+        message = cut_text(str(exc), limit)
+    except Exception:  # an exception whose str() raises
+        message = _WITHHELD
+    return f"{type(exc).__name__}: {message}"[:limit]
+
+
 def current_gemini_model(name: str) -> str:
     """The model a run asking for ``name`` really gets (KAN-510). Every runner applies it where it reads its model
     argument, so the environment, the report's model id and label, and the default-model checks name that model."""
     return GEMINI_ALIASES.get(name, name)
 
 
-def planning_settings(running_plan: bool, planner: str) -> dict[str, str]:
-    """OSWorld's two planning switches (KAN-516) as settings that win over the shared ones; empty when both are off.
-    ``planner`` is a PLANNER_MODELS id."""
+def planning_settings(running_plan: bool, planner: str, done_proof: bool = False) -> dict[str, str]:
+    """OSWorld's planning switches (KAN-516) and free proof check (KAN-541) as settings that win over the shared ones;
+    empty when all are off. ``planner`` is a PLANNER_MODELS id."""
     settings = {"OPERON_RUNNING_PLAN": "on"} if running_plan else {}
+    if done_proof:
+        settings["OPERON_DONE_PROOF"] = "on"
     if planner:
         settings |= {"OPERON_SUBTASK_PLANNER": "on", "OPERON_SUBTASK_PLANNER_MODEL": planner}
     return settings
@@ -195,7 +278,7 @@ class BenchSpec:
     desktop_min_bytes: int  # the smallest screenshot that counts as a drawn desktop
     hybrid: bool  # has --hybrid, and "hybrid" in its report
     none_reset_is_error: bool  # reset returning None means it failed
-    planning: bool = False  # has --running-plan and --planner, and "running_plan" and "planner" in its report
+    planning: bool = False  # has --running-plan, --planner and --done-proof, and their three fields in its report
     client_password: str = ""  # the task VM's public password: the task ends with PASSWORD_LINE, "password_line" in the report
 
 
@@ -1380,7 +1463,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             operon_s = spent_s
         elif phase == "evaluate":
             grade_s = spent_s
-        error = f"{type(exc).__name__}: {exc}"[:300]
+        error = error_text(exc)
         note = f"{phase} error: {error}"
         score = 0.0
         if ran and not log:
@@ -1453,9 +1536,9 @@ def add_list_flag(parser: argparse.ArgumentParser) -> None:
 
 def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_help: str,
                   job_minutes_help: str, task_cap_flag: bool = True) -> None:
-    """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan`` and
-    ``--planner`` only if the spec has them. ``task_cap_flag`` off is for a runner with its own reserve rule, which
-    gets no ``--max-task-cost-usd``."""
+    """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan``,
+    ``--planner`` and ``--done-proof`` only if the spec has them. ``task_cap_flag`` off is for a runner with its own
+    reserve rule, which gets no ``--max-task-cost-usd``."""
     parser.add_argument("--limit", type=int, default=0, help=limit_help)
     parser.add_argument("--only", default="", help="run only the task whose id starts with this")
     parser.add_argument("--max-steps", type=int, default=50)
@@ -1479,6 +1562,9 @@ def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_hel
     if spec.planning:
         parser.add_argument("--running-plan", choices=("on", "off"), default="off",
                             help="OPERON_RUNNING_PLAN: the screen model keeps its own plan (KAN-388)")
+        parser.add_argument("--done-proof", choices=("on", "off"), default="off",
+                            help="OPERON_DONE_PROOF: the model says which step shows each part, and a free check of its "
+                            "done may send it back (KAN-332)")
         parser.add_argument("--planner", default="", help="planner model over the screen model, OPERON_SUBTASK_PLANNER "
                             "(" + ", ".join(PLANNER_MODELS) + "); empty = none. Spends Anthropic credits and needs "
                             "ANTHROPIC_API_KEY: needs Vickey's OK")
@@ -1569,17 +1655,20 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         hybrid = spec.hybrid and args.hybrid == "on"
         running_plan = spec.planning and args.running_plan == "on"
         planner = args.planner if spec.planning else ""
+        done_proof = spec.planning and args.done_proof == "on"
         name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
                   "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   **({"hybrid": hybrid} if spec.hybrid else {}),
-                  **({"running_plan": running_plan, "planner": planner} if spec.planning else {}),
+                  **({"running_plan": running_plan, "planner": planner, "done_proof": done_proof}
+                     if spec.planning else {}),
                   **({"password_line": True} if spec.client_password else {}),
                   "label": f"{name} · {spec.title}" + (" · hybrid" if hybrid else "")
                   + (" · running plan" if running_plan else "")
                   + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")
+                  + (" · done proof" if done_proof else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
@@ -1611,7 +1700,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                 try:
                     result = run_task(env, task, runs_root=runs_root, logs_dir=str(out / f"{spec.prog}-logs"))
                 except Exception as exc:  # keep going with the next task
-                    error = f"{type(exc).__name__}: {exc}"[:300]
+                    error = error_text(exc)
                     result = error_result(task, f"setup error: {error}", error,
                                           seconds=round(time.monotonic() - started))
                     result["timing"] = task_timing(None, [], started=wall, setup_s=time.monotonic() - started,

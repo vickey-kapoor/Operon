@@ -53,6 +53,7 @@ from evals.bench_runner import (
     cost_cap,
     cost_text,
     current_gemini_model,
+    error_text,
     find_run_since,
     lost_stop,
     lost_words,
@@ -526,7 +527,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             run_id = parse_run_id(out_text + err_text)
             timed_out = True
         except Exception as exc:  # one task's failure must not stop the others
-            error = scrub(f"{type(exc).__name__}: {exc}")[:300]
+            error = scrub(error_text(exc, sys.maxsize))[:300]
         ended, grade_s = time.time(), None
         write_task_log(str(out / "logs"), task_id, f"timed_out={timed_out} error={error}",
                        scrub(out_text), scrub(err_text), began)
@@ -537,7 +538,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         why = broke_off(None if hit else exit_code, timed_out, run_status)
         capped = bool(hit) and run_status not in ENDED_BY_ITSELF
         if why and not error:
-            error = f"{why}: {scrub(m.stderr_tail(err_text or out_text))}" if exit_code else why
+            error = f"{why}: {m.stderr_tail(err_text or out_text, hide=scrub)}" if exit_code else why
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)

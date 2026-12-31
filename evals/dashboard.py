@@ -70,6 +70,7 @@ from evals import osworld_v2
 from evals import scorecard as free_scorecard
 from evals.bench_runner import (
     _amount,
+    _secret_text,
     clean_lost,
     clean_prices,
     clean_timing,
@@ -517,18 +518,21 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     config = {
         "backend": "computer_use",
         "model": profile or report.get("model_id") or OSWORLD_DEFAULT_MODEL,
-        # A password-line (KAN-540), done-check, hybrid (KAN-276), running-plan or planner (KAN-516, one per planner
-        # model) run is its own cell: it must not be compared with, or replace, a plain thin run.
+        # A password-line (KAN-540), done-check, done-proof (KAN-541), hybrid (KAN-276), running-plan or planner
+        # (KAN-516, one per planner model) run is its own cell: it must not be compared with, or replace, a plain
+        # thin run.
         "harness_profile": (report.get("harness") or "thin") + ("-password" if report.get("password_line") else "")
         + ("-hybrid" if report.get("hybrid") else "")
         + ("-plan" if report.get("running_plan") else "")
         + (f"-planner-{report['planner']}" if report.get("planner") else "")
+        + ("-doneproof" if report.get("done_proof") else "")
         + ("-donecheck" if report.get("done_check") else ""),
         "done_check": bool(report.get("done_check")),
         "hybrid": bool(report.get("hybrid")),
         "password_line": bool(report.get("password_line")),
         "running_plan": bool(report.get("running_plan")),
         "planner": str(report.get("planner") or ""),
+        "done_proof": bool(report.get("done_proof")),
         "label": report.get("label"),
         **({"model_profile": profile} if profile else {}),
         # KAN-259: the Operon version next to the commit; reports from before it have none.
@@ -1031,27 +1035,6 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
 def parse_started_at(stamp: str) -> datetime:
     """live_bench stamps look like ``20261024T012945Z`` (UTC)."""
     return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-
-
-def _secret_text() -> Any:
-    """``operon.core.secret_text``, or None. The dashboard import job has no Operon install (only the database driver),
-    but that module imports only the standard library at load time, so it is loaded by file path when the package is
-    not importable."""
-    try:
-        from operon.core import secret_text
-    except ImportError:
-        import importlib.util
-
-        path = Path(__file__).resolve().parents[1] / "src" / "operon" / "core" / "secret_text.py"
-        spec = importlib.util.spec_from_file_location("_operon_secret_text", path)
-        if spec is None or spec.loader is None:
-            return None
-        try:
-            secret_text = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(secret_text)
-        except (OSError, ImportError, SyntaxError):
-            return None
-    return secret_text
 
 
 def _secret_errors() -> tuple[type[Exception], ...]:

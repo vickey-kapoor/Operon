@@ -46,6 +46,7 @@ from evals.bench_runner import (
     benchmark_env,
     check_model_flags,
     cost_text,
+    cut_text,
     desktop_env,
     pick_tasks,
     planning_settings,
@@ -182,7 +183,7 @@ def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
     response.raise_for_status()
     reply = response.json()
     if not isinstance(reply, dict) or reply.get("status") == "error" or reply.get("returncode", 0) != 0:
-        raise RuntimeError(f"the probe failed on the VM: {str(reply)[:200]}")
+        raise RuntimeError(f"the probe failed on the VM: {cut_text(str(reply), 200)}")
     state = json.loads(reply["output"])
     if state.get("windows_error"):
         raise RuntimeError(f"cannot list the windows on the VM (wmctrl -l): {state['windows_error']}")
@@ -260,7 +261,7 @@ def step_video(run_dir: Path, target: Path, task_id: str, verdict: str, python: 
                    capture_output=True, text=True, timeout=RENDER_TIMEOUT_S)
         if done.returncode == 0 and target.is_file():
             return True
-        why = (done.stderr or done.stdout or "").strip()[-200:]
+        why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
     except Exception as exc:
         why = f"{type(exc).__name__}: {exc}"
     print(f"::warning::no step video for {task_id}: {why}", flush=True)
@@ -652,6 +653,8 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         parser.error("the sanity test has no done check; drop --done-check on. Nothing ran.")
     if args.running_plan == "on":
         parser.error("the sanity test has no running plan arm; drop --running-plan on. Nothing ran.")
+    if args.done_proof == "on":
+        parser.error("the sanity test has no done proof arm; drop --done-proof on. Nothing ran.")
     if args.planner and args.planner not in PLANNERS:
         parser.error(f"--planner is none or {' or '.join(PLANNERS)}. Nothing ran.")
     if args.planner and not os.environ.get("ANTHROPIC_API_KEY", "").strip():

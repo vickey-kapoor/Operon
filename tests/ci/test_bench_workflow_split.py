@@ -91,7 +91,7 @@ def test_osworld_bench_holds_only_osworld() -> None:
     assert wf["name"] == "Run OSWorld test tasks (own VM)"
     assert set(wf["jobs"]) == {"check", "start-vm", "bench", "cancel-if-start-failed", "stop-vm", "publish-videos"}
     both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner",
-            "dry_run"}
+            "done_proof", "dry_run"}
     dispatch = wf[True]["workflow_dispatch"]["inputs"]
     called = wf[True]["workflow_call"]
     # KAN-507: the per-task cap is for a run started by hand; no batch cell has it.
@@ -236,6 +236,7 @@ def test_each_vm_job_waits_for_the_check_only_and_runs_main(file: str, job: str)
     assert not any(s.get("name") == "Check the inputs" for s in spec["steps"])  # the free check job gates it
     # Only OSWorld has the hybrid, running plan and planner switches and the batch cells' artifact names.
     assert ("RUNNING_PLAN" in json.dumps(spec)) is ("PLANNER" in json.dumps(spec)) is (file == OSWORLD)
+    assert ("DONE_PROOF" in json.dumps(spec)) is (file == OSWORLD)
     assert ("HYBRID" in json.dumps(spec)) is ("artifact_suffix" in json.dumps(spec)) is (file == OSWORLD)
 
 
@@ -371,7 +372,8 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     env = _wf(file)["jobs"]["check"]["env"]
     expected = {"LIMIT": "limit", "ONLY": "only", "MAX_COST": "max_cost_usd", "MAX_STEPS": "max_steps",
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
-    expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
+    expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner",
+                                "DONE_PROOF": "done_proof"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
                      "waa-bench.yml": {"TASK": "task"},
                      FULL: {"PART": "part", "MAX_MINUTES": "max_minutes", "MACHINES": "machines"}}[file])
     if file == FULL:

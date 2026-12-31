@@ -3136,7 +3136,7 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "perception", self.perception_service)
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3175,7 +3175,7 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
-        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
+        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
             ctx.state.running_plan = plan
@@ -5959,25 +5959,19 @@ class AgentLoop:
         state.artifact_paths.append(video_str)
         await self.run_store.save_state(state)
 
-    def _resolve_model_debug_artifacts(
-        self,
-        run_id: str,
-        step_index: int,
-        stage_name: str,
-        service,
-    ) -> ModelDebugArtifacts:
+    def _resolve_model_debug_artifacts(self, run_id: str, step_index: int, service) -> ModelDebugArtifacts:
         debug_artifacts = self._latest_debug_artifacts(service)
         if debug_artifacts is not None:
             return debug_artifacts
 
-        # The service wrote no artifacts of its own: name the files in this run's real
-        # step directory (where before.png goes), not a path relative to the cwd.
+        # The service made no model call: a GPT action the person approved, whose backend saves only its decision,
+        # in model_parsed.json (KAN-485). Name the files in this run's real step directory (where before.png goes),
+        # not a path relative to the cwd.
         step_dir = Path(self._before_artifact_path(run_id, step_index)).parent
         return ModelDebugArtifacts(
-            prompt_artifact_path=str(step_dir / f"{stage_name}_prompt.txt"),
-            raw_response_artifact_path=str(step_dir / f"{stage_name}_raw.txt"),
-            parsed_artifact_path=str(step_dir / ("policy_decision.json" if stage_name == "policy" else "verification_result.json" if stage_name == "verification" else "perception_parsed.json")),
-            diagnostics_artifact_path=str(step_dir / f"{stage_name}_diagnostics.json") if stage_name in {"perception", "verification"} else None,
+            prompt_artifact_path=str(step_dir / "model_prompt.json"),
+            raw_response_artifact_path=str(step_dir / "model_raw.json"),
+            parsed_artifact_path=str(step_dir / "model_parsed.json"),
         )
 
     @staticmethod

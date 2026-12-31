@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import hashlib
 import http.client
 import json
@@ -868,6 +869,49 @@ def test_a_failed_grading_keeps_what_it_spent(tmp_path: Path, monkeypatch, capsy
     data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)
     assert data["graded"] is False and data["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
     assert data["grader_cost_usd"] == pytest.approx(2 * m.GRADER_ATTEMPTS * ONE_CALL_USD)
+
+
+def full_disk(monkeypatch, hit) -> None:
+    """Every write that ``hit(path, text)`` picks leaves half the text behind and raises, as on a full disk."""
+    real = Path.write_text
+
+    def write(self, text, *args, **kwargs):
+        if hit(self, text):
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+
+
+def test_kan_673_grades_are_printed_when_the_graded_report_cannot_be_saved(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1", "nolabel1"])
+    full_disk(monkeypatch, lambda path, text: path.parent == report.parent and '"graded": true' in text)
+    assert grade(tmp_path, report, traj, grader, capsys) == 3
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["graded"] is False and "score" not in data["results"][0]
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the graded report could not be saved; the grades follow")
+    kept = json.loads(lines[at + 1])
+    assert kept["grades"] == {"pass1": 1, "fail1": 0, "nolabel1": None}
+    assert "grader_usage" in kept and "grader_cost_usd" in kept
+    assert "error: " in seen.err and "No space left" in seen.err
+    assert KEY not in seen.out + seen.err
+
+
+def test_kan_673_spend_is_printed_when_a_failed_grading_cannot_save_it(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("FAKE_CRASH", "1")
+    full_disk(monkeypatch, lambda path, text: path.parent == tmp_path and '"grader_usage"' in text)
+    data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)  # reads the report as JSON
+    assert data["graded"] is False and "grader_usage" not in data
+    seen = capsys.readouterr()
+    lines = seen.out.splitlines()
+    at = lines.index("the report could not be saved; the grader's spend follows")
+    assert json.loads(lines[at + 1])["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
+    assert KEY not in seen.out + seen.err
 
 
 @pytest.mark.parametrize(("first", "complete"), [("timeout", False), ("drop", False), ("500", True),

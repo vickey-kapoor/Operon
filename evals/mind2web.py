@@ -1095,6 +1095,19 @@ def drop_grades(report: dict[str, Any]) -> None:
     report["summary"] = summarize(results)
 
 
+def save_graded(report_path: Path, report: dict[str, Any], lost: str, keep: dict[str, Any]) -> bool:
+    """Save ``report`` whole. If that fails (a full disk), the old one stays and ``keep``, which was paid for, is
+    printed to the log instead (KAN-673)."""
+    try:
+        write_atomically(report_path, json.dumps(report, indent=1))
+        return True
+    except OSError as exc:
+        print(lost)
+        print(json.dumps(keep, separators=(",", ":")))
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+
+
 def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
               run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     report_path = Path(args.report)
@@ -1107,7 +1120,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         if not isinstance(report, dict) or report.get("benchmark") != BENCHMARK:
             raise ValueError("it is not an Online-Mind2Web report")
         drop_grades(report)
-        report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        write_atomically(report_path, json.dumps(report, indent=1))
     except Exception as exc:
         report_path.unlink(missing_ok=True)
         print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
@@ -1188,7 +1201,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             spend = grader_spend(grader_usage_path(stage / "out"), gaps)
             if spend["grader_usage"]["calls"]:  # a failed grading still spent money
                 report.update(spend)
-                report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+                save_graded(report_path, report, "the report could not be saved; the grader's spend follows", spend)
             return 3
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -1208,7 +1221,10 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         report["grader"]["call_change"] = GPT_6_CALL_CHANGE
     report.update(spend)
     report["summary"] = summarize(results, graded=True)
-    report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    grades = {str(r.get("task_id")): None if r.get("ungraded") else r.get("score") for r in results}
+    if not save_graded(report_path, report, "the graded report could not be saved; the grades follow",
+                       {"grades": grades, **spend}):
+        return 3
     s = report["summary"]
     rate = "no score" if s["success_rate"] is None else f"{s['success_rate']:.1%}"
     print(f"graded {s['tasks']} tasks: {s['passed']} passed ({rate}), ungraded {len(s['ungraded'])}")

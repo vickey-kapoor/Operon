@@ -842,3 +842,96 @@ def test_a_takeover_400_without_a_reason_is_bad_input(tmp_path, reply):
     with pytest.raises(ValueError) as caught:
         _send_input(tmp_path, lambda request: httpx.Response(400, **reply))
     assert type(caught.value) is ValueError and str(caught.value) == "bad input"
+
+
+# ── a screenshot the guest cannot read (KAN-674) ────────────────
+
+
+class CountingGuestExecutor(FakeGuestExecutor):
+    """Each capture writes its own file."""
+
+    def __init__(self, tmp: Path) -> None:
+        super().__init__(tmp)
+        self.captured: list[Path] = []
+
+    async def capture(self) -> CaptureFrame:
+        path = self.tmp / f"guest_frame_{len(self.captured)}.png"
+        path.write_bytes(PNG)
+        self.captured.append(path)
+        return CaptureFrame(artifact_path=str(path), width=1280, height=800, visual_velocity=0.01)
+
+
+def _unreadable_guest(tmp_path, monkeypatch, failures):
+    """The guest's screenshot reads fail ``failures`` times (None: always). No pause is slept."""
+    guest = CountingGuestExecutor(tmp_path)
+    remote = RemoteDesktopExecutor(
+        "http://guest", TOKEN, artifact_dir=tmp_path / "host",
+        transport=httpx.ASGITransport(app=create_guest_app(guest, TOKEN)),
+    )
+    read_bytes = Path.read_bytes
+    reads: list[Path] = []
+
+    def flaky(path):
+        if path in guest.captured:
+            reads.append(path)
+            if failures is None or len(reads) <= failures:
+                raise PermissionError(13, "Permission denied", str(path))
+        return read_bytes(path)
+
+    async def no_pause(seconds):
+        return None
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    monkeypatch.setattr(asyncio, "sleep", no_pause)
+    return remote, guest
+
+
+def test_a_screenshot_read_that_fails_once_is_tried_again(tmp_path, monkeypatch):
+    remote, guest = _unreadable_guest(tmp_path, monkeypatch, failures=1)
+    frame = asyncio.run(remote.capture())
+    assert Path(frame.artifact_path).read_bytes() == PNG
+    assert len(guest.captured) == 1
+
+
+def test_a_screenshot_read_that_keeps_failing_names_the_cause(tmp_path, monkeypatch):
+    remote, guest = _unreadable_guest(tmp_path, monkeypatch, failures=None)
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(remote.capture())
+    assert "The screenshot could not be read: PermissionError: Permission denied" in str(info.value)
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert len(guest.captured) == 3
+    assert not any(path.exists() for path in guest.captured)
+
+
+def test_a_screenshot_unreadable_for_one_capture_is_taken_again(tmp_path, monkeypatch):
+    # Six reads are all one capture makes: the first and one after each wait.
+    remote, guest = _unreadable_guest(tmp_path, monkeypatch, failures=6)
+    frame = asyncio.run(remote.capture())
+    assert Path(frame.artifact_path).read_bytes() == PNG
+    assert len(guest.captured) == 2
+    assert not any(path.exists() for path in guest.captured)
+
+
+def _failing_capture(tmp_path, monkeypatch, **body):
+    async def no_pause(seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_pause)
+    transport = httpx.MockTransport(lambda request: httpx.Response(500, **body))
+    return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+
+
+@pytest.mark.parametrize("body", [{"text": "boom"}, {"json": {"detail": 5}}, {"json": ["boom"]}])
+def test_a_capture_500_without_a_text_detail_keeps_its_message(tmp_path, monkeypatch, body):
+    remote = _failing_capture(tmp_path, monkeypatch, **body)
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(remote.capture())
+    assert str(info.value) == f"guest agent at http://guest failed on /capture: {info.value.__cause__}"
+
+
+def test_a_capture_error_detail_is_masked(tmp_path, monkeypatch):
+    remote = _failing_capture(tmp_path, monkeypatch, json={"detail": "cannot read hunter2-secret"})
+    remote._secrets_used[""] = {"hunter2-secret"}
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(remote.capture())
+    assert "cannot read" in str(info.value) and "hunter2-secret" not in str(info.value)

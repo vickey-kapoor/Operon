@@ -32,15 +32,20 @@ Approve), `~/.operon` and a local `.env`.
     and Fable where they apply, starts the gate or merges by hand where `docs/merging.md` allows it, parks the PR when a
     review limit is reached, and moves the story to Done after the merge. Problems go back only after the PR is a draft again
     (`docs/merging.md`, "Who does it").
-  - **The label hands the work over (KAN-670).** An open draft PR with the label `ready-to-check` is waiting for Operon reviewer:
+  - **The label hands the work over (KAN-670).** An open PR with the label `ready-to-check` is in Operon reviewer's hands, from the handover until it is
+    merged. (Dependabot's PRs carry no label: `docs/local-playbook.md`, "Dependabot".)
     - The build session adds the label last, when the checks are green on the head and the handover note names that head. If it has to push again
       while the label is on, it takes the label off first and hands over again once the new head is green.
-    - Operon reviewer takes the label off when it sends problems back, marks the PR ready or parks it, never before, so a check that stops halfway stays on
-      the list. It checks the head the note names; if the PR has a newer head, it takes the label off and says so on the PR.
+    - Operon reviewer takes the label off in three cases only: it sends problems back, it parks the PR, or the head is newer than the one the handover note
+      names (a merge of main by the gate itself does not count). A newer head is sent back like a problem: a draft again, and a message to the Operon coder chat.
+      The label stays on when the PR is marked ready, so a check that stops halfway, before or after that, stays on the list.
     - A label wakes nobody by itself. So the Operon coder chat also sends the reviewer one line, "look: PR <link>". That line is only the wake-up: the
       story, the commit and the notes are on the PR.
-    - Each time Operon reviewer is woken for any reason, it lists every open PR with the label, oldest first, so a lost line only delays a PR:
+    - Only the Operon reviewer project chat reads the list, never a check session: when a "look" line comes, and when one of its check sessions reports. So a lost
+      line only delays a PR. A PR that fixes a broken main goes first (`docs/local-playbook.md`, "Broken main"), then the oldest:
       `gh api "repos/vickey-kapoor/Operon/issues?labels=ready-to-check&state=open&sort=created&direction=asc&per_page=100" --jq '.[] | "\(.number) \(.title)"'`
+    - Before it starts a check session, the chat comments `Check started: <full head sha>` on the PR. If that line is already there for the head, the PR has
+      a session, which keeps it until the merge: the chat starts another only when it sees that one has stopped or failed, and says so in a new line.
     - The label is a list, not a check: the gate does not read it, and it replaces no check, review or comment.
   - **Operon reviewer never changes a PR's files**, not even a typo: it pushes no commit, and every fix goes back to the coder. It still does its own part
     on the PR: comments, labels, draft or ready, the description lines the rules give it, and the merge.
@@ -97,13 +102,13 @@ Approve), `~/.operon` and a local `.env`.
   - The queue is the approved jobs the planning project or Vickey sent, in their order; it wins over the Jira search in
     `docs/local-playbook.md`, step 1, but the approval checks there apply to every queued job. A job can start when it is approved, still
     To Do and what it depends on has merged. Good reasons to wait: five builds are running, `auto-work-paused` is open, main is
-    broken, or a running build touches the same code. If only that job is held up, start the next one that can go.
+    broken, or a running build or an open PR touches the same code. If only that job is held up, start the next one that can go.
   - If the queue is empty, the chat tells the planning project in the same turn. No timer does any of this.
   - Aim: the typical wait from a merge (GitHub) to the next start (a story's move to In Progress) is under 15 minutes.
 - At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
   from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count.
   A PR waiting for Operon reviewer, or being checked by it, does not count either (KAN-670): a job counts only while a build session is working on it, and
-  that includes fixing what the reviewer sent back. Bugs are filed in Jira with the `tech-debt`
+  that includes fixing what the reviewer sent back. A fix never goes over the five: it takes the next free place, before any new story. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.

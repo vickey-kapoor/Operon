@@ -24,7 +24,7 @@ The only exceptions are the builds the planning project ships itself (`docs/CLAU
   `ready-to-check` on the PR: that is how Operon reviewer finds it (`docs/CLAUDE-CODE-REFERENCE.md`, "The label hands the work over").
 - **The check session (Operon reviewer)** is a new session that did not build the job. It checks the draft against the story, then does
   step 6 and the merge, as `docs/merging.md` says ("Who does it").
-- **Problems found** go back to the build session, on the same PR, all in one list in round 1. The check session never pushes a fix. The PR is turned back to a draft before the fix is pushed, or
+- **Problems found** go back to the build session, on the same PR. What the check session finds itself goes in one list in round 1. The check session never pushes a fix. The PR is turned back to a draft before the fix is pushed, or
   the gate may merge the fix unseen. The builder looks at that before each push, and turns the PR to a draft itself if it is still ready.
 - **A big or unclear job gets its own planning session first**: it needs more than one PR, or the story leaves a design choice
   open. That session writes no code. It puts the plan in a Jira comment on the story and stops; the build session starts from it.

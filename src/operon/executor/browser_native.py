@@ -96,8 +96,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# KAN-356: WebRTC would otherwise send UDP around the guard proxy.
-_WEBRTC_ARG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+# KAN-356: WebRTC would otherwise send UDP around the guard proxy. The headless shell (batch) obeys only the
+# first spelling, full Chromium (observable) only the second.
+_WEBRTC_ARGS = (
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
 
 # Windows-only: pass to subprocess.run/Popen so the spawned process does NOT
 # allocate a conhost.exe console window — that flash steals focus from the
@@ -182,6 +186,26 @@ _NO_PICTURE_WAIT_S = 0.5
 _SHUTDOWN_CLOSE_LIMIT_S = 30.0
 # Once shutdown gave up on a close, each of its remaining steps gets this long, so the process can still exit.
 _SHUTDOWN_STEP_LIMIT_S = 5.0
+
+
+def _clean_har(recorded: Path) -> None:
+    """Save a recorded ``<run>.har.unclean`` as ``<run>.har`` without the Proxy-Authorization request headers,
+    which hold the guard proxy's password (KAN-356). A file that cannot be cleaned is deleted."""
+    try:
+        har = json.loads(recorded.read_bytes())
+        for entry in har["log"]["entries"]:
+            headers = entry["request"]["headers"]
+            headers[:] = [h for h in headers if h["name"].lower() != "proxy-authorization"]
+        # backslashreplace: a lone surrogate goes back to the \udxxx escape it was read from.
+        recorded.write_text(
+            json.dumps(har, ensure_ascii=False, indent=2), encoding="utf-8", errors="backslashreplace"
+        )
+        recorded.replace(recorded.with_suffix(""))
+    except FileNotFoundError:
+        return  # the browser wrote none
+    except Exception:
+        logger.error("Could not remove the proxy password from %s: the HAR is deleted", recorded, exc_info=True)
+        recorded.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -318,6 +342,8 @@ class NativeBrowserExecutor(Executor):
         # domains after an earlier child), or None to go on.
         self.batch_child_check: Callable[[AgentAction], Awaitable[str | None]] | None = None
         self._sessions: dict[str, _BrowserSession] = {}
+        # The HAR each open context records, cleaned once the context closes (KAN-356).
+        self._har_files: dict[BrowserContext, Path] = {}
         # Serializes opening and closing sessions: a run that starts while the
         # previous run's browser is still closing otherwise hangs its launch.
         self._session_lock = asyncio.Lock()
@@ -448,15 +474,15 @@ class NativeBrowserExecutor(Executor):
         propagates otherwise. Skip anything that was never created.
         """
         cancelled: BaseException | None = None
-        for name, part, method in (
-            ("context", context, "close"),
-            ("browser", browser, "close"),
-            ("playwright", playwright, "stop"),
+        for name, part, close in (
+            ("context", context, lambda: self._close_context(context)),
+            ("browser", browser, lambda: browser.close()),
+            ("playwright", playwright, lambda: playwright.stop()),
         ):
             if part is None:
                 continue
             try:
-                await getattr(part, method)()
+                await close()
             except Exception:
                 logger.debug("a failed start could not close its %s", name, exc_info=True)
             except BaseException as exc:
@@ -1715,7 +1741,7 @@ class NativeBrowserExecutor(Executor):
             "--remote-debugging-port=9222",
             "--no-first-run",
             "--no-default-browser-check",
-            _WEBRTC_ARG,
+            *_WEBRTC_ARGS,
         ]
 
     def _take_profile(self, run_id: str) -> tuple[Path, ProfileLock] | None:
@@ -1767,6 +1793,7 @@ class NativeBrowserExecutor(Executor):
                 proxy=await self._browser_proxy(),
                 **context_kwargs,
             )
+            self._note_har(context, context_kwargs)
             page = context.pages[0] if context.pages else await context.new_page()
             await self._sign_in_to_proxy(context, page)
             self._attach_page_listeners(page, run_id)
@@ -1844,6 +1871,7 @@ class NativeBrowserExecutor(Executor):
         context = None
         try:
             context = await obs_browser.new_context(**context_kwargs)
+            self._note_har(context, context_kwargs)
             page = await context.new_page()
             await self._sign_in_to_proxy(context, page)
             self._attach_page_listeners(page, run_id)
@@ -1902,7 +1930,7 @@ class NativeBrowserExecutor(Executor):
             launch_args = [
                 f"--window-size={self._viewport_width},{self._viewport_height}",
                 "--window-position=0,0",
-                _WEBRTC_ARG,
+                *_WEBRTC_ARGS,
             ]
             context_kwargs, video_dir = self._context_kwargs(run_id)
             profile = self._take_profile(run_id)
@@ -1917,6 +1945,7 @@ class NativeBrowserExecutor(Executor):
                     proxy=await self._browser_proxy(),
                     **context_kwargs,
                 )
+                self._note_har(context, context_kwargs)
             if context is None:
                 browser = await playwright.chromium.launch(
                     headless=launch_headless,
@@ -1924,6 +1953,7 @@ class NativeBrowserExecutor(Executor):
                     proxy=await self._browser_proxy(),
                 )
                 context = await browser.new_context(**context_kwargs)
+                self._note_har(context, context_kwargs)
                 page = await context.new_page()
             else:
                 page = context.pages[0] if context.pages else await context.new_page()
@@ -2400,7 +2430,8 @@ class NativeBrowserExecutor(Executor):
             context_kwargs["extra_http_headers"] = dict(headers)
         har_path = self._har_path(run_id)
         if har_path is not None:
-            context_kwargs["record_har_path"] = str(har_path)
+            # Recorded under another name: only the cleaned file gets the .har one.
+            context_kwargs["record_har_path"] = f"{har_path}.unclean"
             # "embed" and not "omit": "omit" also leaves out the text of what a request posted (KAN-496).
             context_kwargs["record_har_content"] = "embed"
             # Every request but the proxy sign-in, which is Operon's own and no part of the run.
@@ -2430,6 +2461,19 @@ class NativeBrowserExecutor(Executor):
             )
             return None
         return Path(f"{safe_run_dir(folder, run_id)}.har")
+
+    def _note_har(self, context: BrowserContext, context_kwargs: dict) -> None:
+        if "record_har_path" in context_kwargs:
+            self._har_files[context] = Path(context_kwargs["record_har_path"])
+
+    async def _close_context(self, context: BrowserContext) -> None:
+        """Close a context, which writes its HAR, and clean that file even when the close fails."""
+        try:
+            await context.close()
+        finally:
+            recorded = getattr(self, "_har_files", {}).pop(context, None)
+            if recorded is not None:
+                await asyncio.to_thread(_clean_har, recorded)
 
     async def _stop_live_view(self) -> None:
         """Stop the screencast once an observable run's page closes, so its last frame
@@ -2497,7 +2541,7 @@ class NativeBrowserExecutor(Executor):
             # Only close our task page (an ordinary error is ignored; a cancellation still runs the rest).
             await step(close_page())
         else:
-            await step(session.context.close())
+            await step(self._close_context(session.context))
         # An observable run on the profile has a Chromium of its own, like a batch run (KAN-573).
         if not observable or session.profile_lock is not None:
             if session.browser is not None:

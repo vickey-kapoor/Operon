@@ -40,7 +40,7 @@ def test_the_context_records_the_har_and_sends_the_headers(executor, tmp_path, m
     monkeypatch.setenv("OPERON_BROWSER_HAR_DIR", str(tmp_path / "har"))
     monkeypatch.setenv("OPERON_BROWSER_EXTRA_HEADERS", json.dumps({"X-Login": LOGIN}))
     kwargs, _ = executor._context_kwargs("run-1")
-    assert Path(kwargs["record_har_path"]) == (tmp_path / "har").resolve() / "run-1.har"
+    assert Path(kwargs["record_har_path"]) == (tmp_path / "har").resolve() / "run-1.har.unclean"
     assert kwargs["record_har_content"] == "embed"  # "omit" leaves out posted text
     assert kwargs["extra_http_headers"] == {"X-Login": LOGIN}
     assert (tmp_path / "har").is_dir()
@@ -292,3 +292,47 @@ async def test_a_normal_close_frees_the_profile_lock(executor):
     executor._sessions["run-1"] = _session(profile_lock=lock)
     await executor.aclose()
     lock.release.assert_called_once_with()
+
+
+def _recording_session(executor, recorded: Path, content: str | None, error: Exception | None = None):
+    """A session whose context writes ``content`` to its HAR when closed, as Playwright does."""
+
+    async def close() -> None:
+        if content is not None:
+            recorded.write_text(content, encoding="utf-8")
+        if error is not None:
+            raise error
+
+    session = _session(context_close=close)
+    executor._note_har(session.context, {"record_har_path": str(recorded)})
+    return session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, RuntimeError("close failed")])
+async def test_the_proxy_password_is_taken_out_of_the_har(executor, tmp_path, error):
+    kept = [{"name": "Accept", "value": "text/html"}]
+    sent = [*kept, {"name": "Proxy-Authorization", "value": "Basic fake"}, {"name": "proxy-authorization", "value": "x"}]
+    har = {"log": {"entries": [{"request": {"headers": sent, "url": "http://a/"}, "note": "caf\u00e9 \ud800"}]}}
+    executor._sessions["run-1"] = _recording_session(executor, tmp_path / "run-1.har.unclean", json.dumps(har), error)
+    await executor.aclose()
+    har["log"]["entries"][0]["request"]["headers"] = kept
+    assert json.loads((tmp_path / "run-1.har").read_text(encoding="utf-8")) == har
+    assert not (tmp_path / "run-1.har.unclean").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ['{"log": {"entries": [{"Proxy-Authorization', '{"Proxy-Authorization": 1}'])
+async def test_a_har_that_cannot_be_cleaned_is_deleted_and_said(executor, tmp_path, caplog, content):
+    executor._sessions["run-1"] = _recording_session(executor, tmp_path / "run-1.har.unclean", content)
+    await executor.aclose()
+    assert not list(tmp_path.glob("run-1.har*"))
+    assert "the HAR is deleted" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_start_cleans_its_har_too(executor, tmp_path):
+    har = {"log": {"entries": [{"request": {"headers": [{"name": "Proxy-Authorization", "value": "x"}]}}]}}
+    session = _recording_session(executor, tmp_path / "run-1.har.unclean", json.dumps(har))
+    await executor._close_started_parts(context=session.context)
+    assert "Proxy-Authorization" not in (tmp_path / "run-1.har").read_text(encoding="utf-8")

@@ -29,6 +29,7 @@ _METADATA_ADDRESSES = frozenset(
 )
 _METADATA_NAMES = frozenset({"metadata.google.internal", "metadata"})
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")  # RFC 8215
 
 
 class AddressRefused(ValueError):
@@ -45,13 +46,26 @@ def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     return None
 
 
+def _carried_ipv4(ip: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
+    """Every IPv4 address a 6to4, Teredo or local-use NAT64 address may lead to. Used only to refuse metadata:
+    the network's NAT64 prefix length is not known here."""
+    found = [ip.sixtofour] if ip.sixtofour is not None else []
+    if ip.teredo is not None:
+        found += ip.teredo  # the server and the client
+    if ip in _LOCAL_NAT64:
+        b = ip.packed
+        # The last 32 bits, then RFC 6052's places for a /48, /56 and /64 prefix (byte 8 is skipped).
+        found += [ipaddress.IPv4Address(v4) for v4 in (b[12:], b[6:8] + b[9:11], b[7:8] + b[9:12], b[9:13])]
+    return found
+
+
 def classify_address(ip: Address) -> str:
     """``METADATA``, ``PRIVATE`` (anything else that is not public) or ``PUBLIC``."""
     if isinstance(ip, ipaddress.IPv6Address):
         inner = _embedded_ipv4(ip)
         if inner is not None:
             return classify_address(inner)
-        if ip.sixtofour is not None and classify_address(ip.sixtofour) == METADATA:
+        if any(classify_address(v4) == METADATA for v4 in _carried_ipv4(ip)):
             return METADATA
     if ip.is_link_local or ip in _METADATA_ADDRESSES:
         return METADATA

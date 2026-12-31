@@ -295,8 +295,7 @@ class GuardProxy:
     """One proxy on 127.0.0.1 and a random port, on the event loop that started it."""
 
     def __init__(self) -> None:
-        self._server: asyncio.Server | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
+        self._starting: asyncio.Task[asyncio.Server] | None = None  # shared by concurrent starts
         self._clients: set[asyncio.Task] = set()
         self.password = secrets.token_urlsafe(32)
         pair = f"{USERNAME}:{self.password}".encode()
@@ -305,15 +304,22 @@ class GuardProxy:
     async def start(self) -> str:
         """Start it if it is not running on this loop; returns its URL."""
         loop = asyncio.get_running_loop()
-        if self._server is None or self._loop is not loop:
-            self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
-            self._loop = loop
-        return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+        starting = self._starting
+        if starting is None or starting.get_loop() is not loop or (
+            starting.done() and (starting.cancelled() or starting.exception() is not None)
+        ):
+            starting = self._starting = loop.create_task(asyncio.start_server(self._serve, "127.0.0.1", 0))
+        server = await asyncio.shield(starting)
+        return f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
     async def aclose(self) -> None:
-        server, self._server = self._server, None
-        if server is None or self._loop is not asyncio.get_running_loop():
+        starting, self._starting = self._starting, None
+        if starting is None or starting.get_loop() is not asyncio.get_running_loop():
             return
+        try:
+            server = await starting
+        except OSError:
+            return  # it never listened; start() has raised it
         server.close()
         clients = list(self._clients)
         for task in clients:
@@ -440,6 +446,9 @@ class GuardProxy:
                         await _splice((reader, writer), server)
                         return False
                 elif isinstance(event, h11.Response):
+                    # Chromium would take a 407 for this proxy refusing its password, and drop its sign-in.
+                    if event.status_code == 407:
+                        raise _Unreachable(f"{host} or the machine's proxy asked for a proxy sign-in (407)")
                     await _send(client, writer, h11.Response(
                         status_code=event.status_code, headers=_forward_headers(event), reason=event.reason))
                 elif isinstance(event, h11.Data):

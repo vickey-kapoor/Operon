@@ -38,6 +38,11 @@ class Site:
             if not head or b"upgrade: websocket" in lower:
                 if head:
                     self.requests.append(head)
+                    if b" /sign-in " in head.split(b"\r\n")[0]:
+                        writer.write(b"HTTP/1.1 407 No\r\nContent-Length: 0\r\n\r\n")
+                        await writer.drain()
+                        writer.close()
+                        return
                     writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
                 while data := await reader.read(100):  # echo
                     writer.write(b"echo:" + data)
@@ -47,7 +52,10 @@ class Site:
             if b"content-length:" in lower:
                 body = await reader.readexactly(int(lower.split(b"content-length:")[1].split()[0]))
             self.requests.append(head + body)
-            if b" /redirect " in head.split(b"\r\n")[0]:
+            if b" /sign-in " in head.split(b"\r\n")[0]:
+                writer.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="x"\r\n'
+                             b"Content-Length: 0\r\n\r\n")
+            elif b" /redirect " in head.split(b"\r\n")[0]:
                 writer.write(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/secret\r\nContent-Length: 0\r\n\r\n")
             else:
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
@@ -249,6 +257,47 @@ async def test_an_unreachable_server_is_a_failed_load_not_a_page(world, monkeypa
         writer.close()
     head, _ = await _ask(world, b"CONNECT public.example:443 HTTP/1.1\r\nHost: x\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 502")
+
+
+@pytest.mark.parametrize("extra", ["", "Upgrade: websocket\r\nConnection: Upgrade\r\n"])
+async def test_a_407_from_a_server_is_never_passed_on(world, extra) -> None:
+    """Chromium would take it for this proxy refusing its password and drop its sign-in."""
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    reader, writer = await _client(world)
+    writer.write(_get("http://public.example/sign-in", extra))
+    async with asyncio.timeout(5):
+        assert await reader.read() == b""
+    writer.close()
+    assert len(world.site.requests) == 1
+
+
+async def test_starts_at_the_same_time_share_one_listener(monkeypatch) -> None:
+    real, servers = asyncio.start_server, []
+
+    async def start_server(*args, **kwargs):
+        await asyncio.sleep(0)
+        servers.append(await real(*args, **kwargs))
+        return servers[-1]
+
+    monkeypatch.setattr(guard_proxy.asyncio, "start_server", start_server)
+    proxy = guard_proxy.GuardProxy()
+    urls = await asyncio.gather(*(proxy.start() for _ in range(3)))
+    assert len(set(urls)) == 1 and len(servers) == 1
+    await proxy.aclose()
+    assert not servers[0].is_serving()
+
+
+def test_a_proxy_starts_again_on_a_new_event_loop() -> None:
+    proxy = guard_proxy.GuardProxy()
+
+    async def use() -> None:
+        url, other = await asyncio.gather(proxy.start(), proxy.start())
+        assert url == other
+        _, writer = await asyncio.open_connection("127.0.0.1", int(url.rsplit(":", 1)[1]))
+        writer.close()
+
+    asyncio.run(use())
+    asyncio.run(use())
 
 
 @pytest.mark.parametrize("request_head", [

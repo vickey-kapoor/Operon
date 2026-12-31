@@ -52,6 +52,29 @@ def test_addresses_are_classified(address: str, kind: str) -> None:
     assert classify_address(ipaddress.ip_address(address)) == kind
 
 
+@pytest.mark.parametrize("address", [
+    "64:ff9b:1::a9fe:a9fe",  # the last 32 bits
+    "64:ff9b:1:a9fe:a9:fe00::",  # a /48 prefix
+    "64:ff9b:1:a9:fe:a9fe::",  # /56
+    "64:ff9b:1:0:a9:fea9:fe00:0",  # /64
+    "64:ff9b:1:ffff::6464:64c8",  # 100.100.100.200
+    "2001:0:a9fe:a9fe::f7f7:f7f7",  # Teredo server 169.254.169.254
+    "2001:0:5db8:d822::5601:5601",  # Teredo client 169.254.169.254
+])
+async def test_metadata_carried_by_teredo_or_local_nat64_is_refused_with_the_setting_on(address, monkeypatch) -> None:
+    assert classify_address(ipaddress.ip_address(address)) == METADATA
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    refusal = await browser_url_refusal(f"http://[{address}]/")
+    assert refusal and "cloud-metadata" in refusal
+
+
+@pytest.mark.parametrize("address", [
+    "64:ff9b:1::5db8:d822", "64:ff9b:1::7f00:1", "2001:0:5db8:d822::a247:27dd",
+])
+def test_other_teredo_and_local_nat64_addresses_stay_private(address: str) -> None:
+    assert classify_address(ipaddress.ip_address(address)) == PRIVATE
+
+
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:8000/", "http://2130706433/", "http://0x7f000001/", "http://0177.0.0.1/", "http://127.1/",
     "http://localhost./", "http://app.localhost/", "http://[::1]/", "http://intranet.example/",

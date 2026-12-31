@@ -6,13 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
+import json
+import socket
 import ssl
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from playwright.async_api import Error
 
 from operon.browser import guard_proxy
 from operon.core import addresses
@@ -313,3 +317,115 @@ async def test_the_proxy_sign_in_leaves_no_request_interception_on(chromium, tmp
         httpd.server_close()
     assert httpd.hits.count("/kept") == 1
     assert "/first" in httpd.hits
+
+
+_EVERY_LAUNCH = [("batch", "off"), ("batch", "on"), ("observable", "off"), ("observable", "on")]
+
+_STUN = """async port => {
+    const peer = new RTCPeerConnection({iceServers: [{urls: `stun:127.0.0.1:${port}`}]});
+    peer.createDataChannel('x');
+    await peer.setLocalDescription(await peer.createOffer());
+    await new Promise(done => {
+        peer.onicegatheringstatechange = () => peer.iceGatheringState === 'complete' && done();
+        setTimeout(done, 3000);
+    });
+    peer.close();
+}"""
+
+
+@pytest.mark.parametrize(("mode", "profile"), _EVERY_LAUNCH)
+async def test_webrtc_sends_no_udp_around_the_proxy(server, public_name, tmp_path, monkeypatch, mode, profile):
+    port, _ = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", profile)
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.configure_run("run-rtc", headless=True, mode=mode)
+    executor.set_current_run_id("run-rtc")
+    packets = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.setblocking(False)
+        try:
+            page = await executor._current_page()
+            await page.goto(f"http://public.test:{port}/secret")
+            await page.evaluate(_STUN, listener.getsockname()[1])
+        finally:
+            await executor.aclose_run("run-rtc")
+            await executor.aclose()
+        with contextlib.suppress(BlockingIOError):
+            while listener.recv(2048):
+                packets += 1
+    assert packets == 0
+
+
+class _AsksForProxySignIn(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.hits.append(self.path)
+        refused = self.path != "/good"
+        body = b"<title>good</title>"
+        self.send_response(407 if refused else 200)
+        if refused:
+            self.send_header("Proxy-Authenticate", 'Basic realm="Operon"')
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+async def test_a_sites_407_does_not_end_the_browsers_sign_in(chromium, public_name, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _AsksForProxySignIn)
+    httpd.hits = []
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-407")
+    origin = f"public.test:{httpd.server_address[1]}"
+    try:
+        page = await executor._current_page()
+        await page.goto(f"http://{origin}/good")
+        await page.evaluate(f"new Promise(done => {{ const s = new WebSocket('ws://{origin}/socket'); "
+                            "s.onopen = s.onerror = s.onclose = done })")
+        with contextlib.suppress(Error):  # a failed load, as for a dead server
+            await page.goto(f"http://{origin}/sign-in")
+        with contextlib.suppress(Error):  # let the error page arrive, so it does not interrupt the next load
+            await page.wait_for_url("chrome-error://**", timeout=3000)
+        answer = await page.goto(f"http://{origin}/good")
+        assert answer is not None and answer.status == 200 and await page.title() == "good"
+    finally:
+        await executor.aclose_run("run-407")
+        await executor.aclose()
+        httpd.shutdown()
+        httpd.server_close()
+    assert "/sign-in" in httpd.hits and httpd.hits.count("/good") == 2
+
+
+@pytest.mark.parametrize(("mode", "profile"), _EVERY_LAUNCH)
+async def test_the_har_never_holds_the_proxy_password(server, public_name, tmp_path, monkeypatch, mode, profile):
+    port, _ = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", profile)
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setenv("OPERON_BROWSER_HAR_DIR", str(tmp_path / "har"))
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path / "artifacts", headless=True, record_video=False)
+    executor.configure_run("run-har", headless=True, mode=mode)
+    executor.set_current_run_id("run-har")
+    url = f"http://public.test:{port}/secret"
+    try:
+        page = await executor._current_page()
+        await page.goto(url)
+        assert executor._guard_proxy is not None
+        password = executor._guard_proxy.password
+    finally:
+        await executor.aclose_run("run-har")
+        await executor.aclose()
+    (har,) = (tmp_path / "har").iterdir()
+    text = har.read_text(encoding="utf-8")
+    assert har.name == "run-har.har"
+    assert password not in text and base64.b64encode(f"operon:{password}".encode()).decode() not in text
+    assert "proxy-authorization" not in text.lower()
+    assert url in [entry["request"]["url"] for entry in json.loads(text)["log"]["entries"]]

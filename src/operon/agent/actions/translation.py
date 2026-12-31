@@ -263,7 +263,9 @@ def normalize_computer_use_actions(
 ) -> dict[str, Any]:
     """One turn's calls as one payload. ``action_ends`` gets, per call that runs, how many
     actions the turn has once it is translated (see ``calls_run``). ``intents`` gets, per
-    action of the payload, the model's ``intent`` for it, else "" (KAN-551)."""
+    action of the payload, the model's ``intent`` for it, else "" (KAN-551). For a TYPE action
+    it is only the ``intent`` of the click merged into it, "" for a type on its own: the gates
+    judge those words as that click's, and the type's own words say what is typed, not pressed."""
     if not function_calls:
         raise BackendCompatibilityError("No Computer Use function calls were provided.")
     for function_call in function_calls:
@@ -300,7 +302,7 @@ def normalize_computer_use_actions(
                 intents.append(_call_intent(function_call))
             break
         previous = normalized[-1] if normalized else None
-        words = _call_intent(function_call)
+        words = "" if action["action_type"] == "type" else _call_intent(function_call)
         if (
             action["action_type"] == "type"
             and "x" not in action
@@ -313,7 +315,7 @@ def normalize_computer_use_actions(
             normalized.pop()
             action = {**action, "x": previous["x"], "y": previous["y"]}
             if intents is not None:
-                words = "\n".join(part for part in (intents.pop(), words) if part)
+                words = intents.pop()  # the click's words only
         normalized.append(action)
         if intents is not None:
             intents.append(words)

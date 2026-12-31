@@ -4703,6 +4703,24 @@ class AgentLoop:
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
 
+    def _judge_merged_click(
+        self, result: TrustResult, leaf: AgentAction, words: str | None, *, current_url: str | None, intent: str
+    ) -> TrustResult:
+        """A click merged into the TYPE after it is still pressed first (KAN-551), and the gate reads no
+        words for a TYPE. So when ``result`` lets a TYPE with a point through, judge that click too, by
+        its own words alone; its verdict stands when it is not ALLOW."""
+        if (
+            result.verdict is not TrustVerdict.ALLOW
+            or not words
+            or leaf.action_type is not ActionType.TYPE
+            or leaf.x is None
+            or leaf.y is None
+        ):
+            return result
+        click = AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y)
+        pressed = self._trust_gate.evaluate(click, current_url=current_url, stated_reason=words, intent=intent)
+        return result if pressed.verdict is TrustVerdict.ALLOW else pressed
+
     def _pre_execution_gate_text(
         self,
         decision: PolicyDecision,
@@ -4771,13 +4789,21 @@ class AgentLoop:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
             raw_results = [
-                self._trust_gate.evaluate(
+                self._judge_merged_click(
+                    self._trust_gate.evaluate(
+                        leaf,
+                        current_url=current_url,
+                        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
+                        # KAN-551: so does the model's own word for this action, never another action's.
+                        stated_reason="\n".join(
+                            part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part
+                        ),
+                        click_text=click_text if leaf is action else None,
+                        intent=intent,
+                    ),
                     leaf,
+                    said.get(id(leaf)),
                     current_url=current_url,
-                    # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
-                    # KAN-551: so does the model's own word for this action, never another action's.
-                    stated_reason="\n".join(part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part),
-                    click_text=click_text if leaf is action else None,
                     intent=intent,
                 )
                 for leaf in leaves

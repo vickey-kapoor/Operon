@@ -45,7 +45,8 @@ Config:
                                                  against a clicked element's short label; with no
                                                  label, only a quoted target, a multi-word risk
                                                  phrase or an unquoted button name ("the Send
-                                                 button", "click Delete all") in the model's words;
+                                                 button", "click Delete all", "the button
+                                                 labeled Send") in the model's words;
                                                  default on, off on a benchmark run (KAN-103, KAN-551)
     OPERON_TRUST_CATEGORY_LIST  comma-separated  categories to enforce (default all seven)
     OPERON_TRUST_GATE          on | off        master switch (default on)
@@ -286,11 +287,17 @@ def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]
 
 def _unquoted_labels(lowered: str) -> Iterator[tuple[int, str]]:
     """``(start, label)`` for each unquoted button name one squeezed line may hold: the words
-    right before "button", "icon" or "option" (not "link"), and the words straight after a
-    click verb with no article between ("click Delete all"), unless it is a link's name."""
+    right before "button", "icon", "option", "menu item" or "menu entry" (not "link"), the words
+    after "button labeled" / "button that says" (and the like; again not "link"), and the words
+    straight after a click verb with no article between ("click Delete all"), unless it is a
+    link's name."""
     for found in _CONTROL_WORD.finditer(lowered):
         for label in _labels_before(lowered, found.start()):
             yield found.start() - len(label), label
+    for found in _BUTTON_CALLED.finditer(lowered):
+        if not found.group(0).startswith("link"):
+            for label in _labels_from(lowered, found.end()):
+                yield found.end(), label
     for found in _BARE_CLICK_VERB.finditer(lowered):
         begin = found.end()
         for label in _labels_from(lowered, begin):
@@ -382,7 +389,7 @@ _MAX_BUTTON_LABEL = 80
 # finish").
 _BUTTON_WORD = re.compile(r" (?:button|link|option|icon)(?!\w)")
 # The risk categories' own two forms (KAN-551): no "link" ("click the Send us feedback link" is not sending).
-_CONTROL_WORD = re.compile(r" (?:button|option|icon)(?!\w)")
+_CONTROL_WORD = re.compile(r" (?:button|option|icon|menu item|menu entry)(?!\w)")
 _LINK_NEXT = re.compile(r" link(?!\w)")
 _NEGATION_BEFORE = re.compile(r"(?<!\w)(?:don['\u2019]?t|do not|cancel) $")
 _BUTTON_CALLED = re.compile(

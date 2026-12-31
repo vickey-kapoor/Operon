@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from evals.bench_runner import cut_text
 from evals.run_room_stub import KEEP, NOTE, PLAN_CHANGE
 from evals.sanity import final_words
 from evals.sanity_app import ENDINGS, STOP_ASK_MS
@@ -87,7 +89,8 @@ class Person:
         page.on("websocket", socket_opened)
 
     def problem(self, words: str) -> None:
-        line = words.strip().split("\n", 1)[0][:200].replace(PHRASE, "[hidden]")
+        masked = cut_text(words.strip().replace(PHRASE, "[hidden]"), sys.maxsize)  # all of it, before any cut
+        line = masked.split("\n", 1)[0][:200]
         if line not in self.problems:
             self.problems.append(line)
 

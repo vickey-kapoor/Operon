@@ -120,16 +120,18 @@ function harnessSuffix(name, harness) {
   if (limits) return `${harnessSuffix(name, limits[1])} · ${limits[2]} steps, $${limits[3]} a task`;
   if (harness === "thin-own") return `${name} · thin, own done`;
   // OSWorld's switches, in the order evals/dashboard.py writes them.
-  const thin = /^thin(-hybrid)?(-plan)?(?:-planner-(.+?))?(-donecheck)?$/.exec(harness || "");
+  const thin = /^thin(-password)?(-hybrid)?(-plan)?(?:-planner-(.+?))?(-doneproof)?(-donecheck)?$/.exec(harness || "");
   if (!thin) return name;
-  const [, hybrid, plan, planner, doneCheck] = thin;
+  const [, password, hybrid, plan, planner, doneProof, doneCheck] = thin;
   const parts = ["thin"];
+  if (password) parts.push("password line");
   if (hybrid) parts.push("with tools and structure");
   if (plan) parts.push("running plan");
   if (planner) {
     const known = typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, planner);
     parts.push(`planner ${known ? PROFILE_NAMES[planner] : planner}`);
   }
+  if (doneProof) parts.push("done proof");
   if (doneCheck) parts.push("done check");
   return `${name} · ${parts.join(", ")}`;
 }
@@ -235,11 +237,13 @@ function withoutRepeatedNotes(runs) {
   return runs.filter((r) => !isNotes(r) || !real.has(r.config.github_run_url));
 }
 
-async function loadReport(run) {
-  if (!state.reports[run.key]) {
-    state.reports[run.key] = await getJson(`api/report?key=${encodeURIComponent(run.key)}`);
-  }
-  return state.reports[run.key];
+// One request a run, shared by callers that ask at once; a failed one is forgotten, so it can be asked again.
+function loadReport(run) {
+  state.reports[run.key] ??= getJson(`api/report?key=${encodeURIComponent(run.key)}`).catch((err) => {
+    delete state.reports[run.key];
+    throw err;
+  });
+  return Promise.resolve(state.reports[run.key]);
 }
 
 // ---------- which run counts as a score ----------
@@ -266,8 +270,8 @@ function rowOutcome(run, t) {
   return taskOutcome(t);
 }
 
-// A run with the default setup: pixels, with no plan, planner or done check.
-const isDefaultSetup = (run) => !/-(hybrid|plan|donecheck)/.test((run.config || {}).harness_profile || "");
+// A run with the default setup: pixels, with no plan, planner, done proof or done check.
+const isDefaultSetup = (run) => !/-(hybrid|plan|doneproof|donecheck)/.test((run.config || {}).harness_profile || "");
 // The scored run that stands for a model or a benchmark, of runs newest first: its newest day's default setup, else
 // its newest.
 function mainOf(scored) {
@@ -699,10 +703,12 @@ function setupExtras(run) {
   const c = run.config || {};
   const harness = c.harness_profile || "";
   const parts = [];
+  if (harness.includes("-password")) parts.push("password line");
   if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
-  const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
+  const planner = /-planner-(.+?)(?=-doneproof|-donecheck|-\d+steps|$)/.exec(harness);
   if (planner) parts.push(`planner ${Object.hasOwn(PROFILE_NAMES, planner[1]) ? PROFILE_NAMES[planner[1]] : planner[1]}`);
+  if (harness.includes("doneproof")) parts.push("done proof");
   if (harness.includes("donecheck")) parts.push("done check");
   const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);
   if (limits) parts.push(`${limits[1]} steps, $${limits[2]} a task`);
@@ -1267,14 +1273,25 @@ function everyTask(run) {
   if (state.tasksFailed) return soft("Task results could not be loaded.");
   const rows = runTasks(run);
   if (!rows.length) return soft("No task results for this run.");
-  const costs = table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], rows.map((t) => {
+  // Only these rows say why.
+  const failed = (t) => !["success", "not graded", "no score", "cut off"].includes(rowOutcome(run, t));
+  const draw = (tasks) => table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], tasks.map((t) => {
     const outcome = rowOutcome(run, t);
-    const about = [TASK_KINDS[t.category], ["success", "not graded", "no score", "cut off"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
+    const about = [TASK_KINDS[t.category], failed(t) ? failedWhy(t) : ""].filter(Boolean).join(". ");
     return [[`Task ${shortId(t.task)}`, about ? under(about) : null], outcome === "cut off" ? "Cut off" : RESULT_WORDS[outcome] || outcome,
       t.steps == null ? "–" : String(t.steps), t.seconds == null ? "–" : `${Math.round(t.seconds)} s`,
       t.cost_usd == null ? NOT_LOGGED : `${t.cost_estimated ? "about " : ""}$${t.cost_usd.toFixed(3)}`];
   }), null, "tasks");
-  return el("div", {}, costs, estimatedTasks(run));
+  const list = el("div", {}, draw(rows));
+  // The tasks come without the judge's reasons: the run's report has them. Without it the plain words stay.
+  if (rows.some(failed)) {
+    const key = (t) => JSON.stringify([t.task, t.attempt || 1]);
+    loadReport(run).then((report) => {
+      const reasons = new Map(report.results.map((r) => [key(r), r.judge_reason]));
+      list.replaceChildren(draw(rows.map((t) => (failed(t) ? { ...t, judge_reason: reasons.get(key(t)) } : t))));
+    }).catch(() => {});
+  }
+  return el("div", {}, list, estimatedTasks(run));
 }
 
 // ---------- the score ----------

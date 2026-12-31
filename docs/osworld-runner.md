@@ -92,6 +92,12 @@ It needs KAN-273 merged: without the OSWorld tool runner every task would fail O
 the workflow, both refusals come before the Google Cloud VM starts; the import check on the VM runs again after.
 A hybrid run is its own cell and label (`· hybrid`).
 
+Password line (KAN-540): OSWorld, OSWorld 2.0 and OSWorld full-list runs (not the free 2.0 demo, which asks no model)
+end each task text with OSWorld's own line, "My computer's password is '...', feel free to use it when you need sudo
+rights.", as OSWorld's agents are told. The password is the test VM's public one, printed in OSWorld's docs, so it is no
+secret. The report says `password_line` and the dashboard gives the run its own cell: its scores are not compared with
+earlier ones, and a full-list run started before the line cannot be resumed.
+
 Running plan and planner model (KAN-516): two more switches, both off by default. Both work with Gemini or `--model`,
 and with hybrid and the done check.
 
@@ -106,6 +112,12 @@ The two together are refused, because with a planner the screen model keeps no p
 credits on top of the screen model, so it needs Vickey's OK for that cost. No cost has been measured. Its calls count
 toward the cost cap, also while the task runs. A run with either switch saves no replay recordings. A planner call
 can take up to 90 s and counts in the task's 25 minute limit, so compare `timed_out` per arm.
+
+Done proof (KAN-541): off by default. `--done-proof on` (workflow input `done_proof`, batch word `doneproof`) sets
+`OPERON_DONE_PROOF=on`: the model is asked which step shows each part of the task, and a check of the run log may send
+its done back, at most twice a run. The check makes no model call of its own, but each done sent back means extra
+steps, which cost money. It works with Gemini or `--model`, and with hybrid, the done check, the running plan and a
+planner. Cell and label: `· done proof`. A run with it saves no replay recordings.
 
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
 both run the same commit; a repeated cell is refused, so each pair is its own batch and that day's one paid run. The

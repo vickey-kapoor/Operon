@@ -428,8 +428,8 @@ class BrowserComputerUseBackend(AgentBackend):
                 bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
             return ModelDebugArtifacts(
                 prompt_artifact_path=str(prompt_path),
-                raw_response_artifact_path=str(raw_path),
-                parsed_artifact_path=str(parsed_path),
+                raw_response_artifact_path=None,  # named only once saved (KAN-677)
+                parsed_artifact_path=None,
                 usage_artifact_path=str(usage_path) if usage is not None else None,
                 usage=usage,
             )
@@ -530,7 +530,9 @@ class BrowserComputerUseBackend(AgentBackend):
             # The client only remembers the zoom request; the step's turn is the one before it.
             usage = _zoom.merge_usage(zoom_usage[0], zoom_usage[1])
         # Before the reply is parsed, so a reply that cannot be handled keeps its cost.
-        self._last_debug_artifacts = save_usage(usage if isinstance(usage, ModelUsage) else None)
+        self._last_debug_artifacts = save_usage(usage if isinstance(usage, ModelUsage) else None).model_copy(
+            update={"raw_response_artifact_path": str(raw_path)}
+        )
 
         bg_writer.enqueue(raw_path, saved_json(response_payload, indent=2))
         if isinstance(answers, list) and answers:
@@ -609,6 +611,9 @@ class BrowserComputerUseBackend(AgentBackend):
                     "decision": decision.model_dump(mode="json"),
                 }
             ),
+        )
+        self._last_debug_artifacts = self._last_debug_artifacts.model_copy(
+            update={"parsed_artifact_path": str(parsed_path)}
         )
         return perception
 

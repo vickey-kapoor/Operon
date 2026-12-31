@@ -229,6 +229,7 @@ def test_the_report_has_the_fields_and_label(repo, tmp_path) -> None:
         assert key in rep
     assert rep["benchmark"] == "windows-agent-arena-subset" and rep["harness"] == "thin"
     assert rep["label"] == "Gemini 4 Carbon · Windows Agent Arena"
+    assert "password_line" not in rep  # KAN-540: only OSWorld is told a password
     assert (rep["suite_size"], rep["tasks_planned"], rep["complete"]) == (25, 2, True)
     assert rep["summary"]["passed"] == 2
 

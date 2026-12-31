@@ -35,6 +35,7 @@ from operon.models.common import RunStatus
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
+from tests.fixtures.screens import png, screen
 
 
 @pytest.fixture
@@ -524,7 +525,7 @@ class ScriptedClient:
 
 def _frame(tmp_path: Path, name: str) -> CaptureFrame:
     path = tmp_path / name
-    path.write_bytes(b"png")
+    path.write_bytes(png(screen()))  # readable: an approved action is compared with it (KAN-538)
     return CaptureFrame(artifact_path=str(path), width=1000, height=1000)
 
 

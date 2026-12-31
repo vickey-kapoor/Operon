@@ -49,7 +49,7 @@ SETUP_MARGIN_S = 600.0
 SCORED = ("passed", "failed", "timed_out")
 # Parts and resumed runs are joined only when all of these agree.
 IDENTITY = ("benchmark", "model", "model_id", "done_check", "max_steps", "task_timeout", "task_list_sha256",
-            "osworld_commit")
+            "osworld_commit", "password_line")
 
 
 class Refused(ValueError):
@@ -208,7 +208,7 @@ def free_identity(args: argparse.Namespace, listed: list[dict[str, str]]) -> dic
     so a free command knows it only from a chosen --gemini-model."""
     identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": args.done_check == "on",
                 "max_steps": args.max_steps, "task_timeout": args.task_timeout,
-                "task_list_sha256": list_hash(listed)}
+                "task_list_sha256": list_hash(listed), "password_line": bool(SPEC.client_password)}
     if args.gemini_model and not args.model:
         identity["model_id"] = args.gemini_model
     return identity

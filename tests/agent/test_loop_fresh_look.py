@@ -65,6 +65,10 @@ def _setup(tmp_path, monkeypatch, *, flag: bool, action: AgentAction, peek, left
         fresh_look_ran=False,
         fresh_look_stale=None,
         fresh_look_note=None,
+        address=None,
+        window=None,
+        captured_at=None,
+        after_at=None,
         after_artifact_path=str(tmp_path / "after.png"),
         decision=PolicyDecision(action=action, rationale="r", confidence=0.9, active_subgoal="s"),
         executed_action=None,
@@ -320,6 +324,12 @@ async def test_a_hung_peek_times_out_counted_and_the_action_runs(tmp_path, monke
     assert loop._recovered_errors["r1"] == {"fresh_look": 1}
 
 
+async def _late_peeks_done(loop) -> None:
+    """Wait for the late screenshots themselves, however slow the machine, then let their clean-up callbacks run."""
+    await asyncio.gather(*loop._late_peeks)
+    await asyncio.sleep(0)
+
+
 async def test_a_peek_that_finishes_after_the_bound_leaves_no_file(tmp_path, monkeypatch) -> None:
     import asyncio
 
@@ -337,7 +347,7 @@ async def test_a_peek_that_finishes_after_the_bound_leaves_no_file(tmp_path, mon
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=slow_peek)
     await _run(loop, ctx)
     execute.assert_awaited_once()
-    await asyncio.sleep(1.5)  # the file lands about 0.25 s after the bound; 1.5 s is 6x that
+    await _late_peeks_done(loop)
     assert not late.exists()
     assert not loop._late_peeks
 
@@ -345,6 +355,7 @@ async def test_a_peek_that_finishes_after_the_bound_leaves_no_file(tmp_path, mon
 async def test_a_step_cancelled_while_waiting_on_the_peek_still_cleans_up_the_late_frame(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 30, raising=False)
     late = tmp_path / "late2.png"
+    looking = asyncio.Event()
 
     def slow_capture():
         time.sleep(0.3)
@@ -352,16 +363,17 @@ async def test_a_step_cancelled_while_waiting_on_the_peek_still_cleans_up_the_la
         return _frame(str(late))
 
     async def slow_peek():
+        looking.set()
         return await asyncio.to_thread(slow_capture)
 
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=slow_peek)
     step = asyncio.ensure_future(_run(loop, ctx))
-    await asyncio.sleep(0.05)
+    await looking.wait()
     step.cancel()
     with pytest.raises(asyncio.CancelledError):
         await step
     assert len(loop._late_peeks) == 1  # held until it finishes
-    await asyncio.sleep(1.5)
+    await _late_peeks_done(loop)
     assert not late.exists()
     assert not loop._late_peeks
 

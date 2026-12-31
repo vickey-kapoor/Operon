@@ -430,6 +430,16 @@ def _foreground_window() -> int | None:
         return None
 
 
+def _root_owner(hwnd: int) -> int | None:
+    """The window at the root of ``hwnd``'s owner chain (GA_ROOTOWNER), or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        return int(ctypes.windll.user32.GetAncestor(hwnd, 3)) or None
+    except Exception:
+        return None
+
+
 def _window_owner(hwnd: int) -> tuple[int | None, str]:
     """(process id, title) of a window; (None, "") when it cannot be read."""
     if sys.platform != "win32":
@@ -1196,6 +1206,29 @@ class DesktopExecutor(Executor):
         re-recorded, so a focus steal during the model's think is still caught. Errors propagate:
         the loop counts them and fails open."""
         return await self._capture_frame()
+
+    async def window_in_front(self) -> tuple[str, tuple[int, int, int, int]] | None:
+        """The window in front as ("hwnd:pid", (left, top, width, height)) (KAN-538); None off Windows.
+
+        The rect covers the window and its root owner, so a dialog and what it belongs to are both in it.
+        No title: titles tick."""
+        if sys.platform != "win32":
+            return None
+        hwnd = _foreground_window()
+        if not hwnd:
+            return None
+        rect = _window_rect(hwnd)
+        if rect is None:
+            return None
+        owner = _root_owner(hwnd)
+        owner_rect = _window_rect(owner) if owner and owner != hwnd else None
+        if owner_rect is not None:
+            left = min(rect[0], owner_rect[0])
+            top = min(rect[1], owner_rect[1])
+            right = max(rect[0] + rect[2], owner_rect[0] + owner_rect[2])
+            bottom = max(rect[1] + rect[3], owner_rect[1] + owner_rect[3])
+            rect = (left, top, right - left, bottom - top)
+        return f"{hwnd}:{_window_owner(hwnd)[0]}", rect
 
     # Windows only: the Linux executor turns this off, and off Windows the window helpers return None.
     _focus_guard_platform = True

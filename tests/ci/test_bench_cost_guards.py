@@ -41,7 +41,7 @@ _VM = {"LIMIT": "5", "ONLY": "", "MAX_STEPS": "50", "MODEL": "", "OSWORLD_GEMINI
 # workflow -> (the free job, its check step, the run cap's variable, the other settings)
 CHECKS = {
     "osworld-bench.yml": ("check", "Check the inputs", "MAX_COST",
-                          {**_VM, "HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": ""}),
+                          {**_VM, "HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": "", "DONE_PROOF": "off"}),
     "waa-bench.yml": ("check", "Check the inputs", "MAX_COST", {**_VM, "TASK": "run"}),
     "mind2web.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _MIND2WEB),
     "webarena.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),

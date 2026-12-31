@@ -40,6 +40,7 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    cut_text,
     desktop_env,
     pick_tasks,
     read_model_id,
@@ -47,8 +48,9 @@ from evals.bench_runner import (
 )
 from evals.osworld import make_env
 
+# planning off: no --running-plan, --planner or --done-proof here, since operon_env would not pass them on (KAN-541).
 SPEC = dataclasses.replace(sanity.SPEC, prog="practice", benchmark="operon-practice-desktop",
-                           title="Practice (desktop)")
+                           title="Practice (desktop)", planning=False)
 VM_DIR = "/home/user/practice"
 SERVER_PORT = 8766
 CHROME_PROFILE = "/tmp/practice-chrome"  # outside VM_DIR, whose files the probe reads
@@ -382,7 +384,7 @@ def _execute(url: str, command: list[str], transport: Any = None) -> dict[str, A
     response.raise_for_status()
     reply = response.json()
     if not isinstance(reply, dict) or reply.get("status") == "error" or reply.get("returncode", 0) != 0:
-        raise RuntimeError(f"a command failed on the VM: {str(reply)[:200]}")
+        raise RuntimeError(f"a command failed on the VM: {cut_text(str(reply), 200)}")
     return reply
 
 

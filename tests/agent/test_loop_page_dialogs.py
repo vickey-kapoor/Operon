@@ -31,6 +31,7 @@ from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 from tests.fixtures.part_done import record_line
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.screens import png, screen
 
 CLICK = AgentAction(action_type=ActionType.CLICK, x=50, y=60)
 ASKED = "Delete the account?"
@@ -38,6 +39,13 @@ ASKED = "Delete the account?"
 
 def _debug() -> ModelDebugArtifacts:
     return ModelDebugArtifacts(prompt_artifact_path="p", raw_response_artifact_path="r", parsed_artifact_path="d")
+
+
+def _after_shot() -> str:
+    """The after screenshot a real executor leaves: an approved dialog's replay is compared with it (KAN-538)."""
+    path = unique_artifact_dir("dialog-after") / "after.png"
+    path.write_bytes(png(screen()))
+    return str(path)
 
 
 class DialogExecutor:
@@ -70,7 +78,7 @@ class DialogExecutor:
                 self.accepted += 1
             else:
                 self.pending = (kind, message, child)
-        return ExecutedAction(action=action, success=True, detail="ok")
+        return ExecutedAction(action=action, success=True, detail="ok", artifact_path=_after_shot())
 
     def set_dialog_policy(self, run_id: str, *, accept: bool) -> None:
         self.accept_all = accept
@@ -98,6 +106,9 @@ def _loop(monkeypatch: pytest.MonkeyPatch, actions: list[AgentAction], *, mode: 
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.0)
 
     run_root = unique_artifact_dir("test-page-dialogs")
+    shot = run_root / "f.png"  # a real picture: an approved action is compared with it (KAN-538)
+    run_root.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(png(screen()))
     state = AgentState(run_id="run-1", intent="Close my account", status=RunStatus.RUNNING)
     state.permission_mode = mode
 
@@ -131,7 +142,7 @@ def _loop(monkeypatch: pytest.MonkeyPatch, actions: list[AgentAction], *, mode: 
     )
     loop = AgentLoop(
         capture_service=SimpleNamespace(
-            capture=AsyncMock(return_value=CaptureFrame(artifact_path="f.png", width=10, height=10, mime_type="image/png"))
+            capture=AsyncMock(return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png"))
         ),
         perception_service=SimpleNamespace(
             perceive=AsyncMock(

@@ -12,7 +12,7 @@ const isText = (v) => typeof v === "string" && v.trim() !== "";
 export async function readBill() {
   let rows;
   try {
-    rows = await within(WAIT_MS, typedRows("typed_bill", "SELECT month, value FROM typed_bill"));
+    rows = await within(WAIT_MS, typedRows("SELECT month, value FROM typed_bill"));
   } catch (err) {
     // Only the code or the error's name: its message can name the database's user or host.
     console.error("Could not read the bill storage:", err.code ?? err.name);

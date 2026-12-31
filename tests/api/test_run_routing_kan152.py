@@ -110,7 +110,7 @@ async def test_ws_control_goes_to_the_loop_that_owns_the_active_run(monkeypatch:
     monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
     ws_stream.set_active_run("run-d", loop=desktop_loop)
     try:
-        await ws_stream._handle_control({"type": "pause"})
+        await ws_stream._handle_control({"type": "pause", "run_id": "run-d"})
     finally:
         ws_stream.set_active_run(None)
 

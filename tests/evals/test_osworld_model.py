@@ -497,6 +497,7 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
     assert tasks_ran_with == ["gemini-3.8-flash"]
     report = _read_report(tmp_path)
     assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
+    assert report["password_line"] is True  # KAN-540
 
 
 @pytest.mark.parametrize("extra", [[], ["--gemini-model", "gemini-4-carbon"]])
@@ -618,7 +619,7 @@ def test_kan_515_an_osworld_run_of_only_errors_exits_1_with_its_report_saved(tmp
 def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> None:
     """The OSWorld 2.0 child calls ``run_suite`` and must hand its report back with 0."""
     args = argparse.Namespace(out=str(tmp_path), done_check="off", model="", gemini_model="", max_cost_usd=0.0,
-                              hybrid="off", running_plan="off", planner="")
+                              hybrid="off", running_plan="off", planner="", done_proof="off")
 
     def run_task(env, task, **_):
         return bench_runner.error_result(task, "setup error: x", "RuntimeError: x")
@@ -648,39 +649,43 @@ def test_kan_515_the_workflow_step_fails_when_the_runner_does(name) -> None:
 
 # --- KAN-516: the running plan and the planner model ---------------------------------------------
 
-_PLANNING_VARS = ("OPERON_RUNNING_PLAN", "OPERON_SUBTASK_PLANNER")
+_PLANNING_VARS = ("OPERON_RUNNING_PLAN", "OPERON_SUBTASK_PLANNER", "OPERON_DONE_PROOF")
 
 
 def _planning(env: dict[str, str]) -> tuple[str, ...]:
     return tuple(env[name] for name in _PLANNING_VARS)
 
 
-def test_the_running_plan_and_the_planner_model_are_off_whatever_the_shell_holds(monkeypatch) -> None:
+def test_the_planning_and_proof_switches_are_off_whatever_the_shell_holds(monkeypatch) -> None:
     for name in _PLANNING_VARS:
         monkeypatch.setenv(name, "on")
     envs = [osworld.operon_env("http://vm:5000", "/runs"), osworld_full.operon_env("http://vm:5000", "/runs"),
             bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000"), bench_runner.desktop_env(waa.SPEC, "http://vm:5000"),
             bench_runner.benchmark_env("browser", extra={}, runs_root=None, model="", gemini_model="", done_check=False)]
-    assert [_planning(env) for env in envs] == [("off", "off")] * 5
+    assert [_planning(env) for env in envs] == [("off", "off", "off")] * 5
     assert not (osworld_full.SPEC.planning or osworld_v2.SPEC.planning or waa.SPEC.planning)
 
 
 @pytest.mark.parametrize(("kwargs", "expected"), [
-    ({"running_plan": True}, ("on", "off")),
-    ({"planner": "claude-sonnet-5-5"}, ("off", "on")),
-    ({"running_plan": True, "hybrid": True}, ("on", "off")),
-    ({"planner": "claude-sonnet-5-5", "hybrid": True}, ("off", "on")),
+    ({"running_plan": True}, ("on", "off", "off")),
+    ({"planner": "claude-sonnet-5-5"}, ("off", "on", "off")),
+    ({"running_plan": True, "hybrid": True}, ("on", "off", "off")),
+    ({"planner": "claude-sonnet-5-5", "hybrid": True}, ("off", "on", "off")),
+    ({"done_proof": True}, ("off", "off", "on")),
+    ({"done_proof": True, "running_plan": True, "hybrid": True, "done_check": True}, ("on", "off", "on")),
+    ({"done_proof": True, "planner": "claude-sonnet-5-5", "model": "claude-opus-5-5"}, ("off", "on", "on")),
 ])
 def test_each_switch_sets_only_its_own_settings_and_operon_reads_them(monkeypatch, kwargs, expected) -> None:
     from operon.core.settings import Settings
 
-    plain = osworld.operon_env("http://vm:5000", "/runs", hybrid=kwargs.get("hybrid", False))
+    others = {k: v for k, v in kwargs.items() if k not in ("running_plan", "planner", "done_proof")}
+    plain = osworld.operon_env("http://vm:5000", "/runs", **others)
     env = osworld.operon_env("http://vm:5000", "/runs", **kwargs)
     changed = {name for name in env if env[name] != plain.get(name)}
-    assert changed <= {"OPERON_RUNNING_PLAN", "OPERON_SUBTASK_PLANNER", "OPERON_SUBTASK_PLANNER_MODEL"}
+    assert changed <= {*_PLANNING_VARS, "OPERON_SUBTASK_PLANNER_MODEL"}
     assert _planning(env) == expected
     settings = Settings.from_env({k: v for k, v in env.items() if k.startswith("OPERON_")})
-    assert (settings.running_plan, settings.subtask_planner) == (expected[0] == "on", expected[1] == "on")
+    assert (settings.running_plan, settings.subtask_planner, settings.done_proof) == tuple(v == "on" for v in expected)
     if "planner" in kwargs:
         assert settings.subtask_planner_model == kwargs["planner"]
     if kwargs.get("hybrid"):
@@ -697,13 +702,18 @@ def test_operon_accepts_every_planner_model_the_runner_offers(planner) -> None:
 
 
 @pytest.mark.parametrize(("argv", "expected", "fields", "label"), [
-    ([], ("off", "off"), (False, ""), "Gemini 3.5 Flash-Lite · OSWorld"),
-    (["--running-plan", "on", "--done-check", "on"], ("on", "off"), (True, ""),
+    ([], ("off", "off", "off"), (False, "", False), "Gemini 3.5 Flash-Lite · OSWorld"),
+    (["--running-plan", "on", "--done-check", "on"], ("on", "off", "off"), (True, "", False),
      "Gemini 3.5 Flash-Lite · OSWorld · running plan · done check"),
-    (["--planner", "claude-fable-5-2"], ("off", "on"), (False, "claude-fable-5-2"),
+    (["--done-proof", "on"], ("off", "off", "on"), (False, "", True), "Gemini 3.5 Flash-Lite · OSWorld · done proof"),
+    (["--done-proof", "on", "--running-plan", "on", "--done-check", "on"], ("on", "off", "on"), (True, "", True),
+     "Gemini 3.5 Flash-Lite · OSWorld · running plan · done proof · done check"),
+    (["--planner", "claude-fable-5-2"], ("off", "on", "off"), (False, "claude-fable-5-2", False),
      "Gemini 3.5 Flash-Lite · OSWorld · planner Claude Fable 5.2"),
-    (["--planner", "claude-opus-5-5", "--hybrid", "on", "--done-check", "on"], ("off", "on"),
-     (False, "claude-opus-5-5"), "Gemini 3.5 Flash-Lite · OSWorld · hybrid · planner Claude Opus 5.5 · done check"),
+    (["--planner", "claude-opus-5-5", "--hybrid", "on", "--done-check", "on"], ("off", "on", "off"),
+     (False, "claude-opus-5-5", False), "Gemini 3.5 Flash-Lite · OSWorld · hybrid · planner Claude Opus 5.5 · done check"),
+    (["--planner", "claude-opus-5-5", "--done-proof", "on"], ("off", "on", "on"), (False, "claude-opus-5-5", True),
+     "Gemini 3.5 Flash-Lite · OSWorld · planner Claude Opus 5.5 · done proof"),
 ])
 def test_main_gives_the_task_the_switches_labels_them_and_records_only_plain_runs(tmp_path, monkeypatch, argv, expected,
                                                                                   fields, label) -> None:
@@ -725,7 +735,7 @@ def test_main_gives_the_task_the_switches_labels_them_and_records_only_plain_run
     assert code == 0 and len(seen["envs"]) == 1 and len(probes) == 2  # the model id probe, then the task
     assert [_planning(env) for env in (*probes, *seen["envs"])] == [expected] * 3
     report = _read_report(tmp_path)
-    assert (report["running_plan"], report["planner"]) == fields and report["label"] == label
+    assert (report["running_plan"], report["planner"], report["done_proof"]) == fields and report["label"] == label
     assert bool(recorded) is (not argv)
 
 

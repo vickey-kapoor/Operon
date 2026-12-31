@@ -3994,7 +3994,10 @@ class AgentLoop:
                         raise
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
-            self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            try:
+                self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            except Exception as exc:  # the files are a record only: the verdict below still counts (KAN-487)
+                self._recovered(ctx.run_id, "done_check_save", exc)
             if result.verdict == "accepted":
                 ctx.verification = verification.model_copy(
                     update={

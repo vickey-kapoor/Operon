@@ -570,6 +570,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation = self._conversations.get(state.run_id)
             hold = conversation.key_hold.copy() if conversation is not None else KeyHold()
             ends: list[int] = []
+            intents: list[str] = []
             response_payload = {
                 **response_payload,
                 "action": normalize_computer_use_actions(
@@ -578,7 +579,9 @@ class BrowserComputerUseBackend(AgentBackend):
                     screen_height=screenshot.height,
                     key_hold=hold,
                     action_ends=ends,
+                    intents=intents,
                 ),
+                "call_intents": intents,
                 "active_subgoal": self._subgoal_for_calls(function_calls),
             }
             if conversation is not None:

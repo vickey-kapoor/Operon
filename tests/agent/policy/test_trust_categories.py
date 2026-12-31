@@ -188,6 +188,10 @@ def test_auto_mode_skips_category_confirmations_ask_and_risky_keep_them() -> Non
 def test_settings_flag_and_list(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPERON_TRUST_CATEGORIES", raising=False)
     monkeypatch.delenv("OPERON_TRUST_CATEGORY_LIST", raising=False)
+    monkeypatch.delenv("OPERON_BENCHMARK", raising=False)
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    assert make_trust_gate().categories == ALL  # KAN-551: on by default
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
     assert make_trust_gate().categories == ()
     monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "on")
     assert make_trust_gate().categories == ALL

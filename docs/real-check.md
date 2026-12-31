@@ -9,6 +9,9 @@ A real run is one of:
 - a GitHub dry run of the workflow or script you changed;
 - a replay of real data (a saved run, a recording) through the changed code.
 
+On a docs-only PR the browser, desktop, Windows and Run room jobs pass without running anything (KAN-669), so link
+the run or a job that did run, such as "Test (Python 3.14)" or "Scripted evals", and never name those jobs as proof.
+
 It is never a paid run. Unit tests and reviews alone do not count. The gate checks the line, then checks the link
 against GitHub: it must be a successful workflow run or job of the pull request's head commit, or a comment that
 embeds one. A commit URL does not count. A run or job of an older commit does not count, even when the line also

@@ -13,6 +13,13 @@ from tests.e2e_artifacts import ENV_VAR, save_run_artifacts
 from .site import TestSite
 
 
+@pytest.fixture(autouse=True)
+def _no_risk_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-551: the categories are on by default; these scripted runs click Send and Delete for other reasons.
+    Not OPERON_BENCHMARK=on, which would also refuse the abilities some Run room tests switch per task."""
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
+
+
 def pytest_collection_modifyitems(items):
     for item in items:
         if "browser_e2e" in str(item.fspath).replace("\\", "/"):
@@ -57,6 +64,12 @@ def site(_site_server):
 @pytest.fixture
 def app(_site_server, site):
     return _site_server[1]
+
+
+@pytest.fixture(autouse=True)
+def _the_browser_may_open_local_sites(monkeypatch):
+    """KAN-356: these tests serve their pages on 127.0.0.1, which the browser refuses by default."""
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
 
 
 @pytest.fixture(autouse=True)

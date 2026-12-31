@@ -28,6 +28,7 @@ dependencies = [
     "pyperclip>=1.8.0,<2.0.0",
     "Pillow>=13.0.0,<14.0.0",
     "httpx[http2]>=0.28.1,<1.0.0",
+    "h11>=0.16.0,<1.0.0",
     "opencv-python-headless>=5.0.0.93,<6.0.0",
     "numpy>=2.5.4,<3.0.0",
     "playwright>=1.65.0,<2.0.0",

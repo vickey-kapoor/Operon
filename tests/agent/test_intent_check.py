@@ -565,6 +565,26 @@ async def test_the_checker_line_tells_filling_a_field_from_submitting_it(monkeyp
     assert "Enter" not in _approval_text(filled, [filled])
 
 
+async def test_each_calls_intent_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:
+    # KAN-551: the gate judged these words, so the checker sees them, each as one quoted line.
+    from types import SimpleNamespace
+
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(FITS))
+    seen: list[str] = []
+
+    async def capture(_intent, action_text, _shot, *_later):
+        seen.append(action_text)
+        return intent_check.IntentCheckResult("fits")
+
+    monkeypatch.setattr(loop, "_run_intent_check", capture)
+    decision = SimpleNamespace(action=PURCHASE, rationale="", call_intents=("Click the Send button", "", "Then\nsave"))
+    await loop._intent_check_pause(
+        "run-1", state, decision, [PURCHASE], frame=None, step_index=None, current_url=None
+    )
+
+    assert seen[0].endswith('each is one quoted line): "Click the Send button" | "Then\\nsave"')
+
+
 async def test_the_plan_doing_now_line_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:
     from types import SimpleNamespace
 

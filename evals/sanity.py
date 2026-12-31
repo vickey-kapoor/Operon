@@ -597,6 +597,7 @@ def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[s
     """The report of a model that could not start: nothing was left of the shared cap."""
     out.mkdir(parents=True, exist_ok=True)
     report = {"benchmark": SPEC.benchmark, "model": args.model, "summary": bench_runner.summarize([]), "results": [],
+              "fresh_look": bench_runner.SHARED_SETTINGS["OPERON_FRESH_LOOK"],
               "planner": args.planner,
               "tasks_planned": len(tasks), "suite_size": len(TASKS), "complete": True,
               "budget_stop": {"limit_usd": limit, "spent_usd": round(spent, 6), "tasks_run": 0,

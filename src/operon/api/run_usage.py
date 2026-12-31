@@ -42,6 +42,13 @@ def latest_step_dir(run_dir: Path) -> Path | None:
     return max(candidates, key=lambda item: item[0])[1]
 
 
+# What a step's own model calls save, by backend; a logged step's record holds the same usage.
+_STEP_USAGE_FILES = (
+    "combined_usage.json", "computer_use_usage.json", "model_usage.json", "perception_usage.json", "policy_usage.json",
+    "verification_usage.json", "done_check_usage.json", "final_check_usage.json",
+)
+
+
 def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | None, UsageAggregate]:
     """The run's model usage per step (KAN-576). Key None holds the calls that belong to no step."""
     root = _runs_root()
@@ -56,12 +63,12 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
         if usage is not None:
             _merge_usage(part(step), usage)
 
-    latest_logged_step_index = 0
+    logged_steps: set[int] = set()
     checked_steps: set[int] = set()  # steps whose own record holds their done check's usage
     for entry in load_entries(run_id) if entries is None else entries:
         if not isinstance(entry, (StepLog, PreStepFailureLog)):
             continue  # KAN-175: a run_end row carries no model usage
-        latest_logged_step_index = max(latest_logged_step_index, entry.step_index)
+        logged_steps.add(entry.step_index)
         debug = entry.verification_debug if isinstance(entry, StepLog) else None
         if debug is not None and debug.usage is not None and debug.usage_artifact_path:
             # PureWindowsPath splits on both separators: the path may have been recorded on Windows.
@@ -86,18 +93,18 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
     ):
         for path in run_dir.glob(pattern):
             add(_step_number(path.parent), path)
-    # A done check that was stopped, in a step that then did not check again, is in no record (KAN-646).
-    for path in run_dir.glob("step_*/done_check_usage.json"):
-        number = _step_number(path.parent)
-        if number is not None and number <= latest_logged_step_index and number not in checked_steps:
-            add(number, path)
-    step_dir = latest_step_dir(run_dir)
-    if step_dir is not None:
-        step_index = int(step_dir.name.split("_", 1)[1])
-        if step_index <= latest_logged_step_index:
-            return parts
-        for filename in ("combined_usage.json", "computer_use_usage.json", "model_usage.json", "perception_usage.json", "policy_usage.json", "verification_usage.json", "done_check_usage.json", "final_check_usage.json"):
-            add(step_index, step_dir / filename)
+    for step_dir in run_dir.glob("step_*"):
+        number = _step_number(step_dir)
+        if number is None:
+            continue
+        if number not in logged_steps:
+            # Not only the newest: a step stopped after its model turn gets no record, and a resume goes on
+            # with the next one (KAN-650).
+            for filename in _STEP_USAGE_FILES:
+                add(number, step_dir / filename)
+        elif number not in checked_steps:
+            # A done check that was stopped, in a step that then did not check again, is in no record (KAN-646).
+            add(number, step_dir / "done_check_usage.json")
     return parts
 
 

@@ -39,6 +39,7 @@ from evals.bench_runner import (
     ENDED_BY_ITSELF,
     GEMINI_MODELS,
     MODEL_LABELS,
+    SHARED_SETTINGS,
     _amount,
     add_list_flag,
     add_task_cap_flag,
@@ -60,6 +61,7 @@ from evals.bench_runner import (
     run_cost,
     run_error_at,
     run_failure,
+    run_fresh_look,
     run_lost,
     run_prices,
     run_state,
@@ -500,6 +502,7 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
             **run_lost(runs_root, run_id), **({"cost_capped": True} if capped else {}),
+            "fresh_look": run_fresh_look(run_id, runs_root),
             # The puzzle page needs no setup to speak of, and the password match is no grading phase.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
                                   error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
@@ -591,6 +594,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 
     def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
+                  "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   "source_commit": SOURCE_COMMIT, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "run_uid": run_uid,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebGames",

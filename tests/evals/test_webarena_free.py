@@ -101,6 +101,7 @@ def test_each_case_is_reported_on_its_own_line(monkeypatch: pytest.MonkeyPatch, 
 
 @pytest.mark.parametrize("left,report", [
     ("out/run/network.har", "{}"),
+    ("out/run/network.har.unclean", "{}"),
     ("private-tmp/webarena-abc/keep.txt", "{}"),
     (None, '{"x": "admin1234"}'),
 ])

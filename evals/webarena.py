@@ -42,6 +42,7 @@ from evals.bench_runner import (
     ENDED_BY_ITSELF,
     GEMINI_MODELS,
     MODEL_LABELS,
+    SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
     capped_cost,
@@ -62,6 +63,7 @@ from evals.bench_runner import (
     run_cost,
     run_error_at,
     run_failure,
+    run_fresh_look,
     run_lost,
     run_prices,
     run_state,
@@ -440,8 +442,9 @@ def operon_command(task: dict[str, Any], max_steps: int, python: str | None = No
 
 def task_env(runs_root: str, har_dir: Path, model: str = "", gemini_model: str = "",
              gemini_base_url: str = "") -> dict[str, str]:
-    """Mind2Web's browser benchmark environment, plus the network log and the signed-in header."""
-    return {**m.operon_env(runs_root, model, gemini_model, gemini_base_url),
+    """Mind2Web's browser benchmark environment, plus the network log and the signed-in header. The shop is on
+    localhost, so the browser may open local addresses (KAN-356)."""
+    return {**m.operon_env(runs_root, model, gemini_model, gemini_base_url), "OPERON_BROWSER_ALLOW_PRIVATE": "true",
             "OPERON_BROWSER_HAR_DIR": str(har_dir), "OPERON_BROWSER_EXTRA_HEADERS": EXTRA_HEADERS}
 
 
@@ -581,6 +584,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
                 **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
                 **run_lost(runs_root, run_id), **({"cost_capped": True} if capped else {}),
+                "fresh_look": run_fresh_look(run_id, runs_root),
                 "timing": task_timing(runs_root, [run_id], started=began, setup_s=setup_s, operon_s=ended - wall,
                                       grade_s=grade_s, error_at=error_at)}
     finally:
@@ -648,6 +652,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
 
     def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
+                  "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   "git_sha": git_sha, "version": checkout_version(), "model": args.model, "model_id": model_id,
                   "run_uid": run_uid,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebArena-Verified (shop admin)",

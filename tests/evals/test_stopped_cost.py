@@ -28,7 +28,7 @@ from evals import bench_runner as br
 
 out = Path(sys.argv[1])
 spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False, client_password="",
-                             planning=False)
+                             planning=False, exact_task=False)
 args = types.SimpleNamespace(done_check="off", out=str(out), max_cost_usd=0, model="", gemini_model="")
 
 def run_task(env, task, *, runs_root, logs_dir):
@@ -89,7 +89,7 @@ def test_a_run_killed_in_the_middle_of_a_task_still_has_that_tasks_cost(tmp_path
 
 def _suite(out: Path, run_task) -> None:
     spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False, client_password="",
-                                 planning=False)
+                                 planning=False, exact_task=False)
     args = types.SimpleNamespace(done_check="off", out=str(out), max_cost_usd=0, model="", gemini_model="")
     br.run_suite(spec, args, [{"domain": "d", "id": "1"}], suite_size=1, model_id=None, env_factory=object,
                  run_task=run_task)

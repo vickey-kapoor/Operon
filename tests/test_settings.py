@@ -207,6 +207,7 @@ _EXPERIMENTAL_OFF = [
     ("done_proof", False),
     ("batch_hint", False),
     ("give_up_line", False),
+    ("exact_task", False),
     ("ask_user", False),
     ("wait_before_giving_up", False),
     ("keep_screenshots", 0),

@@ -620,6 +620,7 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     from operon.agent.ask_user import ask_user_instruction
     from operon.agent.batch_hint import batch_instruction
     from operon.agent.done_proof import proof_instruction
+    from operon.agent.exact_task import exact_task_instruction
     from operon.agent.give_up_line import give_up_instruction
     from operon.agent.running_plan import plan_prompt_note
     from operon.core.settings import get_settings
@@ -647,6 +648,10 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     proof = proof_instruction()
     if proof:
         prompt_record["proof_sha256"] = _sha(proof.replace("\r\n", "\n").encode("utf-8"))
+    # And the exact-task line (KAN-671, OPERON_EXACT_TASK), appended with the proof line; empty when off.
+    exact = exact_task_instruction()
+    if exact:
+        prompt_record["exact_task_sha256"] = _sha(exact.replace("\r\n", "\n").encode("utf-8"))
     # Same for the batch hint (KAN-85, OPERON_BATCH_HINT): appended wherever the proof line is, empty when off.
     batch = batch_instruction()
     if batch:
@@ -699,6 +704,8 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
         out.append(f"the model would now see different tool notes added to the prompt; {judge}")
     elif old_prompt.get("proof_sha256") != new["prompt"].get("proof_sha256"):
         out.append(f"the model would now see a different done-proof instruction; {judge}")
+    elif old_prompt.get("exact_task_sha256") != new["prompt"].get("exact_task_sha256"):
+        out.append(f"the model would now see a different exact-task line; {judge}")
     elif old_prompt.get("batch_sha256") != new["prompt"].get("batch_sha256"):
         out.append(f"the model would now see a different batch hint; {judge}")
     elif old_prompt.get("plan_sha256") != new["prompt"].get("plan_sha256"):

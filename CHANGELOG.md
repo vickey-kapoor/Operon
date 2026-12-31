@@ -21,6 +21,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- A switch that tells the model to do exactly what the task asks and nothing more (`OPERON_EXACT_TASK`, off by
+  default; OSWorld runs: `--exact-task on`) (KAN-671).
 - The Linux desktop container can be started with no internet, on Linux hosts, for tests that show it harmful web
   pages (`LinuxContainerProvider(no_internet=True)`; no setting turns it on) (KAN-484).
 - `OPERON_FRESH_LOOK=watch` takes the look before each click but never skips it: the run report says how many actions

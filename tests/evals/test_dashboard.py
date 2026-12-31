@@ -1593,16 +1593,18 @@ def test_running_plan_and_planner_runs_are_their_own_cells() -> None:
     arms = [{}, {"running_plan": True, "planner": ""}, {"running_plan": False, "planner": "claude-opus-5-5"},
             {"running_plan": False, "planner": "claude-sonnet-5-5"},
             {"planner": "claude-opus-5-5", "hybrid": True, "done_check": True}, {"done_proof": True},
-            {"planner": "claude-opus-5-5", "done_proof": True, "done_check": True}]
+            {"planner": "claude-opus-5-5", "done_proof": True, "done_check": True}, {"exact_task": True},
+            {"exact_task": True, "done_proof": True, "done_check": True}]
     rows = [to_rows(prepare(_full_osworld_report(**arm), {}))[0] for arm in arms]
     assert [r["harness_profile"] for r in rows] == [
         "thin", "thin-plan", "thin-planner-claude-opus-5-5", "thin-planner-claude-sonnet-5-5",
         "thin-hybrid-planner-claude-opus-5-5-donecheck", "thin-doneproof",
-        "thin-planner-claude-opus-5-5-doneproof-donecheck"]
+        "thin-planner-claude-opus-5-5-doneproof-donecheck", "thin-exacttask", "thin-exacttask-doneproof-donecheck"]
     assert len({r["key"] for r in rows}) == len(rows)
     assert [(r["config"]["running_plan"], r["config"]["planner"]) for r in rows[:3]] == [
         (False, ""), (True, ""), (False, "claude-opus-5-5")]
-    assert [r["config"]["done_proof"] for r in rows] == [False] * 5 + [True, True]
+    assert [r["config"]["done_proof"] for r in rows] == [False] * 5 + [True, True, False, True]
+    assert [r["config"]["exact_task"] for r in rows] == [False] * 7 + [True, True]
 
 
 def test_kan_540_a_password_line_run_is_its_own_cell_and_an_old_report_keeps_its_cell() -> None:
@@ -1638,6 +1640,9 @@ def test_the_page_names_every_osworld_switch() -> None:
             "G \u00b7 thin, with tools and structure, planner Claude Sonnet 5.5, done check",
         "thin-planner-claude-next": "G \u00b7 thin, planner claude-next",
         "thin-doneproof": "G \u00b7 thin, done proof",
+        "thin-exacttask": "G \u00b7 thin, exact task",
+        "thin-planner-claude-opus-5-5-exacttask-doneproof-donecheck":
+            "G \u00b7 thin, planner Claude Opus 5.5, exact task, done proof, done check",
         "thin-plan-doneproof-donecheck": "G \u00b7 thin, running plan, done proof, done check",
         "thin-planner-claude-opus-5-5-doneproof": "G \u00b7 thin, planner Claude Opus 5.5, done proof",
         "thin-planner-claude-opus-5-5-100steps-5usd":

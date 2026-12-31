@@ -31,7 +31,8 @@ agent loop in the private repo `vickey-kapoor/operon-hidden-tests`, so the agent
 - Never write what a check does, or its output, in a PR, Jira, Confluence or this repo. A session that builds Operon never opens
   the private repo. Nothing in GitHub enforces this; it is a rule.
 - Run them again after every new commit. So turn a ready PR back to a draft before a fix is pushed, or the gate may merge the
-  fix untested. A merge of main that had no conflicts does not need a new run.
+  fix untested. The one exception is the same as in "Who does it" above: a clean merge of main that the gate made itself (`update-branch`).
+  A merge of main that anyone else pushed needs a new run.
 - A failed check goes back to the coder by name only. If main fails it too, or the coder says the check is wrong, the planning
   project looks at it; the PR stays a draft until then. No result (no access, setup trouble) is not a pass.
 - They test the loop only, with a scripted screen and model. A pass says nothing about the browser or desktop executors, the API or

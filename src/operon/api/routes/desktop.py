@@ -98,14 +98,15 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
     # A step of a paused run runs nothing, so it takes nothing (KAN-645).
     steps = saved.status in {RunStatus.PENDING, RunStatus.RUNNING}
 
+    start = StepStart()
+
     async def _step() -> RunResponse:
-        start = StepStart()
         response = await loop.step_run(request, on_begin=start.note)
         await publish_step_outcome(loop, response, start)
         return response
 
     with _frontdoor.driving_desktop(request.run_id) if steps else nullcontext():
-        return await step_or_fail(loop, request.run_id, _step, route="desktop")
+        return await step_or_fail(loop, request.run_id, _step, route="desktop", start=start)
 
 
 @router.post("/desktop/resume", response_model=RunResponse)

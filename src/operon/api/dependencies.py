@@ -18,6 +18,7 @@ from operon.api.runtime.common import (
     validate_run_id,
 )
 from operon.api.runtime.events import (
+    StepStart,
     mark_run_failed,
     publish_step_outcome,
 )
@@ -48,13 +49,15 @@ async def step_or_fail(
     *,
     route: str,
     on_fail: Callable[[], Awaitable[None]] | None = None,
+    start: StepStart | None = None,
 ) -> RunResponse:
     """Run one step route's call; a crash mid-step fails the run and saves why (KAN-189, KAN-340).
 
     A ValueError is a missing run (404) unless it is a pydantic ValidationError, which is a
     crash like any other. ``on_fail`` runs after the run is marked failed (the browser route
     releases its parallel-run slot there). ``route`` names the surface ("browser", "desktop") in the log
-    line. Every step route goes through this helper.
+    line. Every step route goes through this helper. ``start`` is the one ``call`` notes the run in, so a step
+    that ended its run and then crashed is still announced (KAN-676).
     """
     try:
         return await call()
@@ -68,7 +71,7 @@ async def step_or_fail(
         crash = exc
     with run_scope_for_store(loop.run_store, run_id):  # KAN-257: the line that explains the failure
         logger.error("unhandled exception in %s step_run for %s: %s", route, run_id, crash, exc_info=crash)
-        failed = await mark_run_failed(loop, run_id, crash)
+        failed = await mark_run_failed(loop, run_id, crash, start=start)
     if on_fail is not None:
         await on_fail()
     if failed is not None:

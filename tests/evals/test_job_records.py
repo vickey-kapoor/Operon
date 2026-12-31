@@ -128,6 +128,11 @@ def test_the_record() -> None:
     assert set(jr.FACTS) | {"pr", "caused_by"} == set(record)
 
 
+def test_the_table_grants_select_only_when_the_role_exists() -> None:
+    guard = jr.SCHEMA.index("IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro')")
+    assert jr.SCHEMA.index("GRANT SELECT ON job_records TO dashboard_ro") > guard
+
+
 # ---------- the run ----------
 
 class FakeGitHub:

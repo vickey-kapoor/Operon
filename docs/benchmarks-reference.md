@@ -172,6 +172,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287).
 # cloud-costs.yml (KAN-545) also reads DATABASE_URL, the secret GCP_BILLING_TABLE, variables GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_COST_SERVICE_ACCOUNT,
 # and the secrets GCP_BILLING_PROJECTS, AZURE_COST_CLIENT_ID, AZURE_COST_TENANT_ID, AZURE_COST_SUBSCRIPTION_ID. Keep Vercel Authentication (All Deployments) on for the dashboard.
+# job-records.yml (KAN-656) reads DATABASE_URL too.
 
 # Eval dashboard (dashboard/, Vercel + Neon Postgres): write reports to the DB, then serve locally
 # (the import needs `pip install -e ".[dashboard]"` or `pip install "psycopg[binary]"`; the "Save run results to dashboard" workflow does it after each benchmark)
@@ -419,6 +420,8 @@ Limits:
 
 - **Cost is empty** because no script can read a Claude session's token use: the session's own container keeps no
   transcript, and GitHub does not know it. Amounts would never go in the repository or in the monthly bill.
+  A Claude session can see an estimate of its own cost through its own tools at the end of a turn, but no workflow or
+  script can, so filling the column needs its own story.
 - A session is counted only if it left a commit trailer or its link on the PR (in the body, or in a comment by the
   PR's author).
 - **Mark a bug** with a line `Caused by: #123` (several: `#123, #456`) in the fixing PR's body before it merges. Added

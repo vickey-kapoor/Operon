@@ -102,11 +102,16 @@ def _gemini_intents() -> list[str]:
     return sorted(found)
 
 
+# The one saved click where asking is right (KAN-666): it confirms a privacy setting, and in that same
+# step Gemini itself asked for a person's yes (`osw_030eeff7`). A false alarm never goes here: fix the gate.
+RIGHT_TO_ASK = {"Click Confirm button on the Do Not Track popup.": ("irreversible_submit", "confirm")}
+
+
 def test_no_intent_recorded_under_evals_asks() -> None:
     intents = _gemini_intents()
     assert len(intents) > 10  # the walk found the recordings
     asked = {text: found for text in intents if (found := match_reason_category(text, ALL))[0]}
-    assert asked == {}
+    assert asked == RIGHT_TO_ASK
 
 
 @pytest.mark.parametrize(

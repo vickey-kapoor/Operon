@@ -49,7 +49,7 @@ SETUP_MARGIN_S = 600.0
 SCORED = ("passed", "failed", "timed_out")
 # Parts and resumed runs are joined only when all of these agree.
 IDENTITY = ("benchmark", "model", "model_id", "done_check", "max_steps", "task_timeout", "task_list_sha256",
-            "osworld_commit")
+            "osworld_commit", "exact_task")
 
 
 class Refused(ValueError):
@@ -132,9 +132,10 @@ def model_gave_up(run_id: str | None, runs_root: str | Path | None) -> bool:
 
 
 def operon_env(server_url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
-               gemini_model: str = "") -> dict[str, str]:
+               gemini_model: str = "", exact_task: bool = False) -> dict[str, str]:
     """``evals.osworld.operon_env`` plus the line that tells the model it may give up (full-list runs only)."""
-    return {**osworld.operon_env(server_url, runs_root, model, done_check, gemini_model=gemini_model),
+    return {**osworld.operon_env(server_url, runs_root, model, done_check, gemini_model=gemini_model,
+                                 exact_task=exact_task),
             "OPERON_GIVE_UP_LINE": "on"}
 
 
@@ -142,7 +143,8 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
             python: str | None = None, runs_root: str | None = None,
             settle_s: float = osworld.EVALUATE_SETTLE_S, logs_dir: str | None = None, model: str = "",
             done_check: bool = False, gemini_model: str = "",
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0) -> dict[str, Any]:
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0,
+            exact_task: bool = False) -> dict[str, Any]:
     """One task, telling OSWorld's evaluator "FAIL" when the model gave up (its reset clears the history)."""
     gave_up = False
 
@@ -154,7 +156,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
 
     result = bench_runner.run_one(
         SPEC, env, task, config, url=lambda: f"http://{env.vm_ip}:{env.server_port}",
-        task_env=lambda url: operon_env(url, runs_root, model, done_check, gemini_model),
+        task_env=lambda url: operon_env(url, runs_root, model, done_check, gemini_model, exact_task),
         max_steps=max_steps, timeout_s=timeout_s, python=python, runs_root=runs_root, settle_s=settle_s,
         logs_dir=logs_dir, run=run, cap_usd=cap_usd, before_evaluate=tell_osworld)
     result["gave_up"] = gave_up
@@ -177,10 +179,15 @@ def read_report(path: str | Path) -> dict[str, Any]:
     return report
 
 
+def identity_value(report: dict[str, Any], key: str) -> Any:
+    """A report's ``IDENTITY`` field. A report from before ``exact_task`` (KAN-671) ran with it off."""
+    return report.get(key, False if key == "exact_task" else None)
+
+
 def check_identity(report: dict[str, Any], wanted: dict[str, Any], path: str | Path) -> None:
     """Refuse a report that differs from ``wanted`` in any of the ``IDENTITY`` fields that ``wanted`` holds."""
-    differs = [f"{key} is {report.get(key)!r}, not {wanted[key]!r}" for key in IDENTITY
-               if key in wanted and report.get(key) != wanted[key]]
+    differs = [f"{key} is {identity_value(report, key)!r}, not {wanted[key]!r}" for key in IDENTITY
+               if key in wanted and identity_value(report, key) != wanted[key]]
     if differs:
         raise Refused(f"{path} is from another kind of run: " + "; ".join(differs))
 
@@ -208,7 +215,7 @@ def free_identity(args: argparse.Namespace, listed: list[dict[str, str]]) -> dic
     so a free command knows it only from a chosen --gemini-model."""
     identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": args.done_check == "on",
                 "max_steps": args.max_steps, "task_timeout": args.task_timeout,
-                "task_list_sha256": list_hash(listed)}
+                "task_list_sha256": list_hash(listed), "exact_task": args.exact_task == "on"}
     if args.gemini_model and not args.model:
         identity["model_id"] = args.gemini_model
     return identity
@@ -253,7 +260,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     listed: list[dict[str, str]] = data["tasks"]
     part = f"{args.part[0]}/{args.part[1]}" if args.part else None
     tasks = listed[args.part[0] - 1::args.part[1]] if args.part else listed
-    done_check = args.done_check == "on"
+    done_check, exact_task = args.done_check == "on", args.exact_task == "on"
     identity = free_identity(args, listed)
     if args.list or args.job_minutes:  # free: no checkout, so the commit is the list's
         reports = read_resumed(args.resume, {**identity, "osworld_commit": data["osworld_commit"]})
@@ -276,7 +283,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     if missing:
         raise Refused(f"{len(missing)} task files are missing from the checkout, first {missing[0]}")
     model_id = bench_runner.read_model_id(
-        args, operon_env("http://127.0.0.1", None, args.model, done_check, args.gemini_model), run,
+        args, operon_env("http://127.0.0.1", None, args.model, done_check, args.gemini_model, exact_task), run,
         "OSWorld model id")
     identity.update(model_id=model_id, osworld_commit=head)
     git_sha = bench_runner.checkout_commit()
@@ -316,7 +323,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
         return run_one(env, task, osworld.task_config(repo, task), max_steps=args.max_steps,
                        timeout_s=args.task_timeout, python=args.operon_python, runs_root=runs_root,
                        logs_dir=logs_dir, model=args.model, done_check=done_check,
-                       gemini_model=args.gemini_model, run=run, cap_usd=args.task_cap_usd)
+                       gemini_model=args.gemini_model, run=run, cap_usd=args.task_cap_usd, exact_task=exact_task)
 
     def after_run(results: list[dict[str, Any]], out: Path, _git_sha: str | None) -> None:
         print("by group:", json.dumps(by_group(results)))
@@ -332,7 +339,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
     """Join reports of one kind of run. A task counts once, with its score if any report has one."""
     listed = load_list()["tasks"]
     reports = [read_report(p) for p in paths]
-    identity = {key: reports[0].get(key) for key in IDENTITY}
+    identity = {key: identity_value(reports[0], key) for key in IDENTITY}
     for path, report in zip(paths, reports):
         check_identity(report, identity, path)
     if identity["task_list_sha256"] != list_hash(listed):
@@ -432,6 +439,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     splitter.add_argument("--max-steps", type=int, default=50)
     splitter.add_argument("--task-timeout", type=float, default=1500.0)
     splitter.add_argument("--done-check", choices=("off", "on"), default="off")
+    splitter.add_argument("--exact-task", choices=("off", "on"), default="off")
     splitter.add_argument("--model", default="")
     splitter.add_argument("--gemini-model", default="", type=bench_runner.current_gemini_model)
     merger = commands.add_parser("merge", help="join part reports into one score (free)")

@@ -120,9 +120,9 @@ function harnessSuffix(name, harness) {
   if (limits) return `${harnessSuffix(name, limits[1])} · ${limits[2]} steps, $${limits[3]} a task`;
   if (harness === "thin-own") return `${name} · thin, own done`;
   // OSWorld's switches, in the order evals/dashboard.py writes them.
-  const thin = /^thin(-hybrid)?(-plan)?(?:-planner-(.+?))?(-doneproof)?(-donecheck)?$/.exec(harness || "");
+  const thin = /^thin(-hybrid)?(-plan)?(?:-planner-(.+?))?(-exacttask)?(-doneproof)?(-donecheck)?$/.exec(harness || "");
   if (!thin) return name;
-  const [, hybrid, plan, planner, doneProof, doneCheck] = thin;
+  const [, hybrid, plan, planner, exactTask, doneProof, doneCheck] = thin;
   const parts = ["thin"];
   if (hybrid) parts.push("with tools and structure");
   if (plan) parts.push("running plan");
@@ -130,6 +130,7 @@ function harnessSuffix(name, harness) {
     const known = typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, planner);
     parts.push(`planner ${known ? PROFILE_NAMES[planner] : planner}`);
   }
+  if (exactTask) parts.push("exact task");
   if (doneProof) parts.push("done proof");
   if (doneCheck) parts.push("done check");
   return `${name} · ${parts.join(", ")}`;
@@ -269,8 +270,8 @@ function rowOutcome(run, t) {
   return taskOutcome(t);
 }
 
-// A run with the default setup: pixels, with no plan, planner, done proof or done check.
-const isDefaultSetup = (run) => !/-(hybrid|plan|doneproof|donecheck)/.test((run.config || {}).harness_profile || "");
+// A run with the default setup: pixels, with no plan, planner, exact-task line, done proof or done check.
+const isDefaultSetup = (run) => !/-(hybrid|plan|exacttask|doneproof|donecheck)/.test((run.config || {}).harness_profile || "");
 // The scored run that stands for a model or a benchmark, of runs newest first: its newest day's default setup, else
 // its newest.
 function mainOf(scored) {
@@ -704,8 +705,9 @@ function setupExtras(run) {
   const parts = [];
   if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
-  const planner = /-planner-(.+?)(?=-doneproof|-donecheck|-\d+steps|$)/.exec(harness);
+  const planner = /-planner-(.+?)(?=-exacttask|-doneproof|-donecheck|-\d+steps|$)/.exec(harness);
   if (planner) parts.push(`planner ${Object.hasOwn(PROFILE_NAMES, planner[1]) ? PROFILE_NAMES[planner[1]] : planner[1]}`);
+  if (harness.includes("exacttask")) parts.push("exact task");
   if (harness.includes("doneproof")) parts.push("done proof");
   if (harness.includes("donecheck")) parts.push("done check");
   const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);

@@ -994,6 +994,10 @@ def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends():
             "OPERON_BATCH_HINT", "batch_sha256", "batch hint",
             id="test_the_batch_hint_is_part_of_the_prompt_fingerprint",
         ),
+        pytest.param(
+            "OPERON_EXACT_TASK", "exact_task_sha256", "exact-task line",
+            id="test_the_exact_task_line_is_part_of_the_prompt_fingerprint",
+        ),
     ],
 )
 def test_a_prompt_line_is_part_of_the_prompt_fingerprint(flag, sha_key, label):

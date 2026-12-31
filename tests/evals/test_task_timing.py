@@ -121,7 +121,7 @@ def test_a_timed_out_task_says_when_and_at_which_step(tmp_path: Path, monkeypatc
 
 def _suite(tmp_path: Path, run_task) -> dict:
     spec = types.SimpleNamespace(prog="osworld", benchmark=osworld.SPEC.benchmark, title="t", hybrid=False,
-                                 planning=False)
+                                 planning=False, exact_task=False)
     args = types.SimpleNamespace(out=str(tmp_path / "out"), done_check="off", model="", gemini_model="",
                                  max_cost_usd=0)
     try:

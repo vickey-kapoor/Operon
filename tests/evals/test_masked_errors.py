@@ -122,7 +122,7 @@ def test_a_benchmark_task_masks_its_error_before_the_cut(monkeypatch: pytest.Mon
 
 def test_a_setup_error_is_masked_before_the_cut(tmp_path: Path) -> None:
     spec = types.SimpleNamespace(prog="osworld", benchmark=osworld.SPEC.benchmark, title="t", hybrid=False,
-                                 planning=False)
+                                 planning=False, exact_task=False)
     args = types.SimpleNamespace(out=str(tmp_path), done_check="off", model="openai-computer-use", gemini_model="",
                                  max_cost_usd=0.0)
     br.run_suite(spec, args, [{"domain": "d", "id": "1"}], suite_size=1, model_id=None, env_factory=object,

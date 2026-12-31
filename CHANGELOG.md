@@ -18,6 +18,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- A switch that tells the model to do exactly what the task asks and nothing more (`OPERON_EXACT_TASK`, off by
+  default; OSWorld runs: `--exact-task on`) (KAN-671).
 - `OPERON_FRESH_LOOK=watch` takes the look before each click but never skips it: the run report says how many actions
   would have been skipped and how much time the look added. Benchmarks now run this way (KAN-537).
 - The API compares two ended runs side by side (answer, steps, time, cost, what was changed and where the steps

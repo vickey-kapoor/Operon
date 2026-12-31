@@ -50,7 +50,7 @@ SUBSET_FILE = Path(__file__).with_name("osworld_subset.json")
 EVALUATE_SETTLE_S = 20.0
 SPEC = BenchSpec(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
-                 hybrid=True, none_reset_is_error=False, planning=True)
+                 hybrid=True, none_reset_is_error=False, planning=True, exact_task=True)
 # KAN-276: the file guard judges a file tool's path on the runner and, for a path the task does not name, waits for a
 # person, which auto mode never answers, so the first file call would end the task. The files are the task VM's, so a
 # hybrid run allows the home folders and /tmp as the VM spells them, and "~", which the guard reads a relative path
@@ -72,15 +72,18 @@ def task_config(repo: Path, task: dict[str, str]) -> dict[str, Any]:
 
 def operon_env(server_url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
                hybrid: bool = False, gemini_model: str = "", running_plan: bool = False,
-               planner: str = "", done_proof: bool = False) -> dict[str, str]:
+               planner: str = "", done_proof: bool = False, exact_task: bool = False) -> dict[str, str]:
     """The environment of one ``operon run`` (``bench_runner.benchmark_env``). ``hybrid`` turns on the structure
     tools and the file and shell tools (KAN-276); ``running_plan`` the screen model's own plan, and ``planner`` (a
-    Claude model id) the planner model over it (KAN-516). ``done_proof`` turns on the free proof check (KAN-541)."""
+    Claude model id) the planner model over it (KAN-516). ``done_proof`` turns on the free proof check (KAN-541),
+    ``exact_task`` the do-exactly-the-task line (KAN-671)."""
     extra: dict[str, str] = {}
     if hybrid:
         extra |= {"OPERON_TOOLS": "all", "OPERON_STRUCTURE": "on",
                   "OPERON_ALLOWED_FILE_ROOTS": ",".join(HYBRID_FILE_ROOTS)}
     extra |= planning_settings(running_plan, planner, done_proof)
+    if exact_task:
+        extra["OPERON_EXACT_TASK"] = "on"
     return desktop_env(SPEC, server_url, runs_root, model, done_check, gemini_model, extra)
 
 
@@ -89,12 +92,12 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
             logs_dir: str | None = None, model: str = "", done_check: bool = False, hybrid: bool = False,
             gemini_model: str = "", running_plan: bool = False, planner: str = "",
             run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0,
-            done_proof: bool = False) -> dict[str, Any]:
+            done_proof: bool = False, exact_task: bool = False) -> dict[str, Any]:
     """One task (``bench_runner.run_one``); the VM's address is known after the reset."""
     return bench_runner.run_one(
         SPEC, env, task, config, url=lambda: f"http://{env.vm_ip}:{env.server_port}",
         task_env=lambda url: operon_env(url, runs_root, model, done_check, hybrid, gemini_model, running_plan, planner,
-                                        done_proof),
+                                        done_proof, exact_task),
         max_steps=max_steps, timeout_s=timeout_s, python=python, runs_root=runs_root, settle_s=settle_s,
         logs_dir=logs_dir, run=run, cap_usd=cap_usd)
 
@@ -220,13 +223,14 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         parser.error("--osworld-repo (or $OSWORLD_REPO) is required to run")
     repo = Path(args.osworld_repo).expanduser()
     done_check, done_proof = args.done_check == "on", args.done_proof == "on"
+    exact_task = args.exact_task == "on"
     if hybrid and not hybrid_tools_ready(args.operon_python, run):
         parser.error("--hybrid on needs the OSWorld tool runner from KAN-273 (operon.environments.osworld_tools "
                      "and osworld_structure); without it every task would fail Operon's environment check, so "
                      "this stops before any task VM boots. Nothing ran.")
     model_id = read_model_id(
         args, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid, args.gemini_model, running_plan,
-                         planner, done_proof), run,
+                         planner, done_proof, exact_task), run,
         "OSWorld model id")
 
     def run_task(env: Any, task: dict[str, str], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
@@ -234,15 +238,15 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                        python=args.operon_python, runs_root=runs_root, logs_dir=logs_dir, model=args.model,
                        done_check=done_check, hybrid=hybrid, gemini_model=args.gemini_model,
                        running_plan=running_plan, planner=planner, run=run, cap_usd=args.task_cap_usd,
-                       done_proof=done_proof)
+                       done_proof=done_proof, exact_task=exact_task)
 
     def after_run(results: list[dict[str, Any]], out: Path, git_sha: str | None) -> None:
         if args.videos:
             save_task_videos(results, out, args.operon_python)
         # Recordings feed the free replay, whose expected_score baseline is the default Gemini model (KAN-249, KAN-361):
-        # a model profile, a hybrid run, another Gemini model, a running plan, a planner model or the done proof
-        # (it changes the prompt) saves none.
-        if (not args.model and not hybrid and not running_plan and not planner and not done_proof
+        # a model profile, a hybrid run, another Gemini model, a running plan, a planner model, the done proof or the
+        # exact-task line (both change the prompt) saves none.
+        if (not args.model and not hybrid and not running_plan and not planner and not done_proof and not exact_task
                 and args.gemini_model in ('', DEFAULT_GEMINI_MODEL)):
             save_recordings(results, out, args.operon_python, git_sha=git_sha, done_check=done_check)
 

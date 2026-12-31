@@ -510,6 +510,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_CAPTURE_BACKEND` | `mss` | Windows: `dxgi` uses GPU Desktop Duplication for the burst screenshot and settle signature; falls back to `mss` (KAN-91) |
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_GIVE_UP_LINE` | off | One line telling the native Claude and GPT computer-use models how to give up in words; such a reply ends the run even before any action (KAN-524) |
+| `OPERON_EXACT_TASK` | off | One line in the model's instructions: do exactly what the task asks, nothing more (KAN-671) |
 | `OPERON_ASK_USER` | off | The model may ask the person a question (`ask_user`); the run pauses (`waiting.kind` `question`) and the answer, never an approval, goes to the model (KAN-575) |
 | `OPERON_WAIT_BEFORE_GIVING_UP` | off | A give-up waits up to 15 minutes for the person before the run ends (`waiting.kind` `gave_up`); the model's decision is not changed (KAN-634) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |

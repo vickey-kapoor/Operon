@@ -202,6 +202,7 @@ class Settings(BaseModel):
     batch_hint: bool = _env_field("OPERON_BATCH_HINT", False)
     # Tell the native Claude and GPT computer-use models how to give up, and take that reply as a give-up (KAN-524).
     give_up_line: bool = _env_field("OPERON_GIVE_UP_LINE", False)
+    exact_task: bool = _env_field("OPERON_EXACT_TASK", False)
     # The model may ask the person a question and wait for the answer (KAN-575).
     ask_user: bool = _env_field("OPERON_ASK_USER", False)
     wait_before_giving_up: bool = _env_field("OPERON_WAIT_BEFORE_GIVING_UP", False)
@@ -608,6 +609,7 @@ class _Parser:
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             give_up_line=self.flag("OPERON_GIVE_UP_LINE", "off"),
+            exact_task=self.flag("OPERON_EXACT_TASK", "off"),
             ask_user=self.flag("OPERON_ASK_USER", "off"),
             wait_before_giving_up=self.flag("OPERON_WAIT_BEFORE_GIVING_UP", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),

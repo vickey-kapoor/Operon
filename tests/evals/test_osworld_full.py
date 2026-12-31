@@ -285,7 +285,7 @@ def test_the_free_list_leaves_out_scored_tasks(tmp_path, capsys) -> None:
 
 @pytest.mark.parametrize("key, value", [
     ("benchmark", "osworld-verified-subset"), ("model", "gpt-6.2-sol"), ("done_check", True), ("max_steps", 100),
-    ("task_timeout", 60.0), ("task_list_sha256", "0" * 64), ("osworld_commit", "d" * 40),
+    ("task_timeout", 60.0), ("task_list_sha256", "0" * 64), ("osworld_commit", "d" * 40), ("exact_task", True),
 ])
 @pytest.mark.parametrize("free", ["--list", "--job-minutes"])
 def test_the_free_list_refuses_another_kind_of_run(tmp_path, capsys, free: str, key: str, value) -> None:
@@ -296,7 +296,7 @@ def test_the_free_list_refuses_another_kind_of_run(tmp_path, capsys, free: str, 
 @pytest.mark.parametrize("key, value", [
     ("benchmark", "osworld-verified-subset"), ("model", "gpt-6.2-sol"), ("model_id", "gemini-3.8-flash"),
     ("done_check", True), ("max_steps", 100), ("task_timeout", 60.0), ("task_list_sha256", "0" * 64),
-    ("osworld_commit", "d" * 40),
+    ("osworld_commit", "d" * 40), ("exact_task", True),
 ])
 def test_resume_refuses_another_kind_of_run(repo, tmp_path, capsys, key: str, value) -> None:
     other = _write(tmp_path, "a", [(0, "passed")], **{key: value})
@@ -463,6 +463,32 @@ def test_merge_refuses_two_scores_and_mixed_runs(tmp_path, capsys) -> None:
     _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(b)]), "2 scores", TASKS[0]["id"])
     c = _write(tmp_path, "c", [(1, "failed")], max_steps=100)
     _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(c)]), "max_steps")
+
+
+def test_a_report_from_before_the_exact_task_line_counts_as_off(repo, tmp_path, capsys) -> None:
+    old = _write(tmp_path, "a", [(0, "passed")])  # no exact_task field
+    assert "exact_task" not in json.loads(old.read_text(encoding="utf-8"))
+    _run(repo, tmp_path / "off", "--part", "1/90", "--resume", str(old))
+    off = _report(tmp_path / "off")
+    assert off["exact_task"] is False and off["label"].endswith("OSWorld full")
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "no", "--part", "1/90", "--exact-task", "on", "--resume", str(old),
+                                  operon=operon), "exact_task is False, not True", "Nothing ran")
+    assert not operon.envs
+    operon = _Operon()
+    _run(repo, tmp_path / "on", "--part", "1/90", "--limit", "1", "--exact-task", "on", operon=operon)
+    on = _report(tmp_path / "on")
+    assert on["exact_task"] is True and on["label"].endswith("OSWorld full · exact task")
+    assert [env["OPERON_EXACT_TASK"] for env in operon.envs] == ["on"]
+    (new_off,) = (tmp_path / "off").glob("osworld-*.json")
+    (new_on,) = (tmp_path / "on").glob("osworld-*.json")
+    assert osworld_full.merge([str(old), str(new_off)])["exact_task"] is False
+    for pair in ([old, new_on], [new_on, old]):
+        with pytest.raises(osworld_full.Refused, match="exact_task"):
+            osworld_full.merge([str(path) for path in pair])
+    capsys.readouterr()
+    assert _split(capsys, 2, "5", "--exact-task", "off", "--resume", str(old))
+    _refused(capsys, lambda: _split(capsys, 2, "5", "--exact-task", "on", "--resume", str(old)), "exact_task")
 
 
 def _part_report(repo: Path, tmp_path: Path) -> dict:

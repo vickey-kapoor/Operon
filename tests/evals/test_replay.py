@@ -1263,6 +1263,7 @@ def _tool(name: str, **args) -> dict:
 def test_a_recording_keeps_no_text_a_tool_returned(tmp_path):
     """KAN-448: a tool's answer can be a file, a page or a secret; only the lines the done check reads stay."""
     from operon.agent.done_proof import _collect_executed
+    from operon.executor.batch_detail import batch_failure_fields
 
     controls = [{"id": "a1", "op": "type", "value": "milk"}, {"id": "a2", "op": "click"}]
     action = AgentAction.model_validate({"action_type": "batch", "actions": [
@@ -1273,8 +1274,13 @@ def test_a_recording_keeps_no_text_a_tool_returned(tmp_path):
         ToolOutput(tool="act_on_controls", ok=False,
                    output="a1 type: ok - private note\nprivate click: ok\na2 click: FAILED - private reason"),
     ]
-    executed = ExecutedAction(action=action, success=False, detail="stopped", batch_failed_index=1,
-                              inner_failed_indexes=[0], tool_outputs=outputs)
+    # The details as the executors word them: a failed tool's detail quotes its answer.
+    inner = action.actions[1]
+    failed = ExecutedAction(action=inner.actions[0], success=False, detail=f"act_on_controls: {outputs[1].output}")
+    nested = ExecutedAction(action=inner, success=False, **batch_failure_fields(inner.actions[0], failed, 0))
+    executed = ExecutedAction(action=action, success=False, tool_outputs=outputs,
+                              **batch_failure_fields(inner, nested, 1))
+    assert "private reason" in executed.detail
     append_step_log(tmp_path / "run.jsonl", step_row(executed))
     [step] = rp.logged_steps(tmp_path)
     assert step["tool_outputs"] == [
@@ -1294,3 +1300,28 @@ def test_a_recording_keeps_no_text_a_tool_returned(tmp_path):
     _collect_executed(replayed.model_dump(mode="json"), found)
     assert found == wanted and any(done.text == "milk" for done in found)
     assert asyncio.run(screen.execute(action)).tool_outputs is None
+
+
+@pytest.mark.parametrize("in_batch", [False, True])
+@pytest.mark.parametrize(("answer", "refused"), [("private words", False), ("private: Nothing was done", True)])
+def test_a_failed_tool_call_is_recorded_without_its_answer(tmp_path, answer, refused, in_batch):
+    """KAN-448: the detail of a failed call quotes its answer; only "it never ran" is kept from it."""
+    from operon.agent.done_proof import _collect_executed
+    from operon.executor.batch_detail import batch_failure_fields
+
+    call_ = AgentAction.model_validate(_tool("read_file", path="a.txt"))
+    outputs = [ToolOutput(tool="read_file", ok=False, output=answer)]
+    executed = ExecutedAction(action=call_, success=False, detail=f"read_file: {answer}", tool_outputs=outputs)
+    if in_batch:
+        batch = AgentAction.model_validate(_batch(_tool("read_file", path="a.txt"), _CLICK))
+        executed = ExecutedAction(action=batch, success=False, tool_outputs=outputs,
+                                  **batch_failure_fields(call_, executed, 0))
+    append_step_log(tmp_path / "run.jsonl", step_row(executed))
+    [step] = rp.logged_steps(tmp_path)
+    assert "private" not in json.dumps(step)
+    replayed = asyncio.run(rp.ReplayExecutor(64, 48, tmp_path, [step]).execute(executed.action))
+    wanted: list = []
+    _collect_executed(executed.model_dump(mode="json"), wanted)
+    found: list = []
+    _collect_executed(replayed.model_dump(mode="json"), found)
+    assert found == wanted and bool(found) is not refused

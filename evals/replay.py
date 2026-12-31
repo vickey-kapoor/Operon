@@ -326,6 +326,29 @@ def recordable_tool_outputs(executed: dict) -> list[dict]:
     return kept
 
 
+# How ``executor/batch_detail.py`` starts the detail of a batch (nested ones too) that failed on a tool call.
+_FAILED_ON_TOOL = re.compile(r"(?:Batch failed on batch: )*Batch failed on tool: ")
+
+
+def recordable_detail(executed: dict) -> str:
+    """The step's detail, without the answer of a failed tool call it quotes (KAN-448).
+
+    The done check reads two things there, both kept: whether the call was refused before it ran, and, in a run
+    file without the typed field, where a nested batch stopped."""
+    from operon.agent.done_proof import _fail_indexes, _refused_before_running
+
+    detail = executed.get("detail") or "done"
+    if executed.get("success", True):
+        return detail  # a tool that worked says only "ran"
+    failed = _FAILED_ON_TOOL.match(detail)
+    if failed is None and (executed.get("action") or {}).get("action_type") != "tool":
+        return detail
+    start = failed.group() if failed else ""
+    refused = _refused_before_running({**executed, "detail": detail[len(start):]})
+    marks = "".join(f"; inner batch failed at {index}" for index in _fail_indexes(executed)) if failed else ""
+    return f"{start}the tool call failed{'; nothing was done' if refused else ''}{marks}"
+
+
 def logged_steps(run_dir: Path) -> list[dict]:
     """Each logged step's action and execution outcome, as the replay compares them."""
     steps = []
@@ -336,7 +359,7 @@ def logged_steps(run_dir: Path) -> list[dict]:
             "step": step["step_index"],
             "action": compact_action(executed.get("action")),
             "success": bool(executed.get("success", True)),
-            "detail": executed.get("detail") or "done",
+            "detail": recordable_detail(executed),
             "failure_category": executed.get("failure_category"),
             **{name: executed.get(name) for name in _PROGRESS_FIELDS},
             # Only on a step that ran a tool, so every other step is recorded as before.

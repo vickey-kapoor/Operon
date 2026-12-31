@@ -11,6 +11,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Changed
+- OSWorld benchmark runs now tell Operon the test machine's public password after the task text, as OSWorld's own
+  agents are told (KAN-540). Their scores are not compared with earlier runs, and an earlier full-list run cannot be
+  resumed.
 - Operon now asks before clicks such as "Delete all" and "Send" by default (`OPERON_TRUST_CATEGORIES`, KAN-551).
   It also reads the words Gemini gives with each click and button names written without quotes. Set it to `off` to
   stop the questions. Benchmark runs keep it off: start the server with `OPERON_BENCHMARK=on` for the live benchmarks.
@@ -18,6 +21,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- The Linux desktop container can be started with no internet, on Linux hosts, for tests that show it harmful web
+  pages (`LinuxContainerProvider(no_internet=True)`; no setting turns it on) (KAN-484).
 - `OPERON_FRESH_LOOK=watch` takes the look before each click but never skips it: the run report says how many actions
   would have been skipped and how much time the look added. Benchmarks now run this way (KAN-537).
 - The API compares two ended runs side by side (answer, steps, time, cost, what was changed and where the steps
@@ -98,6 +103,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   KAN-497).
 - WebGames benchmark: 52 browser puzzles, each passed only by naming the password the solved page shows (KAN-483).
 - An optional planner model over the screen model, off by default (KAN-396).
+- OSWorld runs can switch the free proof check of the model's done on (`--done-proof on`, batch word `doneproof`);
+  it is off otherwise, whatever the machine has set, and such a run is named "done proof" (KAN-541).
 - The whole OSWorld list (360 tasks, no Google Drive) can be run in parts by hand, also from GitHub, never paying
   for a task twice,
   and Claude and GPT can be told how to give up (`OPERON_GIVE_UP_LINE`, off by default) (KAN-524).

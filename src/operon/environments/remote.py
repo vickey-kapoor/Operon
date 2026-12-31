@@ -60,19 +60,23 @@ class GuestUnavailableError(EnvironmentUnavailableError):
     """The guest agent did not answer."""
 
 
-def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str, *, action_path: bool = False) -> None:
+def _raise_for_guest_status(
+    response: httpx.Response, base_url: str, path: str, *, action_path: bool = False, detail: str | None = None
+) -> None:
     """``raise_for_status`` with a guest's own failure as GuestUnavailableError (KAN-369), so a run
     it ends is labelled environment_error, not api_error. Off the execute path (capture, reset,
     close, live frame, user input) every status but 400 is the guest's: a 5xx, or a 401/403 from a
     wrong or expired token. 400 stays an httpx.HTTPStatusError (``user_input`` turns it into a
     ValueError). On the execute path (``action_path``, which carries the model's action) a 4xx can be
-    the action's own fault, so only a 5xx is wrapped."""
+    the action's own fault, so only a 5xx is wrapped. ``detail`` (the guest's reason, already masked)
+    ends the message."""
     try:
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         if code >= 500 or (not action_path and code != 400):
-            raise GuestUnavailableError(f"guest agent at {base_url} failed on {path}: {exc}") from exc
+            reason = f": {detail}" if detail else ""
+            raise GuestUnavailableError(f"guest agent at {base_url} failed on {path}: {exc}{reason}") from exc
         raise
 
 
@@ -82,13 +86,19 @@ _INPUT_MAY_HAVE_RUN = (
 _INPUT_DID_NOT_RUN = "The run environment is unreachable; your input did not run."
 
 
-def _bad_input_detail(response: httpx.Response) -> str:
-    """The guest's reason for a 400, or "bad input" when the body does not carry one as text."""
+def _text_detail(response: httpx.Response) -> str | None:
+    """The reply body's ``detail`` when it carries one as text."""
     try:
         detail = response.json()["detail"]
     except (ValueError, KeyError, TypeError):
-        return "bad input"
-    return detail if isinstance(detail, str) else "bad input"
+        return None
+    return detail if isinstance(detail, str) else None
+
+
+def _bad_input_detail(response: httpx.Response) -> str:
+    """The guest's reason for a 400, or "bad input" when the body does not carry one as text."""
+    detail = _text_detail(response)
+    return "bad input" if detail is None else detail
 
 
 class RemoteDesktopExecutor:
@@ -216,7 +226,10 @@ class RemoteDesktopExecutor:
             # labelled GuestUnavailableError (KAN-369), so a 5xx is still retried first.
             response = await self._capture_with_retry()
         except httpx.HTTPStatusError as exc:
-            _raise_for_guest_status(exc.response, self.base_url, "/capture")
+            detail = _text_detail(exc.response)  # why the guest failed (KAN-674)
+            if detail is not None:
+                detail = redact(detail, self._secrets_used.get(self._current_run_id or "", ()))
+            _raise_for_guest_status(exc.response, self.base_url, "/capture", detail=detail)
             raise
         except httpx.HTTPError as exc:
             raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer /capture: {exc}") from exc

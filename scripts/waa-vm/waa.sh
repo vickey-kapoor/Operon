@@ -111,8 +111,11 @@ prepare() {
   fi
   if [ "$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)" != "$WAA_COMMIT" ]; then
     git -C "$REPO" fetch --quiet origin "$WAA_COMMIT"
-    git -C "$REPO" checkout --quiet --detach "$WAA_COMMIT"
   fi
+  # Always, not only when HEAD differs: right after the clone above HEAD can already be the pinned commit (it was WAA's
+  # main on 2026-12-31, by git ls-remote) with no file written yet. Run 53007019224 found no desktop_env, worked out
+  # from its log to be this. --force also puts back a missing file.
+  git -C "$REPO" checkout --quiet --force --detach "$WAA_COMMIT"
   echo "WAA commit: $(git -C "$REPO" rev-parse HEAD)"
   if ! docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
     need_space "$NEED_GB_PULL" "pulling WAA's container image"

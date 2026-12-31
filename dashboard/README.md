@@ -44,11 +44,11 @@ its page shows no Google network or disk lines; an Azure machine of unknown size
 use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is shared among its
 runs by the time their tasks ran.
 
-The OSWorld full-list page also has the score by app, out of every listed task, and "What to fix first". Two files
-served with the page hold what the database does not: `data-files/osworld-list.json` (tasks per app for each OSWorld
-commit; a test keeps it equal to `evals/osworld_full.json`) and `data-files/run-reviews.json`, a person's review of a
-pass's failures, keyed by its sorted workflow run ids. After a later part is added, the review still shows and says
-which parts it read. A pass with no review shows no reasons.
+The OSWorld full-list page also has the score by app, out of every listed task, and "What to fix first". One file
+served with the page holds what the database does not: `data-files/osworld-list.json` (tasks per app for each OSWorld
+commit; a test keeps it equal to `evals/osworld_full.json`). "Tasks that failed" groups them by why they failed, from a
+person's review in the database (see [Run reviews](#run-reviews)). After a later part is added, the review still shows
+and says which parts it read. A failed task with no review shows as "Not reviewed yet".
 
 Three OSWorld 25-task runs whose files are gone are kept from notes (`evals/osworld_from_notes.json`), marked "from
 notes": they are scores and can stand in the compare tables, but have no tasks and are never a baseline.
@@ -71,19 +71,21 @@ the same model profiles. One site (shop admin) only: compares only roughly with 
 tasks. Earlier runs of any other model still in the database are not shown.
 
 - `index.html`, `app.js`, `style.css`: the page. Plain JS, no build step.
-- `data-files/`: the OSWorld task counts and the run reviews the OSWorld page reads (see above).
+- `data-files/`: the OSWorld task counts the OSWorld page reads (see above).
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
 - `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task views: no judge reasons (they come with `report`), and a null or false field, or `attempt` 1, is left out.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
+- `api/reviews.js` (`GET /api/reviews`): why the tasks of a reviewed pass failed (see [Run reviews](#run-reviews)); `reviews` is `null` when the table could not be read.
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
 - `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from the database table `typed_bill`. `server/bill.js` reads and checks it, and replaces the typed Google Cloud, Azure and Gemini items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
-- Caching: each JSON answer has an `ETag` of its body (304 when unchanged) and is `private`, kept 10 minutes (runs, tasks, report, freescore, judge) or 1 minute (bill, runcosts).
+- Caching: each JSON answer has an `ETag` of its body (304 when unchanged) and is `private`, kept 10 minutes (runs, tasks, report, freescore, judge) or 1 minute (bill, runcosts, reviews).
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
-- `schema/typed_costs.sql`: the tables written by hand (`typed_bill`, `lost_calls`, `cost_log`).
+- `schema/typed_costs.sql`: the cost tables written by hand (`typed_bill`, `lost_calls`, `cost_log`).
+- `schema/run_reviews.sql`: the table of run reviews, written by hand (`run_reviews`).
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
 
 ## Monthly bill
@@ -181,6 +183,43 @@ and the server log names its run id. For a run with an entry, the page shows the
 totals, and no longer marks the model cost as too low for lost calls; other gaps still do. When one workflow run holds
 several GPT runs, the entry is ignored, as it cannot be split.
 
+## Run reviews
+
+After a person has read the failed tasks of an OSWorld full-list pass, the reasons go in the table `run_reviews`, one
+row per pass. **This repository is public: real review notes never go in it**, only in the database.
+
+To set up, apply `schema/run_reviews.sql` in the Neon SQL editor (or connector), as the owner. It is safe to apply
+again. It also lets the `dashboard_ro` role read the table, if the role exists; if you make the role later, apply the
+file again.
+
+To write a review, run an upsert. The values below are made up:
+
+```sql
+INSERT INTO run_reviews (run_ids, entry) VALUES ('77,78', $json$
+  {"reviewed": "2026-12-26", "not_run_why": "the example limit was reached",
+   "tasks": [{"task": "chrome/00000000-0000-0000-0000-000000000000", "kind": "misclick",
+              "why": "It clicked the wrong button", "note": "Example sentence about this task.",
+              "step": 3, "sure": true}]}
+$json$)
+ON CONFLICT (run_ids) DO UPDATE SET entry = EXCLUDED.entry;
+```
+
+A new value replaces the whole review.
+
+- `run_ids`: the pass's GitHub workflow run ids, each once, sorted as text and joined by commas, with no spaces.
+- `reviewed`: the date, `YYYY-MM-DD`. `not_run_why` (optional): why the other tasks did not run.
+- `tasks`: a list, which may be empty. No task twice.
+- `task`: the stored name, as in `bench_task_results.task`: `<app>/<OSWorld task id>`, such as `chrome/<id>`.
+- `why`: the plain reason, one line. Tasks with exactly the same `why` are grouped, so word it the same way each time.
+- `note`: one line about this task. `step` (optional, may be `null` or `""`): the step where it first went wrong, a
+  whole number, 1 or more. `sure`: `true` or `false`.
+- `kind`, exactly one of: `misread the screen`, `misclick`, `acted too early`, `went in circles`,
+  `surprise on screen`, `blocked or had no access`, `did something other than asked`,
+  `should have said it can't be done`, `stopped without checking`, `ran out of steps or money`,
+  `the test's own fault`, `can't tell`. A reason whose tasks are all `can't tell` is never put under "What to fix first".
+
+A review that breaks a rule is skipped whole, and the server log names its `run_ids` and the problem.
+
 ## Access
 
 The dashboard is protected by Vercel's own login (Settings > Deployment Protection >
@@ -204,7 +243,8 @@ GRANT SELECT ON bench_runs, bench_task_results TO dashboard_ro;
 GRANT SELECT ON judge_checks TO dashboard_ro;
 ```
 
-`schema/typed_costs.sql` grants `SELECT` on `typed_bill` and `lost_calls` itself (see [Monthly bill](#monthly-bill)).
+`schema/typed_costs.sql` grants `SELECT` on `typed_bill` and `lost_calls` itself (see [Monthly bill](#monthly-bill)), and
+`schema/run_reviews.sql` on `run_reviews` (see [Run reviews](#run-reviews)).
 
 The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist.
 

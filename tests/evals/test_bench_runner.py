@@ -18,7 +18,7 @@ MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_INTENT_CHECK_MODEL",
 # Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE", "OPERON_STRUCTURE_READ",
-    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_GIVE_UP_LINE",
+    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_GIVE_UP_LINE", "OPERON_DONE_PROOF",
     "OPERON_ASK_USER", "OPERON_WAIT_BEFORE_GIVING_UP", "OPERON_STUCK_MODEL", "OPERON_LESSONS", "OPERON_BROWSER_PROFILE", "OPERON_TRUST_CATEGORIES", "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS",
     "OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS", "OPERON_USE_VERTEX",
     "OPERON_CHANGE_NOTE", "OPERON_UNCHANGED_NOTE", "OPERON_BATCH_HINT", "OPERON_LOOP_FLAG",
@@ -159,3 +159,30 @@ def test_each_runner_keeps_its_own_desktop_size_and_settle_wait(
         env, {"domain": "os", "id": "abc", "instruction": "x"}, {}, **where, max_steps=5, timeout_s=9,
         run=lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
     assert (floors, waits) == ([floor], [settle])
+
+
+@pytest.mark.parametrize("module, name, password", [
+    ("osworld", "SPEC", "password"), ("osworld_full", "SPEC", "password"),
+    ("osworld_v2", "SPEC", "osworld-public-evaluation"), ("waa", "SPEC", ""), ("sanity", "SPEC", ""),
+    ("sanity", "APP_SPEC", ""), ("practice_desktop", "SPEC", "")])
+def test_kan_540_only_osworld_tasks_end_with_the_vm_password(monkeypatch: pytest.MonkeyPatch, module: str, name: str,
+                                                              password: str) -> None:
+    from evals import bench_runner
+
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs) -> SimpleNamespace:
+        commands.append(command)
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    env = SimpleNamespace(reset=lambda task_config: {}, evaluate=lambda: 1.0)
+    bench_runner.run_one(getattr(importlib.import_module(f"evals.{module}"), name), env,
+                         {"domain": "os", "id": "abc", "instruction": "Do the task."}, {}, url=lambda: "http://10.1.1.1:5000",
+                         task_env=lambda url: {}, max_steps=5, timeout_s=9, python=None, runs_root=None, settle_s=0.0,
+                         logs_dir=None, run=run)
+    line = f"My computer's password is '{password}', feel free to use it when you need sudo rights."
+    assert [c[-1] for c in commands] == [f"Do the task.\n{line}" if password else "Do the task."]
+    if not password:
+        assert "password" not in commands[0][-1]

@@ -212,10 +212,13 @@ def run_args(tmp_path: Path, *extra: str, cap: str = "5") -> list[str]:
 
 
 @pytest.mark.parametrize("extra", [["--max-cost-usd", "0"], ["--max-cost-usd", "inf"], ["--done-check", "on"],
-                                   ["--gemini-base-url", "http://example.com"]])
-def test_bad_run_settings_start_nothing(tmp_path: Path, extra: list[str]) -> None:
+                                   ["--gemini-base-url", "http://example.com"], ["--running-plan", "on"],
+                                   ["--planner", "claude-opus-5-5"], ["--done-proof", "on"]])
+def test_bad_run_settings_start_nothing(tmp_path: Path, extra: list[str], capsys) -> None:
     with pytest.raises(SystemExit):
         p.main(run_args(tmp_path, *extra), env_factory=lambda repo: pytest.fail("started"))
+    if extra[0] in ("--running-plan", "--planner", "--done-proof"):
+        assert f"unrecognized arguments: {' '.join(extra)}" in capsys.readouterr().err
 
 
 def test_a_run_needs_a_cost_cap(tmp_path: Path) -> None:

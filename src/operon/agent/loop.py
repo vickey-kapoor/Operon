@@ -4771,18 +4771,18 @@ class AgentLoop:
                 *( [ctx.after_artifact_path] if ctx.after_captured else [] ),
                 *( [perception_debug.prompt_artifact_path] if perception_debug.prompt_artifact_path else [] ),
                 *( [perception_debug.raw_response_artifact_path] if perception_debug.raw_response_artifact_path else [] ),
-                perception_debug.parsed_artifact_path,
+                *( [perception_debug.parsed_artifact_path] if perception_debug.parsed_artifact_path else [] ),
                 *( [perception_debug.usage_artifact_path] if perception_debug.usage_artifact_path else [] ),
                 *( [perception_debug.diagnostics_artifact_path] if perception_debug.diagnostics_artifact_path else [] ),
                 *( [policy_debug.prompt_artifact_path] if policy_debug.prompt_artifact_path else [] ),
                 *( [policy_debug.raw_response_artifact_path] if policy_debug.raw_response_artifact_path else [] ),
-                policy_debug.parsed_artifact_path,
+                *( [policy_debug.parsed_artifact_path] if policy_debug.parsed_artifact_path else [] ),
                 *( [policy_debug.usage_artifact_path] if policy_debug.usage_artifact_path else [] ),
                 *(
                     [
                         *( [verification_debug.prompt_artifact_path] if verification_debug.prompt_artifact_path else [] ),
                         *( [verification_debug.raw_response_artifact_path] if verification_debug.raw_response_artifact_path else [] ),
-                        verification_debug.parsed_artifact_path,
+                        *( [verification_debug.parsed_artifact_path] if verification_debug.parsed_artifact_path else [] ),
                         *( [verification_debug.usage_artifact_path] if verification_debug.usage_artifact_path else [] ),
                         *( [verification_debug.diagnostics_artifact_path] if verification_debug.diagnostics_artifact_path else [] ),
                     ]

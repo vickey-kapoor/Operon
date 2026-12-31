@@ -13,17 +13,11 @@ from operon.clients.anthropic_computer_use import NAVIGATE_TOOL
 from operon.core.paths import prompts_dir
 from operon.core.settings import get_settings
 
-from .backends import test_browser_claude_computer_use as claude_tests
-from .backends.model_adapter import test_openai_native as openai_tests
-from .backends.model_adapter.conftest import (
-    ScriptedChat,
-    chat_reply,
-    frame,  # noqa: F401 - a fixture
-    sample,
-    state,
-)
-from .backends.word_only_clients import claude_text_reply
-from .test_prompt_fingerprint import _all_backends, _claude, _run_fingerprint
+from ...test_prompt_fingerprint import _all_backends, _claude, _run_fingerprint
+from .. import test_browser_claude_computer_use as claude_tests
+from ..word_only_clients import claude_text_reply
+from . import test_openai_native as openai_tests
+from .conftest import ScriptedChat, chat_reply, sample, state
 
 LINE = (
     "Do exactly what the task asks, and nothing more. Change the file or setting it names, in place, unless it asks "
@@ -98,7 +92,7 @@ def _plain(text: str) -> str:
 
 @pytest.mark.parametrize("name", NAMES)
 async def test_every_backend_sends_the_line_once_when_on_and_nothing_else_changes(
-    name: str, monkeypatch: pytest.MonkeyPatch, frame  # noqa: F811
+    name: str, monkeypatch: pytest.MonkeyPatch, frame
 ) -> None:
     monkeypatch.delenv("OPERON_EXACT_TASK", raising=False)
     unset = await _sent(name, frame)

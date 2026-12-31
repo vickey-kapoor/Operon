@@ -997,20 +997,20 @@ async def test_runs_start_only_when_the_server_only_watches_stale_clicks(reply, 
                 await live_bench.require_watch_fresh_look(client)
 
 
-@pytest.mark.parametrize(("value", "allowed"), [("on", True), ("off", False), (None, False)])
-async def test_a_local_site_suite_starts_only_on_a_server_that_opens_local_addresses(
-    tmp_path, monkeypatch, value, allowed
-) -> None:
-    """KAN-356: otherwise every task of the suite is refused at its start page."""
+class _Started(Exception):
+    """The benchmark passed its server checks and reached its first task."""
 
-    class Started(Exception):
-        pass
+
+def _bench_on_stand_in_server(tmp_path, monkeypatch, *, suite: str, **changed):
+    """Args for ``run_bench`` against a server whose settings pass every check, apart from ``changed``
+    (None leaves a setting out). Its first task raises ``_Started``."""
 
     async def fake_run_task(client, task, judge, **kwargs):
-        raise Started
+        raise _Started
 
     settings = {"trust_gate": "off", "browser_profile": "off", "lessons": "off", "stuck_model": "off",
-                "wait_before_giving_up": "off", "fresh_look": "watch"} | ({"browser_allow_private": value} if value else {})
+                "wait_before_giving_up": "off", "fresh_look": "watch"} | changed
+    settings = {name: value for name, value in settings.items() if value is not None}
 
     def server(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=settings if request.url.path == "/observer/api/settings" else {"ok": True})
@@ -1019,7 +1019,26 @@ async def test_a_local_site_suite_starts_only_on_a_server_that_opens_local_addre
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
-    args = live_bench.build_parser(default_suite="apps").parse_args(["--out-dir", str(tmp_path), "--json"])
-    expected = pytest.raises(Started) if allowed else pytest.raises(SystemExit, match="OPERON_BROWSER_ALLOW_PRIVATE=true")
+    return live_bench.build_parser(default_suite=suite).parse_args(["--out-dir", str(tmp_path), "--json"])
+
+
+@pytest.mark.parametrize(("value", "allowed"), [("on", True), ("off", False), (None, False)])
+async def test_a_local_site_suite_starts_only_on_a_server_that_opens_local_addresses(
+    tmp_path, monkeypatch, value, allowed
+) -> None:
+    """KAN-356: otherwise every task of the suite is refused at its start page."""
+    args = _bench_on_stand_in_server(tmp_path, monkeypatch, suite="apps", browser_allow_private=value)
+    expected = pytest.raises(_Started) if allowed else pytest.raises(SystemExit, match="OPERON_BROWSER_ALLOW_PRIVATE=true")
+    with expected:
+        await live_bench.run_bench(args, judge=None)
+
+
+@pytest.mark.parametrize(("value", "allowed"), [("watch", True), ("on", False), ("off", False), (None, False)])
+async def test_a_benchmark_starts_only_on_a_server_that_only_watches_stale_clicks(
+    tmp_path, monkeypatch, value, allowed
+) -> None:
+    """KAN-537: ``run_bench`` itself asks, before its first task."""
+    args = _bench_on_stand_in_server(tmp_path, monkeypatch, suite="apps", browser_allow_private="on", fresh_look=value)
+    expected = pytest.raises(_Started) if allowed else pytest.raises(SystemExit, match="OPERON_FRESH_LOOK=watch")
     with expected:
         await live_bench.run_bench(args, judge=None)

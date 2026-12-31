@@ -1330,3 +1330,88 @@ def test_the_hidden_input_guard_detects_violations() -> None:
     ]
     for source in good:
         assert _shown_input_violations(source, "x.py") == [], source
+
+
+_MASKED_CUTS = frozenset({"cut_text", "error_text"})  # evals.bench_runner: they mask the whole text, then cut it
+
+
+def _holds_error_text(node: ast.AST, name: str) -> bool:
+    """Whether ``node`` is a text made from the exception bound to ``name`` that nothing has masked and cut: an
+    f-string, ``str()`` or ``repr()`` of it, or a method, call, subscript or ``+`` chain on those."""
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            (isinstance(part.value, ast.Name) and part.value.id == name) or _holds_error_text(part.value, name)
+            for part in node.values
+            if isinstance(part, ast.FormattedValue)
+        )
+    if isinstance(node, ast.Call):
+        called = _call_name(node)
+        if called in _MASKED_CUTS:
+            return False
+        if called in ("str", "repr") and any(isinstance(a, ast.Name) and a.id == name for a in node.args):
+            return True
+        inner: list[ast.AST] = [*node.args, *(k.value for k in node.keywords)]
+        if isinstance(node.func, ast.Attribute):
+            inner.append(node.func.value)
+        return any(_holds_error_text(part, name) for part in inner)
+    if isinstance(node, ast.Attribute | ast.Subscript | ast.Starred):
+        return _holds_error_text(node.value, name)
+    if isinstance(node, ast.BinOp):
+        return _holds_error_text(node.left, name) or _holds_error_text(node.right, name)
+    if isinstance(node, ast.BoolOp):
+        return any(_holds_error_text(part, name) for part in node.values)
+    return False
+
+
+def _cut_error_texts(source: str, rel: str) -> list[str]:
+    """Every place in an ``except ... as NAME`` block that cuts a text made from NAME (KAN-504)."""
+    lines = {
+        node.lineno
+        for handler in ast.walk(ast.parse(source))
+        if isinstance(handler, ast.ExceptHandler) and handler.name
+        for statement in handler.body
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Slice)
+        and (node.slice.lower is not None or node.slice.upper is not None)
+        and _holds_error_text(node.value, handler.name)
+    }
+    return [f"{rel}:{line}" for line in sorted(lines)]
+
+
+def test_benchmark_error_texts_are_masked_before_they_are_cut() -> None:
+    found = [
+        violation
+        for path in sorted((REPO / "evals").rglob("*.py"))
+        for violation in _cut_error_texts(_read(path), path.relative_to(REPO).as_posix())
+    ]
+    assert not found, "use bench_runner.error_text or cut_text: mask the whole text, then cut (KAN-504): " + ", ".join(found)
+
+
+def test_the_cut_error_text_guard_detects_violations() -> None:
+    def handler(line: str) -> str:
+        return f"try:\n    f()\nexcept Exception as exc:\n    {line}\n"
+
+    for line in (
+        'error = f"{type(exc).__name__}: {exc}"[:300]',
+        'error = "replay: " + f"{exc}"[:300]',
+        "why = str(exc)[-200:]",
+        "why = repr(exc)[10:]",
+        'why = said or str(exc).split("\\n")[0][:200]',
+        "why = str(exc).splitlines()[0][:150]",
+        'why = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]',
+        'error = scrub(f"{type(exc).__name__}: {exc}")[:300]',
+        "print(f'{str(exc)[:200]}')",
+    ):
+        assert _cut_error_texts(handler(line), "x.py") == ["x.py:4"], line
+    for line in (
+        "error = error_text(exc)",
+        "why = cut_text(str(exc), 300)",
+        'why = cut_text(str(exc), big).split("\\n")[0][:200]',
+        'why = " ".join(bench_runner.error_text(exc, big).split())[:200]',
+        'why = f"{type(exc).__name__}"[:20]',
+        "why = str(exc)[:]",
+        "why = str(other)[:200]",
+    ):
+        assert _cut_error_texts(handler(line), "x.py") == [], line
+    assert _cut_error_texts("why = str(exc)[:200]\n", "x.py") == []

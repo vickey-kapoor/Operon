@@ -56,6 +56,8 @@ from evals.bench_runner import (
     cost_cap,
     cost_text,
     current_gemini_model,
+    cut_text,
+    error_text,
     find_run_since,
     lost_stop,
     lost_summary,
@@ -373,18 +375,16 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
 
 
 def stderr_tail(text: str, limit: int = 300, hide: Callable[[str], str] | None = None) -> str:
-    """The last lines of a process's output, trimmed, with secrets hidden by ``operon.core.secret_text`` before it is
-    cut. ``hide`` masks anything else the caller must not keep, also before the cut. If the masker cannot be loaded,
-    the output is withheld, never shown unmasked."""
+    """The last lines of a process's output, trimmed. The whole output is masked by ``bench_runner.cut_text`` (stored
+    vault values, secret settings including each extra browser header, and secret shapes) before anything is cut, then
+    by ``hide`` for what else the caller must not keep. If either fails, the output is withheld, never shown unmasked."""
+    text = cut_text(text, sys.maxsize)
+    if text == bench_runner._WITHHELD:
+        return "output withheld (it could not be masked)"
     try:
-        from operon.core.secret_text import build_needles, clean_text
-        from operon.core.settings import SECRET_VARIABLES
-
-        values = [os.environ[name] for name in sorted(SECRET_VARIABLES) if os.environ.get(name)]
-        text = clean_text(text, build_needles(values))
         if hide:
             text = hide(text)
-    except Exception as exc:  # fail closed: no masker, no output
+    except Exception as exc:  # fail closed
         return f"output withheld ({type(exc).__name__})"
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
     return " | ".join(lines[-3:])[-limit:] or "no output"
@@ -411,7 +411,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_id = parse_run_id(out_text + err_text)
         timed_out = True
     except Exception as exc:  # one task's failure must not stop the others
-        error = f"{type(exc).__name__}: {exc}"[:300]
+        error = error_text(exc)
     ended = time.time()
     write_task_log(str(out / "logs"), task["task_id"], f"timed_out={timed_out} error={error}", out_text, err_text, wall)
     run_id = run_id or find_run_since(runs_root, wall)
@@ -420,7 +420,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         counts = write_trajectory(task, run_dir, out / "trajectories" / task["task_id"])
     except OSError as exc:
         counts = {"steps": 0, "screenshots": 0}
-        error = error or f"trajectory: {type(exc).__name__}: {exc}"[:300]
+        error = error or "trajectory: " + error_text(exc, 300 - len("trajectory: "))
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
     why = broke_off(None if hit else exit_code, timed_out, run_status)
@@ -477,7 +477,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, vide
             if done.returncode == 0:
                 made += 1
                 continue
-            why = (done.stderr or done.stdout or "").strip()[-200:]
+            why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
         except Exception as exc:
             why = str(exc)
         try:
@@ -991,7 +991,7 @@ def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model:
         gaps.append("a call was not recorded")
     if gaps is not None and done.returncode < 0:  # killed: a call in flight may be billed
         gaps.append("the grader was killed by a signal")
-    tail = ((done.stderr or "") + (done.stdout or "")).replace(api_key, "***")[-600:]
+    tail = cut_text(((done.stderr or "") + (done.stdout or "")).replace(api_key, "***"), 600, tail=True)
     if done.returncode != 0:
         raise GraderError(f"the grader exited {done.returncode}: {tail}")
     if notes is not None and tail.strip():

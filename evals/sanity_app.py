@@ -27,7 +27,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from evals.bench_runner import SHARED_SETTINGS, run_state
+from evals.bench_runner import SHARED_SETTINGS, cut_text, run_state
 
 # Where the driver finds things on the app's page, all in one place: a stable id first, then what a person reads
 # (role and name), so a new layout does not break it.
@@ -292,7 +292,7 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
             said = read_text(page, "start_error")
         except PlaywrightError:
             said = ""
-        seen["start_problem"] = said or str(exc).split("\n")[0][:200]
+        seen["start_problem"] = said or cut_text(str(exc), sys.maxsize).split("\n")[0][:200]
         return
     seen["run_id"] = run_id
     print(f"Run {run_id} started", flush=True)  # the line evals.bench_runner reads the run id from
@@ -336,7 +336,7 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
                 seen["picture_while_working"] = ended(job, run_id) is None or seen["picture_while_working"]
             page.wait_for_timeout(POLL_MS)  # also lets the socket's frames be handled
         except PlaywrightError as exc:
-            problems.append(f"the page stopped answering: {str(exc).splitlines()[0][:150]}")
+            problems.append(f"the page stopped answering: {cut_text(str(exc), sys.maxsize).splitlines()[0][:150]}")
             time.sleep(POLL_MS / 1000)
     if seen["timed_out"]:
         pressed_at = saved_run(job, run_id).get("step_count") or 0
@@ -374,7 +374,7 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
             seen["steps_at_end"] = steps_shown(page)
             page.wait_for_timeout(1500)  # the ending stays in the video
         except PlaywrightError as exc:
-            problems.append(f"the page stopped answering: {str(exc).splitlines()[0][:150]}")
+            problems.append(f"the page stopped answering: {cut_text(str(exc), sys.maxsize).splitlines()[0][:150]}")
     seen["ending_problem"] = "; ".join(dict.fromkeys(problems)) or None
 
 
@@ -413,7 +413,7 @@ def save_video(video: Any, target: Path) -> None:
     try:
         video.save_as(target)
     except PlaywrightError as exc:
-        print(f"::warning::no video of the app page: {str(exc).splitlines()[0][:200]}", flush=True)
+        print(f"::warning::no video of the app page: {cut_text(str(exc), sys.maxsize).splitlines()[0][:200]}", flush=True)
 
 
 def drive(job: dict[str, Any], *, server_command: list[str] | None = None) -> dict[str, Any]:

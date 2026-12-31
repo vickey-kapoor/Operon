@@ -47,7 +47,8 @@ session and subagent): read it when you build a story. It adds what used to live
    or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
    the same jobs. Dispatch on a branch only when there is no PR, or no PR run for the head. Each new commit gets its
    own PR run, and the "Real check:" link must be updated to it.
-5. **Mark the draft PR ready** once that run is green (the gate skips drafts and Codex reviews only a ready PR). Fill
+5. **Fill in the draft PR, then hand it over** once that run is green. The builder never marks it ready: Operon reviewer does, after its own check
+   (`docs/merging.md`, "Who does it"; the gate skips drafts and Codex reviews only a ready PR). Fill
    `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
    any code block, and links a run of the head commit. Add a "Who did what" line (for example
    `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder

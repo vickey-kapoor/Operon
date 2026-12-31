@@ -519,14 +519,14 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_LESSONS` / `OPERON_LESSON_MODEL` | off / `gemini-3.5-flash-lite` | A failed run leaves a short masked lesson; later runs that match are sent up to three as notes (KAN-572) |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_CHECKPOINTS` | on | Mark interrupted runs at startup; resume on request |
-| `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all seven | Named risk categories (payment, send, delete, account, install, login, irreversible_submit) need approval |
 | `OPERON_SECRETS` | off | Secrets vault placeholders |
 | `OPERON_AUTO_CONFIRM` | off | `operon run` answers the model's own confirmation (at most 10 per run) |
 | `OPERON_CLICK_TEXT` | off | The trust gate reads the text under a click with OCR (needs the `ocr` extra) |
 | `OPERON_CLAUDE_ZOOM` | off | Lets Claude ask for a zoomed crop of the current screenshot |
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
-Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
+Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TRUST_CATEGORIES` (named risks such as payment, send and
+delete need approval; off on a benchmark run, KAN-551), `OPERON_TOOLS=on` (no `run_shell`),
 `OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` stay off.
 
 ## Invariants

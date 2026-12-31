@@ -674,7 +674,7 @@ def test_a_new_subtask_note_replaces_the_queued_one(path) -> None:
     assert [hint if isinstance(hint, str) else hint[0] for hint in queued] == ["other", "second"]
 
 
-async def test_gemini_give_up_call_is_answered_as_not_run_and_not_replayed(tmp_path: Path) -> None:
+async def test_gemini_give_up_call_is_answered_as_not_run_and_not_replayed(monkeypatch, tmp_path: Path) -> None:
     from operon.agent.backends.browser_computer_use import GIVE_UP
     from tests.agent.backends.test_gemini_give_up import (
         _browser,
@@ -685,6 +685,9 @@ async def test_gemini_give_up_call_is_answered_as_not_run_and_not_replayed(tmp_p
         _run,
     )
 
+    # The planner's "Sign in first" step is a login phrase, so with the risk categories (on by default since
+    # KAN-551) the gate asks before the next click; this test is about the give_up answer, not the pause.
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
     backend, client = _browser([_reply(_click()), _reply(_give_up()), _reply(_click())])
     errors: list[tuple[str, str | None]] = []
     build_response = client.build_function_response_content

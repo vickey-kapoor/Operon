@@ -13,6 +13,13 @@ from tests.e2e_artifacts import ENV_VAR, save_run_artifacts
 from .site import TestSite
 
 
+@pytest.fixture(autouse=True)
+def _no_risk_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-551: the categories are on by default; these scripted runs click Send and Delete for other reasons.
+    Not OPERON_BENCHMARK=on, which would also refuse the abilities some Run room tests switch per task."""
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "off")
+
+
 def pytest_collection_modifyitems(items):
     for item in items:
         if "browser_e2e" in str(item.fspath).replace("\\", "/"):

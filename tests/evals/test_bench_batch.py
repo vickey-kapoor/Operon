@@ -279,7 +279,7 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     assert _workflow("osworld-v2-bench.yml")["name"] in listed and _workflow("waa-bench.yml")["name"] in listed
     assert _workflow("osworld-full-bench.yml")["name"] in listed
     assert "Run browser test tasks (engine)" not in listed and "Run desktop test tasks (engine)" not in listed
-    downloads = [ln for ln in (WORKFLOWS / "dashboard-data.yml").read_text(encoding="utf-8").splitlines() if "gh run download" in ln and "--pattern" in ln]
+    downloads = [ln for step in dashboard["jobs"]["import"]["steps"] if "run" in step for ln in step["run"].splitlines() if "gh run download" in ln and "--pattern" in ln]
     assert len(downloads) == 2
     assert all("--pattern 'osworld-report*'" in ln for ln in downloads)
     assert _workflow("mind2web.yml")["name"] == "Run Online-Mind2Web web tasks (engine)"

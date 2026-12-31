@@ -148,6 +148,9 @@ div.task, .task-fold { border-top: 0; border-bottom: 1px solid var(--line); }
 .task .name { flex: 1; font-size: 14px; }
 .task .sub { font-size: 13px; }
 summary.task::after { margin-left: 0; width: 14px; }
+/* The wrong step's pictures take a line of their own under a failed task; they scroll sideways on a phone. */
+.task:has(.filmstrip) { flex-wrap: wrap; }
+.task > .filmstrip { flex-basis: 100%; }
 .pill { font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--soft); }
 .pill.success { color: var(--good); }
 .pill.missed { color: var(--warning); }

@@ -6,11 +6,13 @@ Linux runs the full offline suite. Windows defers CI and evaluation tooling on P
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -188,7 +190,7 @@ def test_without_xdist_the_config_dir_is_unchanged() -> None:
     assert _config_dir_under(None).endswith(os.path.join(".var", "test-user-config"))
 
 
-def test_only_terraform_can_skip_on_unchanged_pr_inputs_and_npm_audit_always_runs() -> None:
+def test_terraform_skips_on_unchanged_pr_inputs_and_npm_audit_always_runs() -> None:
     checkout, probe, *checks = JOBS["terraform"]["steps"]
     assert checkout["with"]["fetch-depth"] >= 2
     assert probe["if"] == "github.event_name == 'pull_request'"
@@ -226,3 +228,128 @@ def test_a_push_and_a_dispatch_on_main_share_a_concurrency_group() -> None:
         ),
         "cancel-in-progress": True,
     }
+
+
+# KAN-669: the jobs whose steps a docs-only pull request skips. The jobs themselves always run and end in success.
+DOCS_SKIP_JOBS = ("test-windows", "desktop", "desktop-windows", "browser-e2e", "run-room-tasks", "run-room-report")
+NOT_DOCS_ONLY = "steps.docs.outputs.only != 'true'"
+DOCS_PROBE = {
+    "name": "Check for a docs-only change",
+    "id": "docs",
+    "if": "github.event_name == 'pull_request'",
+    "shell": "bash",
+    "env": {"BASE": "${{ github.event.pull_request.base.sha }}"},
+    "run": 'bash tests/docs_only.sh "$BASE"',
+}
+
+
+@pytest.mark.parametrize("name", DOCS_SKIP_JOBS)
+def test_a_docs_only_pr_skips_the_steps_and_never_the_job(name: str) -> None:
+    job = JOBS[name]
+    assert job.get("if") == ("${{ !cancelled() }}" if name == "run-room-report" else None)
+    checkout, probe, *steps = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["fetch-depth"] == 2 and "if" not in checkout
+    assert probe == DOCS_PROBE
+    assert steps
+    for step in steps:
+        condition = str(step.get("if", "")).removeprefix("${{").removesuffix("}}")
+        assert "||" not in condition, step
+        assert NOT_DOCS_ONLY in [part.strip() for part in condition.split("&&")], step
+
+
+def test_no_other_job_looks_for_a_docs_only_change() -> None:
+    """The Linux suite and the cheap checks always run in full."""
+    others = {name: job for name, job in JOBS.items() if name not in DOCS_SKIP_JOBS}
+    assert "test" in others
+    for name, job in others.items():
+        text = yaml.safe_dump(job)
+        assert "steps.docs" not in text and "docs_only.sh" not in text, name
+
+
+def test_the_script_keeps_lf_endings_in_a_windows_checkout() -> None:
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "tests/docs_only.sh text eol=lf" in attributes.splitlines()
+
+
+DOCS_ONLY_CHANGES: dict[str, tuple[str, ...]] = {
+    "a doc": ("docs/a.md",),
+    "a deep doc": ("docs/deep/b.md",),
+    "a lesson": ("docs/lessons/x.md",),
+    "a picture": ("docs/assets/a.png",),
+    "the root CLAUDE.md": ("CLAUDE.md",),
+    "the changelog": ("CHANGELOG.md",),
+}
+OTHER_CHANGES: dict[str, tuple[str, ...]] = {
+    "the readme": ("README.md",),
+    "code": ("src/x.py",),
+    "a folder's CLAUDE.md": ("src/operon/core/CLAUDE.md",),
+    "a skill": (".claude/skills/pipeline/SKILL.md",),
+    "a dot folder in docs": ("docs/x/.claude/a.md",),
+    "a workflow": (".github/workflows/ci.yml",),
+    "the workflow rules": (".github/CLAUDE.md",),
+    "the script itself": ("tests/docs_only.sh",),
+    "data in docs": ("docs/data.csv",),
+    "a prompt": ("src/operon/prompts/tools/x.md",),
+    "a doc and code": ("docs/a.md", "src/x.py"),
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+def _write(repo: Path, path: str, text: str) -> None:
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash and git")
+@pytest.mark.parametrize(
+    ("case", "only"),
+    [(case, True) for case in [*DOCS_ONLY_CHANGES, "a deleted doc"]]
+    + [(case, False) for case in [*OTHER_CHANGES, "code renamed to a doc", "no base", "unknown base", "empty diff"]],
+)
+def test_the_docs_only_script(case: str, only: bool, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _write(repo, "docs/old.md", "an old doc\n")
+    _write(repo, "src/old.py", "x = 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    if case == "a deleted doc":
+        _git(repo, "rm", "-q", "docs/old.md")
+    elif case == "code renamed to a doc":
+        _git(repo, "mv", "src/old.py", "docs/x.md")
+    else:
+        for path in {**DOCS_ONLY_CHANGES, **OTHER_CHANGES}.get(case, ()):
+            _write(repo, path, "new\n")
+    if case in ("no base", "unknown base"):
+        _write(repo, "docs/a.md", "new\n")  # a docs-only change: only the base makes it run everything
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "change", "--allow-empty")
+
+    base = {"no base": "", "unknown base": "1" * 40}.get(case, base)
+    output = tmp_path / "output"
+    output.touch()
+    done = subprocess.run(
+        ["bash", str(ROOT / "tests" / "docs_only.sh"), base],
+        cwd=repo,
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert output.read_text(encoding="utf-8") == ("only=true\n" if only else "")
+    assert len(done.stdout.splitlines()) == 1

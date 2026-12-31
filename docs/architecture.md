@@ -556,6 +556,8 @@ Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PR
 Windows-only tooling regressions may first surface on the next full run. CI runs nothing on macOS, so a
 Mac-only bug is not caught there. Every other job except "Nightly report" runs
 on PRs, browser and desktop end to end, live server tests and scripted evals included; Terraform may skip steps (below).
+On a docs-only PR (`tests/docs_only.sh`) the Windows, desktop, browser and Run room jobs start, skip their steps and
+pass (KAN-669); Linux tests still run in full, and a doc problem only Windows would show first appears on main's run.
 Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
 Pushes to main, nightly runs and manual dispatches also run the full Windows suite. The PR's own run is the
 pre-merge E2E evidence, so there is no need to dispatch CI on a PR branch. The dashboard Node tests are part of

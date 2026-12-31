@@ -265,14 +265,16 @@ catalog:
   gemini-3.5-flash:
     provider: gemini
     alias_of: gemini-3.6-flash
-  # Google's INTRO price, through 2026-12-31 (checked 2026-12-16). From 2027-01-01 it is 1.50 / 7.50 / 0.15:
-  # KAN-372 changes this price on 2027-01-01.
+  # Intro price through 2026-12-31, then the regular one: https://aistudio.google.com/docs/pricing, read 2026-12-31.
   gemini-3.8-flash:
     provider: gemini
     label: Gemini 3.8 Flash
     osworld: true
     run_room: true
     pricing: {input_per_mtok: 0.75, output_per_mtok: 3.75, cached_input_per_mtok: 0.075}
+    price_change:
+      from: 2027-01-01
+      pricing: {input_per_mtok: 1.50, output_per_mtok: 7.50, cached_input_per_mtok: 0.15}
   gemini-4-carbon:
     provider: gemini
     label: Gemini 4 Carbon

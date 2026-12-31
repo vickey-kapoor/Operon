@@ -190,6 +190,7 @@ def test_a_dated_price_change_shows_from_its_day(monkeypatch, day, price) -> Non
     monkeypatch.setattr(task_model, "price_date", lambda: day)
     rows = {row["id"]: row for row in task_model.options("browser")["options"]}
     assert rows["gemini-3.6-flash"]["input_usd"] == price
+    assert rows[FLASH]["input_usd"] == price
 
 
 @pytest.mark.parametrize(("default", "price"), [(UNOFFERED, 0.50), ("gemini-9-unknown", None)])

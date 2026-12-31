@@ -8,6 +8,7 @@ import handler from "../api/runcosts.js";
 const SECRET = "made-up-password";
 const URL_WITH_SECRET = `postgres://reader:${SECRET}@db.example.invalid/evals`;
 
+const noTable = () => Object.assign(new Error("relation does not exist"), { code: "42P01" });
 const real = { error: console.error, query: pg.Pool.prototype.query, env: { ...process.env } };
 let logged;
 let table; // whether run_costs exists
@@ -26,10 +27,11 @@ beforeEach(() => {
   pg.Pool.prototype.query = async (sql) => {
     if (/lost_calls/.test(sql)) {
       if (fail) return fail();
-      if (/to_regclass/.test(sql)) return { rows: [{ ok: lostTable }] };
+      if (!lostTable) throw noTable();
       return { rows: Object.entries(entries).map(([run_id, entry]) => ({ run_id, entry })) };
     }
-    return { rows: /to_regclass/.test(sql) ? [{ ok: table }] : [{ run_id: "77" }] };
+    if (!table) throw noTable();
+    return { rows: [{ run_id: "77" }] };
   };
 });
 afterEach(() => {

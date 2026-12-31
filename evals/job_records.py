@@ -3,9 +3,10 @@
     python -m evals.job_records [--dry-run] [--pr N ...]
 
 Needs ``GH_TOKEN`` and ``GITHUB_REPOSITORY``, and ``DATABASE_URL`` unless ``--dry-run``. A column is NULL when GitHub
-cannot tell, never 0 or false. ``est_cost_usd`` is always NULL here: no script can read a Claude session's token use
-(the session's own container keeps no transcript, and GitHub does not know it). Amounts would never go in this
-repository or in the monthly bill.
+cannot tell, never 0 or false. ``est_cost_usd`` does not come from GitHub: no script can read what a Claude session
+cost, so each session saves its own estimate in ``job_session_costs`` (KAN-661, ``docs/benchmarks-reference.md``), and
+a run adds those rows up per PR after recording (not a dry run, nor a run that cannot list the merged PRs). A PR with no
+saved estimate is NULL. Amounts never go in this repository, a log or the monthly bill.
 
 The repository, its logs and PR text are public and untrusted: only counts, PR numbers and facts built from fixed
 patterns are printed, never a title, a body, a URL or an error's message.
@@ -67,6 +68,12 @@ CREATE TABLE IF NOT EXISTS job_records (
     recorded_at              timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS job_records_merged ON job_records (merged_at);
+CREATE TABLE IF NOT EXISTS job_session_costs (
+    session      text PRIMARY KEY CHECK (session LIKE 'session_%'),
+    pr           integer NOT NULL,
+    est_cost_usd numeric NOT NULL CHECK (est_cost_usd >= 0 AND est_cost_usd < 1000),  -- one session's; no NaN or Infinity
+    saved_at     timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro') THEN
     GRANT SELECT ON job_records TO dashboard_ro;
@@ -81,6 +88,11 @@ UPSERT = (f"INSERT INTO job_records (pr, {', '.join(FACTS)}) "
           f"ON CONFLICT (pr) DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in FACTS)}")
 MARK_BUG = ("UPDATE job_records SET bug_prs = CASE WHEN %(bug)s::integer = ANY(bug_prs) THEN bug_prs "
             "ELSE array_append(bug_prs, %(bug)s::integer) END WHERE pr = %(cause)s RETURNING pr")
+
+# Every row, each time: a session may save before its PR has a row, or again after. A PR with no session rows is NULL,
+# also one that a session named by mistake before it saved again.
+_COST = "(SELECT sum(c.est_cost_usd) FROM job_session_costs c WHERE c.pr = job_records.pr)"
+FILL_COSTS = f"UPDATE job_records SET est_cost_usd = {_COST} WHERE est_cost_usd IS DISTINCT FROM {_COST}"
 
 Http = Callable[..., "tuple[int, Any, bytes]"]
 
@@ -342,6 +354,12 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None,
             except Exception as error:  # one PR failing must not stop the others
                 failed = True
                 not_recorded(number, error)
+        if conn is not None:
+            try:  # the log is public: a count, never an amount
+                print(f"estimated cost changed on {conn.execute(FILL_COSTS).rowcount} PRs")
+            except Exception as error:
+                failed = True
+                print(f"::warning::costs were not filled: {_why(error)}")
     except Exception as error:
         print(f"::error::job records were not saved: {_why(error)}")
         return 1

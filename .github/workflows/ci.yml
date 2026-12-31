@@ -249,6 +249,7 @@ jobs:
     # with a scripted model instead of Gemini, so it costs nothing. Graded from the machine's own
     # state (a file the typed command wrote); tests/desktop_e2e_windows_runner. Every run uploads
     # its evidence (screenshots, run.jsonl, state.json) as the desktop-windows-e2e-evidence artifact.
+    # KAN-548: a native upload also drives a real visible Chromium's file window there.
     name: Desktop (Windows runner)
     runs-on: windows-latest
     timeout-minutes: 20
@@ -268,6 +269,9 @@ jobs:
 
       - name: Install dependencies (exact versions from uv.lock)
         run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install chromium
 
       - name: Run the Windows desktop tests
         env:

@@ -3,6 +3,14 @@
 The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read it before you open a PR, mark one ready, review one or merge one. Where another file says `CLAUDE.md` "Merging", it means this file.
 
 **Who does it (Vickey, 2026-12-30).** Where this file says the story thread or the project chat marks a PR ready, reviews, parks or merges it, that is Operon reviewer, never the Operon coder thread that built it (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
+- **Only Operon reviewer marks a PR ready (KAN-658).** Nothing in GitHub knows if it looked: the gate skips a draft and can merge any
+  ready PR. So a builder opens every PR as a draft, and turns one that is ready by mistake back to a draft at once.
+- **Before it marks a PR ready, the reviewer comments one line**: `Checked by Operon reviewer: <full head sha>, round <n>, <k> problems sent back so far`
+  (`k` counts its own, Codex's, the verifier's and Fable's). A new head needs a new look and a new line, except a clean merge of main that the gate
+  made itself (`update-branch`, when GitHub reports a ready PR as behind). All projects post
+  from the same GitHub account, so the line is a record, not proof, and it replaces no check below.
+- **Problems go back on a draft.** The reviewer turns the PR back to a draft first, then sends the problems. The builder checks that it is a draft
+  before each push (and turns it back itself if not), or the gate may merge the fix without a second look.
 
 **When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over
 every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:
@@ -14,6 +22,21 @@ When unsure, run both. Every other needs-vickey PR (for example a free workflow)
 its clean review of the head stands in for both. There, "the verifier and Fable passed" below means Codex is clean on the
 head, and the comment before the hand merge says "no verifier or Fable: touches no paid run, cost or merge check" in
 place of those two links.
+
+**Hidden tests before ready (Vickey, 2026-12-30, on a card: "Reviewer runs them"; KAN-660).** A PR that changes anything
+under `src/` is marked ready only after the hidden tests passed on its head commit. They are ten free scripted checks of the
+agent loop in the private repo `vickey-kapoor/operon-hidden-tests`, so the agent that wrote the code cannot fit it to them.
+- Operon reviewer runs them, with main's copy of the runner (the private repo's README has the command; $0, no model key), and
+  comments one line on the PR: `Hidden tests: 10/10 passed on <head commit>`, or the names that failed, such as `check-03`.
+- Never write what a check does, or its output, in a PR, Jira, Confluence or this repo. A session that builds Operon never opens
+  the private repo. Nothing in GitHub enforces this; it is a rule.
+- Run them again after every new commit. So turn a ready PR back to a draft before a fix is pushed, or the gate may merge the
+  fix untested. The one exception is the same as in "Who does it" above: a clean merge of main that the gate made itself (`update-branch`).
+  A merge of main that anyone else pushed needs a new run.
+- A failed check goes back to the coder by name only. If main fails it too, or the coder says the check is wrong, the planning
+  project looks at it; the PR stays a draft until then. No result (no access, setup trouble) is not a pass.
+- They test the loop only, with a scripted screen and model. A pass says nothing about the browser or desktop executors, the API or
+  the eval site, and replaces no other check.
 
 **A wording-only fix after Fable passed (Vickey, 2026-12-26: yes to "once Fable has passed, a wording-only fix needs just the
 Codex review").** This wins over every other place that asks for a new verifier or Fable run on a new head. Once the verifier

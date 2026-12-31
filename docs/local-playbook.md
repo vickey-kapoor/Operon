@@ -30,9 +30,9 @@ session and subagent): read it when you build a story. It adds what used to live
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-**Who does which step:** Operon coder does steps 1 to 4, then fills in the PR description (step 5), leaves the PR a draft and hands it over; Operon reviewer marks it ready and does the rest, sending problems back to the coder (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
+**Who does which step:** Operon coder does steps 1 to 4, then fills in the PR description (step 5), leaves the PR a draft and hands it over, with a "Next:" line naming the next job (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"); Operon reviewer marks it ready and does the rest, sending problems back to the coder (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
 
-1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, the small-spec rule, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. In Operon coder the queue decides which story is next, not the search below (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"), but a queued job must pass the same approval checks: a `tech-debt` or `spec-approved` label with its "(from Claude)" comment, and no `decision` or `paid-run` label. Anywhere else, take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, the small-spec rule, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
@@ -47,7 +47,8 @@ session and subagent): read it when you build a story. It adds what used to live
    or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
    the same jobs. Dispatch on a branch only when there is no PR, or no PR run for the head. Each new commit gets its
    own PR run, and the "Real check:" link must be updated to it.
-5. **Mark the draft PR ready** once that run is green (the gate skips drafts and Codex reviews only a ready PR). Fill
+5. **Fill in the draft PR, then hand it over** once that run is green. The builder never marks it ready: Operon reviewer does, after its own check
+   (`docs/merging.md`, "Who does it"; the gate skips drafts and Codex reviews only a ready PR). Fill
    `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
    any code block, and links a run of the head commit. Add a "Who did what" line (for example
    `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder
@@ -56,13 +57,14 @@ session and subagent): read it when you build a story. It adds what used to live
    green"). Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
    `Refactor:`, `Test:`, one line, with the Jira key when there is one. A PR that fixes a bug an earlier merged PR caused
    has a `Caused by: #n` line (KAN-656).
+   A PR that changes `src/` also needs the hidden tests to pass on its head first. Operon reviewer runs them; whoever builds the change never opens their repo (`docs/merging.md`, "Hidden tests before ready").
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then park the PR (`docs/merging.md`). The Codex review after a Fable fix commit does not count.
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
    model and cost settings, every `.claude/` file): only if the PR touches paid runs, costs or the merge check (`docs/merging.md`, "When the verifier and Fable run"; otherwise Codex is the only review), run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
-   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
+   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). The build session fixes every note, on a draft again; then re-verify, ask Codex again and run one more review
    on the new head (Codex only when Fable passed and the fix is wording-only: `docs/merging.md`, "A wording-only fix after Fable passed"); if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
    asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `docs/merging.md`. Right before that,
    post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
@@ -72,6 +74,12 @@ session and subagent): read it when you build a story. It adds what used to live
 9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment: this is a fixed last step, it keeps the Sunday summary right. Tell Vickey only if she
    must act. A session that made no commit (such as the check-and-ship one) leaves its session link in a PR comment, so
    the job record counts it (KAN-656).
+
+## Save what your session cost (KAN-661)
+Every session that worked on the job (build, fix, check) saves its own cost estimate before it stops, on any turn after
+its first; a build session does it when CI wakes it after the handover. How: `docs/benchmarks-reference.md`, "Saving a
+session's cost (KAN-661)". If the database says there is no table yet, the workflow has not run since the merge: skip it.
+No amount goes in a PR, Jira or a log.
 
 ## Do not pile up PRs
 At most 3 of your PRs wait on Vickey (a decision, or a paid-run PR's "merge") at once. At the cap, finish or unblock those before starting
@@ -98,6 +106,7 @@ another story, and say so.
   merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
 
 ## Broken main
+The fix or undo PR follows the split too: its builder opens it as a draft and Operon reviewer checks it, before any other PR.
 The one owner named by the project chat fixes the real cause in a normal PR, or undoes the whole merge that broke main in one
 (Vickey, 2026-12-30); anyone else only reports it. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
@@ -108,6 +117,8 @@ cause is outside the code or needs a paid run, and file a Jira story titled "Mai
 Open a `main-broken` issue only if one is not open already.
 
 ## Dependabot
+Operon reviewer checks these. Dependabot opens them ready and they may stay ready: no session of ours wrote them, and the gate cannot merge one
+until its description has a "Real check:" line, which the reviewer adds after its own check. If one needs a change of ours, the reviewer turns it to a draft and Operon coder makes the change.
 Handled without asking Vickey. Minor or patch bumps with green CI and no breaking notes that touch Operon go through the
 normal pipeline (light is fine); a major bump or a breaking note is held and she is told in one line. Split bumps that must move together
 (CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7). So do security bumps of the graders' requirement files in `evals/`.

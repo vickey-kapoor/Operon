@@ -1184,3 +1184,149 @@ def test_the_marks_guard_detects_violations(tmp_path: Path) -> None:
     (tmp_path / "view.py").write_text("line = shown_answer(text)\n", encoding="utf-8")
     (tmp_path / "other.py").write_text("from operon.core.answer_text import shown_answer as s\n", encoding="utf-8")
     assert _bare_shown_answer(tmp_path) == ["other.py", "view.py"]
+
+
+def _hides_input(call: ast.AST | None) -> bool:
+    return (
+        isinstance(call, ast.Call)
+        and _call_name(call) == "ConfigDict"
+        and any(
+            kw.arg == "hide_input_in_errors" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+            for kw in call.keywords
+        )
+    )
+
+
+def _error_is_dropped(handler: ast.ExceptHandler) -> bool:
+    """``except ValidationError:`` with no name and no bare ``raise``: the error text cannot be read."""
+    return (
+        handler.name is None
+        and isinstance(handler.type, ast.Name)
+        and handler.type.id == "ValidationError"
+        and not any(isinstance(n, ast.Raise) and n.exc is None for n in ast.walk(handler))
+    )
+
+
+def _is_true(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def _turned_off(node: ast.AST) -> bool:
+    """``hide_input_in_errors`` set to anything but ``True``: a keyword, a dict key or a subscript assignment."""
+    setting = "hide_input_in_errors"
+    if isinstance(node, ast.keyword):
+        return node.arg == setting and not _is_true(node.value)
+    if isinstance(node, ast.Dict):
+        return any(
+            isinstance(key, ast.Constant) and key.value == setting and not _is_true(value)
+            for key, value in zip(node.keys, node.values)
+        )
+    return isinstance(node, ast.Assign) and not _is_true(node.value) and any(
+        isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value == setting
+        for t in node.targets
+    )
+
+
+def _shown_input_violations(source: str, rel: str) -> list[str]:
+    """Pydantic models, dataclasses and type adapters whose error text would hold a shortened copy of the input
+    (KAN-504), and every place that switches the setting off again, one report per line."""
+    tree = ast.parse(source)
+    imported: dict[str, str] = {}  # local name -> what it names in pydantic
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pydantic":
+            imported.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+        elif isinstance(node, ast.Import):
+            imported.update({a.asname: a.name for a in node.names if a.asname})
+
+    def full_name(node: ast.AST) -> str:
+        head, dot, rest = _dotted(node).partition(".")
+        return imported.get(head, head) + dot + rest
+
+    silent = {
+        id(node)
+        for attempt in ast.walk(tree)
+        if isinstance(attempt, ast.Try) and attempt.handlers and all(map(_error_is_dropped, attempt.handlers))
+        for statement in attempt.body
+        for node in ast.walk(statement)
+    }
+    found: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if _turned_off(node):
+            found.setdefault(node.lineno, "hide_input_in_errors is not True")
+        if isinstance(node, ast.ClassDef):
+            bases = [full_name(b.value if isinstance(b, ast.Subscript) else b) for b in node.bases]
+            configured = any(
+                isinstance(item, ast.Assign | ast.AnnAssign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == "model_config"
+                    for t in (item.targets if isinstance(item, ast.Assign) else [item.target])
+                )
+                and _hides_input(item.value)
+                for item in node.body
+            ) or any(kw.arg == "hide_input_in_errors" and _is_true(kw.value) for kw in node.keywords)
+            if not configured and any(base.split(".")[-1] in ("BaseModel", "RootModel") for base in bases):
+                found.setdefault(node.lineno, f"class {node.name}")
+            for decorator in node.decorator_list:
+                call = decorator if isinstance(decorator, ast.Call) else None
+                if full_name(call.func if call else decorator) != "pydantic.dataclasses.dataclass":
+                    continue
+                if not any(kw.arg == "config" and _hides_input(kw.value) for kw in (call.keywords if call else [])):
+                    found.setdefault(decorator.lineno, f"dataclass {node.name}")
+        elif isinstance(node, ast.Call) and _call_name(node) == "TypeAdapter" and id(node) not in silent:
+            if not any(kw.arg == "config" and _hides_input(kw.value) for kw in node.keywords):
+                found.setdefault(node.lineno, "TypeAdapter")
+    return [f"{rel}:{line} {what}" for line, what in sorted(found.items())]
+
+
+def test_pydantic_error_texts_leave_the_input_out() -> None:
+    found = [
+        violation
+        for path in sorted(SRC.rglob("*.py"))
+        for violation in _shown_input_violations(_read(path), path.relative_to(REPO).as_posix())
+    ]
+    assert not found, "set hide_input_in_errors=True in ConfigDict (KAN-504): " + ", ".join(found)
+
+
+def test_the_hidden_input_guard_detects_violations() -> None:
+    off = "hide_input_in_errors is not True"
+    bad = [
+        ("class A(BaseModel):\n    x: int\n", ["1 class A"]),
+        ("class B(pydantic.BaseModel):\n    model_config = ConfigDict(extra='forbid')\n", ["1 class B"]),
+        ("C = TypeAdapter(list[A])\n", ["1 TypeAdapter"]),
+        ("try:\n    TypeAdapter(int).validate_python(v)\nexcept ValidationError as exc:\n    print(exc)\n",
+         ["2 TypeAdapter"]),
+        ("try:\n    TypeAdapter(int).validate_python(v)\nexcept ValidationError:\n    raise\n", ["2 TypeAdapter"]),
+        ("class X(StrictModel):\n    model_config = ConfigDict(hide_input_in_errors=False)\n", [f"2 {off}"]),
+        ("class X(StrictModel, hide_input_in_errors=False):\n    pass\n", [f"1 {off}"]),
+        ("class X(BaseModel, hide_input_in_errors=False):\n    pass\n", ["1 class X"]),  # one report a line
+        ("class X(StrictModel):\n    model_config = {'hide_input_in_errors': False}\n", [f"2 {off}"]),
+        ("X.model_config['hide_input_in_errors'] = flag\n", [f"1 {off}"]),
+        ("class R(RootModel):\n    pass\n", ["1 class R"]),
+        ("class S(RootModel[list[int]]):\n    pass\n", ["1 class S"]),
+        ("class T(pydantic.RootModel[int]):\n    pass\n", ["1 class T"]),
+        ("from pydantic import RootModel as Root\nclass U(Root[int]):\n    pass\n", ["2 class U"]),
+        ("from pydantic.dataclasses import dataclass\n@dataclass\nclass D:\n    x: int\n", ["2 dataclass D"]),
+        ("from pydantic.dataclasses import dataclass as checked\n@checked(frozen=True)\nclass E:\n    x: int\n",
+         ["2 dataclass E"]),
+        ("import pydantic\n@pydantic.dataclasses.dataclass\nclass F:\n    x: int\n", ["2 dataclass F"]),
+        ("@pydantic.dataclasses.dataclass(config=ConfigDict(extra='forbid'))\nclass G:\n    x: int\n",
+         ["1 dataclass G"]),
+        ("from pydantic import dataclasses\n@dataclasses.dataclass()\nclass H:\n    x: int\n", ["2 dataclass H"]),
+    ]
+    for source, expected in bad:
+        assert _shown_input_violations(source, "x.py") == [f"x.py:{e}" for e in expected], source
+    good = [
+        "class A(BaseModel):\n    model_config = ConfigDict(hide_input_in_errors=True)\n",
+        "class A(BaseModel, hide_input_in_errors=True):\n    pass\n",
+        "class R(RootModel[int]):\n    model_config = ConfigDict(hide_input_in_errors=True)\n",
+        "class B(StrictModel):\n    x: int\n",
+        "C = TypeAdapter(list[A], config=ConfigDict(hide_input_in_errors=True))\n",
+        "try:\n    TypeAdapter(int).validate_python(v)\nexcept ValidationError:\n    return 'no'\n",
+        "from dataclasses import dataclass\n@dataclass\nclass D:\n    x: int\n",
+        "from dataclasses import dataclass\n@dataclass(frozen=True)\nclass D:\n    x: int\n",
+        "import dataclasses\n@dataclasses.dataclass\nclass D:\n    x: int\n",
+        "from pydantic.dataclasses import dataclass\n"
+        "@dataclass(config=ConfigDict(hide_input_in_errors=True))\nclass D:\n    x: int\n",
+    ]
+    for source in good:
+        assert _shown_input_violations(source, "x.py") == [], source

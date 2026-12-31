@@ -382,8 +382,9 @@ on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld
   screenshot right before it gives up (container still running) and the `waa` job uploads them as `waa-start-screens`.
   `cleanup` keeps both screenshot folders; the next build or start empties its own at the very beginning.
 - No port of WAA's container is published; its server is reached from inside the container only.
-- Disk: the WAA image is 17 GB to download and the golden image about 30 GB (upstream figure), next to OSWorld's
-  files on the 150 GB disk. The script checks free space before each step (estimates, not measured).
+- Disk: the WAA image is 17 GB to download and the golden image is a 30 GB disk that takes 17 GB (run 52899424021),
+  next to OSWorld's files on the 150 GB disk. The script checks free space before each step: a run asks for 25 GB (its
+  copy of the image plus about 8 GB to write, an estimate), a build for 45 GB (an estimate).
 - When the ISO link moves: the Evaluation Center page (`https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise`,
   "64-bit edition (en-US)") gives the new file; update `ISO_URL`, `ISO_SIZE` and `ISO_SHA256` together in a PR.
 

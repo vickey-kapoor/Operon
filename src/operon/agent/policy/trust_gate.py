@@ -25,7 +25,7 @@ takes precedence over confirm. One exception: the payment phrases KAN-662 added 
 built-in confirm list match whole words only ("Unsubscribe now" is not "subscribe now").
 
 With the built-in confirm list (KAN-662), a bare payment button ("Pay", "Pay $20.00",
-"Subscribe", "Buy with Apple Pay", "Send $50") also needs approval. These are too short
+"Subscribe", "Complete order", "Buy with Apple Pay", "Send $50") also needs approval. These are too short
 for substrings ("Unsubscribe", "Payment history"), so the WHOLE button label must match:
 the clicked element's name, the label or option of a structure control, or, when the
 action names no target, the text read under the click or a button the model's stated
@@ -321,8 +321,10 @@ _AMOUNT = (
     rf"|{_NUMBER} ?(?:{_CURRENCY_SIGN}|{_CURRENCY_CODE}))"
     r"(?: ?/ ?(?:month|mo|year|yr|week|wk)| (?:per|a|an|each) (?:month|year|week))?"
 )
+# "complete order", "proceed to pay" and "pay bill" are here, not in _WORD_CONFIRM (KAN-664):
+# those phrases match inside prose and typed text ("... then proceed to pay"), which must not ask.
 _PAYMENT_BUTTON = re.compile(
-    rf"(?:pay|buy|purchase|subscribe|donate)"
+    rf"(?:pay|buy|purchase|subscribe|donate|complete order|proceed to pay|pay bill)"
     rf"(?: (?:now|today)|(?: for)? {_AMOUNT}(?: (?:now|today))?| (?:with|by|using)(?: [^ ]+){{1,3}})?"
     rf"|(?:send|transfer) {_AMOUNT}(?: (?:now|today))?"
 )

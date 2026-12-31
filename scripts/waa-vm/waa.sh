@@ -73,11 +73,12 @@ RAM_SIZE=8G
 CONTAINER=operon-waa
 BUILD_CONTAINER=operon-waa-build
 SERVER=20.20.20.21:5000
-# Free space (GB) each step needs. Estimates, not measured: the image is 17 GB to download and larger unpacked,
-# upstream calls the golden image 30 GB, the ISO is 8 GB.
+# Free space (GB) each step needs. Pull and build are estimates: the image is 17 GB to download and larger unpacked,
+# the ISO is 8 GB. The golden image is a 30 GB disk that really takes 17 GB (run 52899424021), and the run's copy is
+# sparse, so a run needs those 17 GB plus about 8 GB for what the tasks write and Operon's install (an estimate).
 NEED_GB_PULL=60
 NEED_GB_BUILD=45
-NEED_GB_RUN=35
+NEED_GB_RUN=25
 
 WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
 DATA="$HOME/waa-data"

@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -29,6 +30,13 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from evals.demo_gif import FramesWithheld, frames_of, task_of
+from operon.agent.done_proof import (
+    ran_leaves,
+    sent_chars,
+    step_outcome,
+    typed_part_uncounted,
+)
+from operon.agent.task_note import enter_failed, tried_to
 from operon.core.secret_text import clean_text, secret_needles
 from operon.core.vault import SecretError
 
@@ -43,14 +51,11 @@ def _clip(text: str, limit: int = _LINE_MAX) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _describe(action: dict[str, Any]) -> str:
-    """One short phrase for a logged action dict; empty when nothing useful is there."""
+def _asked(action: dict[str, Any]) -> str:
+    """One short phrase for a single logged action as it was asked for; empty when nothing useful is there."""
     kind = str(action.get("action_type") or "").lower()
     if not kind:
         return ""
-    if kind == "batch" or action.get("actions"):
-        subs = [a for a in action.get("actions") or [] if isinstance(a, dict)]
-        return f"batch of {len(subs)}" if subs else kind
     detail = ""
     if action.get("text"):
         detail = f' "{action["text"]}"'
@@ -65,6 +70,57 @@ def _describe(action: dict[str, Any]) -> str:
     elif action.get("wait_ms") is not None:
         detail = f" {action['wait_ms']} ms"
     return f"{kind}{detail}"
+
+
+def _tried(action: dict[str, Any], row: Any) -> str:
+    """The phrase for the single action a step failed on. What went wrong comes first: a long caption loses its end."""
+    text = _asked(action)
+    kind = action.get("action_type")
+    if not text or kind in ("stop", "wait_for_user"):
+        return text
+    if kind == "type" and enter_failed(row):
+        return f"tried to press Enter after {text}"
+    if kind == "type" and (sent_chars(row) or typed_part_uncounted(row)):
+        return f"typed only part of{text.removeprefix('type') or ' the text'}"
+    return tried_to(f"use {text}" if kind == "tool" else text)
+
+
+def _untyped(action: dict[str, Any]) -> str:
+    """A type that a page question stopped: at most its click on the field happened."""
+    if action.get("x") is None or action.get("y") is None:
+        return "stopped before typing"
+    return f"click at ({action['x']}, {action['y']}), stopped before typing"
+
+
+def _describe(executed: dict[str, Any]) -> str:
+    """One short phrase for what a logged step did, not what it was asked to do (KAN-466)."""
+    action = executed["action"]
+    row = SimpleNamespace(**executed)  # the shared readers take an object
+    got = ran_leaves(row)
+    failed = executed.get("success") is False
+    if action.get("action_type") != "batch":
+        text = _asked(action)
+        if text and action.get("action_type") != "wait_for_user" and step_outcome(row)["action_ok"] is None:
+            return f"waiting for a person before {text}"
+        if got.untyped:
+            return _untyped(action)
+        if not failed:
+            return text
+        return _tried(action, row) + ("" if got.ran else "; nothing was done")
+    total = len(got.ran) + got.unrun
+    if not total:
+        return "batch"
+    if step_outcome(row)["action_ok"] is None:
+        return f"waiting for a person before a batch of {total}"
+    if not got.ran and got.unfinished is None:
+        return f"tried to run a batch of {total}; nothing was done"
+    if failed and got.unfinished is None and not got.unrun:
+        return f"tried to run a batch of {total}"  # which ones ran is unknown
+    if got.unfinished is not None:
+        return f"batch: {len(got.ran)} of {total} done, {_tried(got.unfinished, row)}"
+    if got.untyped:
+        return f"batch: {len(got.ran) - 1} of {total} done, {_untyped(got.ran[-1])}"
+    return f"batch: {len(got.ran)} of {total} done" if got.unrun else f"batch of {total}"
 
 
 def actions_of(run_dir: Path) -> dict[int, str]:
@@ -84,8 +140,8 @@ def actions_of(run_dir: Path) -> dict[int, str]:
         try:
             entry = json.loads(line)
             index = int(entry["step_index"])
-            summary = _describe(entry["executed_action"]["action"])
-        except (ValueError, KeyError, TypeError):
+            summary = _describe(entry["executed_action"])
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
         if summary:
             out[index] = clean_text(summary, needles)  # KAN-103: a caption is public

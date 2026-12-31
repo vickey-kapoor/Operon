@@ -116,6 +116,50 @@ async def test_a_run_stopped_during_its_resume_is_not_put_on_screen(tmp_path, pu
     assert _on_screen() == second and _shown(published) == []
 
 
+async def test_a_run_stopped_during_its_hand_back_is_not_put_on_screen(monkeypatch, tmp_path, scheduled) -> None:
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    events: list[dict] = []
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)
+    async with _client() as client:
+        first = (await _start(client))["run_id"]
+        await client.post(f"/app/api/runs/{first}/takeover")
+        second = (await _start(client))["run_id"]
+    events.clear()
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def restore_work_window(run_id: str) -> None:
+        waiting.set()  # the run is RUNNING and the hand back has not returned
+        await release.wait()
+
+    executor.restore_work_window = restore_work_window
+    handing_back = asyncio.create_task(frontdoor.hand_back(first))
+    await asyncio.wait_for(waiting.wait(), 5)
+    assert (await loop.run_store.get_run(first)).status is RUNNING
+    await asyncio.wait_for(frontdoor.stop(first), 5)
+    release.set()
+    await asyncio.wait_for(handing_back, 5)
+
+    assert (await loop.run_store.get_run(first)).status is RunStatus.CANCELLED
+    assert _on_screen() == second and _shown(events) == []
+
+    await frontdoor.stop(second)
+
+    assert _on_screen() is None and _shown(events) == []
+
+
+@pytest.mark.parametrize("ended", [RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED])
+async def test_show_run_ignores_an_ended_run(tmp_path, published, ended: RunStatus) -> None:
+    loop = _loop(tmp_path)
+    stopped = await _run(loop, ended, on_screen=False)
+    going = await _run(loop)
+
+    ws_stream.show_run(stopped, loop)
+
+    assert _on_screen() == going and published == []
+    assert stopped not in current_runtime().stream.loops
+
+
 async def test_the_only_run_left_gets_the_screen_after_run_completed(tmp_path, published) -> None:
     loop = _loop(tmp_path)
     first = await _run(loop)

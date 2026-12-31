@@ -1176,10 +1176,11 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     with driving_desktop(run_id):
         _check_environment(loop, record)  # before the hint and in_takeover change
         try:
-            await loop.hand_back(run_id, note)
+            response = await loop.hand_back(run_id, note)
         except ValueError as exc:
             raise FrontDoorError(error_for_api(exc)) from exc
-    _ws_stream.show_run(run_id, loop)
+    if response.status is RunStatus.RUNNING:  # a stop can end it while the hand back waits (KAN-490)
+        _ws_stream.show_run(run_id, loop)
     _tasks.schedule_auto_run(loop, run_id, record.max_steps)
     _ws_stream.publish_event({"type": "control_ack", "action": "handback", "run_id": run_id})
     return await run_status(run_id)

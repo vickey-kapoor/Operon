@@ -63,9 +63,21 @@ def set_active_run(run_id: str | None, loop: Any = None) -> None:
         stream.loops[run_id] = loop
 
 
+def _held_record(run_id: str, loop: Any) -> Any:
+    """The run's record from the store's memory, or None: no await between this read and the screen."""
+    held_runs = getattr(getattr(loop, "run_store", None), "held_runs", None)
+    return next((r for r in held_runs() if r.run_id == run_id), None) if held_runs is not None else None
+
+
+def _has_ended(record: Any) -> bool:
+    return record is not None and record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+
+
 def show_run(run_id: str, loop: Any) -> None:
-    """Put a run that goes on back on screen (KAN-490)."""
+    """Put a run that goes on back on screen (KAN-490). An ended run is refused."""
     stream = _stream()
+    if _has_ended(_held_record(run_id, loop)):
+        return
     if stream.active_run_id == run_id and stream.active_loop is loop:
         return
     set_active_run(run_id, loop=loop)
@@ -83,12 +95,10 @@ def run_ended(run_id: str) -> None:
     going: list[str] = []
     waiting: list[str] = []
     for each, loop in list(stream.loops.items()):
-        # Read from the store's memory: nothing may change between this choice and the screen.
-        held_runs = getattr(getattr(loop, "run_store", None), "held_runs", None)
-        record = next((r for r in held_runs() if r.run_id == each), None) if held_runs is not None else None
+        record = _held_record(each, loop)
         if record is None:
             continue
-        if record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}:
+        if _has_ended(record):
             del stream.loops[each]
         elif record.status is RunStatus.WAITING_FOR_USER:
             waiting.append(each)

@@ -1,8 +1,8 @@
 // GET /api/report?key=<run key>: one run with its per-task results, in run order.
-import { db, handle, STAMP } from "../server/db.js";
+import { db, handle, IMPORTED_MAX_AGE, STAMP } from "../server/db.js";
 
 export default function handler(req, res) {
-  return handle(res, async () => {
+  return handle(req, res, async () => {
     const key = new URL(req.url, "http://localhost").searchParams.get("key");
     if (!key) throw Object.assign(new Error("key is required"), { status: 400 });
     const run = await db().query(
@@ -18,5 +18,5 @@ export default function handler(req, res) {
       [key],
     );
     return { ...run.rows[0], results: results.rows.map((row) => row.result) };
-  });
+  }, IMPORTED_MAX_AGE);
 }

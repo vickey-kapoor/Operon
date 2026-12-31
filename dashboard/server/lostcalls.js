@@ -20,7 +20,7 @@ function problem(id, entry) {
 export async function readLost() {
   let rows;
   try {
-    rows = await within(WAIT_MS, typedRows("lost_calls", "SELECT run_id, entry FROM lost_calls"));
+    rows = await within(WAIT_MS, typedRows("SELECT run_id, entry FROM lost_calls"));
   } catch (err) {
     console.error("Could not read the lost calls:", err.code ?? err.name);
     return {};

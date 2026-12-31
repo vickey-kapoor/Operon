@@ -1,6 +1,6 @@
 // GET /api/bill: what Operon is charged each month (KAN-514). The typed bill comes from the database table typed_bill;
 // the Google, Azure and Gemini costs the clouds billed (table cloud_costs, KAN-545) replace the typed ones.
-import { databaseUrl, db, handle, WAIT_MS, within } from "../server/db.js";
+import { databaseUrl, db, handle, rowsOrNull, WAIT_MS, within } from "../server/db.js";
 import { readBill, withCloud } from "../server/bill.js";
 
 const day = (value) => `to_char(${value} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
@@ -8,10 +8,8 @@ const day = (value) => `to_char(${value} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 async function readCloud() {
   if (!databaseUrl()) return null;
   // The tables are made by the first daily run that has a cloud set up.
-  const exists = await db().query("SELECT to_regclass('cloud_costs') IS NOT NULL AS ok");
-  if (!exists.rows[0]?.ok) return null;
   const [costs, others] = await Promise.all([
-    db().query(
+    rowsOrNull(
       `SELECT usage_month AS month, provider, service, sum(usd)::float8 AS usd,
               ${day("min(usage_start)")} AS first_day, ${day("max(usage_start)")} AS last_day,
               array_agg(DISTINCT ${day("usage_start")}) AS days,
@@ -21,11 +19,11 @@ async function readCloud() {
     // Only a note: without it the costs still show.
     db().query("SELECT usage_month AS month, provider, projects FROM cloud_other_projects").catch(() => ({ rows: [] })),
   ]);
-  return { rows: costs.rows, others: others.rows };
+  return costs && { rows: costs, others: others.rows };
 }
 
 export default function handler(req, res) {
-  return handle(res, async () => {
+  return handle(req, res, async () => {
     // Each source is read by itself: either one failing leaves the other showing.
     let bill = null;
     let typedError;

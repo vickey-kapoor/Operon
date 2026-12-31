@@ -28,7 +28,8 @@ With the built-in confirm list (KAN-662), a bare payment button ("Pay", "Pay $20
 for substrings ("Unsubscribe", "Payment history"), so the WHOLE button label must match:
 the clicked element's name, the label or option of a structure control, or, when the
 action names no target, the text read under the click or a button the model's stated
-reason names (quoted, or "... button"). Typed values are never judged by this rule. A
+reason names (quoted, "... button", or straight after a click verb; for keys, only Enter
+or Return, alone or in a combination). Typed values are never judged by this rule. A
 custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule. Under
 computer use a click has no name, so by default this depends on the model's stated
 reason unless ``OPERON_CLICK_TEXT`` is on.
@@ -67,8 +68,10 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
+from itertools import chain
 
 from operon.core.settings import get_settings
 from operon.core.urls import (
@@ -306,13 +309,19 @@ _PAYMENT_BUTTON = re.compile(
 )
 # Labels are page-controlled: a longer one is not a button, and is never handed to the regex.
 _MAX_BUTTON_LABEL = 80
-# An unquoted button the model names: "click the Subscribe button", "the Pay $20 button".
-# The label starts after a verb, an article or punctuation, so "buy again button" is judged
-# whole. The lookahead lets every such start be tried.
-_NAMED_BUTTON = re.compile(
-    r"(?:(?:^|[.,;:!?(]) ?|(?<!\w)(?:click|press|tap|hit|select|on|the|a|this|that) )"
-    r"(?=([^\n]{1,60}?) button(?!\w))"
+# An unquoted button the model names, in two forms: "... <label> button", or a click verb
+# straight before the label ("click Subscribe", "tap on Donate to finish").
+_BUTTON_WORD = re.compile(r" button(?!\w)")
+_CLICK_VERB = re.compile(
+    r"(?<!\w)(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|hit(?:s|ting)?|select(?:s|ing)?)"
+    r" (?:on )?(?:(?:the|a|an|this|that) )?"
 )
+# What may follow a label that a verb introduces, besides punctuation and the end.
+_AFTER_LABEL = frozenset({"to", "and", "at", "in", "on", "which", "that", "will", "button", "link", "icon"})
+_TRAILING_PUNCTUATION = ".,;:!?)"
+# How far before " button" a label is looked for, and how many words one can have after a verb.
+_BEFORE_BUTTON = 60
+_MAX_VERB_LABEL_WORDS = 9
 
 
 def match_payment_button(label: str) -> str:
@@ -323,11 +332,43 @@ def match_payment_button(label: str) -> str:
     return squeezed
 
 
+def _labels_before_button(lowered: str) -> Iterator[str]:
+    """Every run of whole words that ends right before a "button": "blue subscribe", "subscribe"."""
+    for found in _BUTTON_WORD.finditer(lowered):
+        start = max(0, found.start() - _BEFORE_BUTTON)
+        words = lowered[start:found.start()].split(" ")
+        if start and lowered[start - 1] != " ":
+            words = words[1:]  # a cut word ("unsubscribe" to "subscribe") is not a label
+        for first in range(len(words)):
+            yield " ".join(words[first:])
+
+
+def _labels_after_verb(lowered: str) -> Iterator[str]:
+    """What follows a click verb, up to each point where the label could end."""
+    for found in _CLICK_VERB.finditer(lowered):
+        # One word past the longest label is kept whole, to see what follows it.
+        words = lowered[found.end():found.end() + 2 * _MAX_BUTTON_LABEL].split(" ", _MAX_VERB_LABEL_WORDS + 1)
+        for count in range(1, min(len(words), _MAX_VERB_LABEL_WORDS) + 1):
+            label = " ".join(words[:count])
+            bare = label.rstrip(_TRAILING_PUNCTUATION)
+            if bare != label:
+                yield bare
+                break  # punctuation ends the phrase
+            following = words[count] if count < len(words) else ""
+            if (
+                not following
+                or following.rstrip(_TRAILING_PUNCTUATION) in _AFTER_LABEL
+                or following.startswith(("(", "-", "\u2013", "\u2014"))
+            ):
+                yield label
+
+
 def match_reason_payment_button(reason: str) -> str:
-    """The payment button the model's stated reason names (quoted, or "... button"), else ""."""
+    """The payment button the model's stated reason names (quoted, "... button", or straight
+    after a click verb), else ""."""
     lowered = " ".join(reason.split()).lower()
-    named = [next(g for g in quoted.groups() if g) for quoted in _QUOTED.finditer(lowered)]
-    named += [found.group(1) for found in _NAMED_BUTTON.finditer(lowered)]
+    quoted = (next(g for g in found.groups() if g) for found in _QUOTED.finditer(lowered))
+    named = chain(quoted, _labels_before_button(lowered), _labels_after_verb(lowered))
     return next((label for name in named if (label := match_payment_button(name))), "")
 
 
@@ -537,7 +578,7 @@ class TrustGate:
             name = _target_name(action)
             if name:
                 matched = match_payment_button(name)
-            elif not _key_that_cannot_submit(action):
+            elif not _key_that_cannot_submit(action) or _enter_combo(action):
                 reason = "the screen under the click reads a high-risk action"
                 matched = match_payment_button(click_text or "")
                 if not matched:
@@ -591,6 +632,13 @@ def _key_that_cannot_submit(action: object) -> bool:
     """A key press other than Enter / Return: it never takes the screen's or the reason's word."""
     action_type = getattr(getattr(action, "action_type", None), "value", None)
     return action_type in _KEY_ACTIONS and str(getattr(action, "key", "") or "").strip().lower() not in _ENTER_KEYS
+
+
+def _enter_combo(action: object) -> bool:
+    """Enter or Return pressed with other keys ("ctrl+enter"), which submits many forms. Only
+    the payment-button rule counts it."""
+    keys = str(getattr(action, "key", "") or "").lower().split("+")
+    return any(key.strip() in _ENTER_KEYS for key in keys)
 
 
 def make_trust_gate() -> TrustGate:

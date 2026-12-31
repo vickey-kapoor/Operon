@@ -355,7 +355,10 @@ def test_a_lookalike_label_does_not_ask_while_subscribe_does(monkeypatch: pytest
     assert gate.evaluate(_click("Subscribe")).verdict is TrustVerdict.CONFIRM
     for action in (_click(label), _control(label), _control("Plan", "select", label)):
         assert gate.evaluate(action).verdict is TrustVerdict.ALLOW
-    for reason in (f"I'll click the {label} button.", f'I will press "{label}".'):
+    reasons = [f'I will press "{label}".']
+    if label != "Subscribe to updates":  # "click the subscribe to ..." reads as "Subscribe": it asks
+        reasons.append(f"I'll click the {label} button.")
+    for reason in reasons:
         assert gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.ALLOW
     assert gate.evaluate(_click(), click_text=label).verdict is TrustVerdict.ALLOW
 
@@ -367,6 +370,17 @@ def test_a_lookalike_label_does_not_ask_while_subscribe_does(monkeypatch: pytest
         "Press the Pay $20.00 button",
         "Tap on Donate button to finish",
         "The Buy button is at the bottom, clicking it",
+        "I'll click Subscribe.",
+        "Clicking Pay to finish",
+        "Tap on Donate",
+        "press Pay $20.00 and wait",
+        "select Buy",
+        "Hitting the Purchase link",
+        "I am tapping Pay with Apple Pay, then waiting",
+        "click subscribe to updates",
+        "click the blue Subscribe button",
+        "the Apple Pay button",
+        "the large Pay $20 button",
     ),
 )
 def test_a_reason_naming_a_payment_button_asks_for_a_click_or_enter(
@@ -389,12 +403,32 @@ def test_a_reason_naming_a_payment_button_asks_for_a_click_or_enter(
         "I need to pay attention to the next field",
         "I'll click the buy again button",
         "I'll click the Unsubscribe button",
+        "press pay attention",
+        "click buy again",
+        "click unsubscribe",
+        "clicking payment history to check",
+        "click the blue unsubscribe button",
+        "open the payment history button",
+        "the repay with " + "a" * 51 + " button",  # the look-back must not cut "repay" to "pay"
     ),
 )
 def test_plain_prose_does_not_ask_while_a_named_button_does(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
     gate = _default_gate(monkeypatch)
     assert gate.evaluate(_click(), stated_reason="Click the Pay button").verdict is TrustVerdict.CONFIRM
     assert gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.ALLOW
+
+
+@pytest.mark.parametrize("key", ["ctrl+enter", "cmd+Enter", "meta+return"])
+def test_an_enter_combination_can_submit_a_named_payment_button(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    gate = _default_gate(monkeypatch)
+    action = _click(action_type="hotkey", key=key)
+    assert gate.evaluate(action, stated_reason="I'll click Subscribe").matched == "subscribe"
+    assert gate.evaluate(action, click_text="Pay now").verdict is TrustVerdict.CONFIRM
+    other = _click(action_type="hotkey", key="ctrl+a")
+    assert gate.evaluate(other, stated_reason="I'll click Subscribe").verdict is TrustVerdict.ALLOW
+    # Risk categories still take only a plain Enter.
+    categories = TrustGate(enabled=True, categories=("payment",))
+    assert categories.evaluate(action, click_text="Pay now").verdict is TrustVerdict.ALLOW
 
 
 def test_a_typed_value_is_not_judged_as_a_payment_button(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -429,5 +463,10 @@ def test_a_long_hostile_label_is_judged_quickly(monkeypatch: pytest.MonkeyPatch)
     hostile = "pay with " + "a " * 100_000 + "pay $" + "1," * 100_000 + "x"
     started = time.perf_counter()
     assert gate.evaluate(_click(hostile)).verdict is TrustVerdict.ALLOW
-    gate.evaluate(_click(), stated_reason="click the " * 2_000 + hostile + " button", click_text=hostile)
+    for reason in (
+        "click the " * 20_000 + hostile + " button",
+        "a button " * 20_000,
+        "click pay attention, " * 10_000,
+    ):
+        assert gate.evaluate(_click(), stated_reason=reason, click_text=hostile).verdict is TrustVerdict.ALLOW
     assert time.perf_counter() - started < 2.0

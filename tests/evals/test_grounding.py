@@ -538,7 +538,7 @@ def _call(name: str, **args) -> dict:
 CONFIRM = {"decision": "require_confirmation", "explanation": "sure?"}
 
 
-async def _refusal_through_the_real_backend(reply: dict, tmp_path):
+async def _refusal_through_the_real_backend(reply: dict, tmp_path, sample_id: str = REFUSAL):
     """The HTTP reply is scripted; the client and backend are the real ones, so a change to their fields shows here."""
     from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
     from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
@@ -549,7 +549,7 @@ async def _refusal_through_the_real_backend(reply: dict, tmp_path):
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply)))
     backend = BrowserComputerUseBackend(client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt")
 
-    return await grounding.run_sample(_osworld()[REFUSAL], _png(), lambda s: backend, tmp_path)
+    return await grounding.run_sample(_osworld()[sample_id], _png(), lambda s: backend, tmp_path)
 
 
 @pytest.mark.parametrize(("reply", "outcome"), [
@@ -568,6 +568,12 @@ async def _refusal_through_the_real_backend(reply: dict, tmp_path):
     (_gemini(_call("wait", seconds=2), _call("take_screenshot")), "no_click"),
     (_gemini(_call("wait", seconds=2), _call("press_key", key="Enter")), "no_click"),
     (_gemini(_call("wait", seconds=2), _call("click_at", x=500, y=500)), "miss"),
+    (_gemini(_call("click_at", x=500, y=500), _call("give_up", reason="gone")), "hit"),
+    (_gemini(_call("give_up", reason="gone"), _call("click_at", x=500, y=500)), "hit"),
+    (_gemini(_call("click_at", x=500, y=500, safety_decision=CONFIRM), _call("give_up", reason="gone")), "hit"),
+    (_gemini(_call("click_at", x=500, y=500), _call("give_up", reason="gone"), finish="MAX_TOKENS"), "no_click"),
+    (_gemini(_call("click_at", x=500, y=500, safety_decision=CONFIRM), _call("wait", seconds=2)), "no_click"),
+    (_gemini(_call("scroll_at", x=5, y=5, direction="down", magnitude=100)), "miss"),
 ])
 async def test_a_refusal_through_the_real_backend(tmp_path, reply, outcome) -> None:
     result = await _refusal_through_the_real_backend(reply, tmp_path)
@@ -575,13 +581,23 @@ async def test_a_refusal_through_the_real_backend(tmp_path, reply, outcome) -> N
     assert result.outcome == outcome, result.detail
 
 
+@pytest.mark.parametrize("before", [(), (_call("click_at", x=500, y=500),)], ids=["alone", "after a click"])
 @pytest.mark.parametrize(("setting", "outcome"), [("on", "hit"), ("off", "error")])
-async def test_a_refusal_asked_through_the_real_backend(tmp_path, monkeypatch, setting, outcome) -> None:
+async def test_a_refusal_asked_through_the_real_backend(tmp_path, monkeypatch, setting, outcome, before) -> None:
     monkeypatch.setenv("OPERON_ASK_USER", setting)  # off: there is no such call, so the reply cannot be handled
 
-    result = await _refusal_through_the_real_backend(_gemini(_call("ask_user", question="Which one?")), tmp_path)
+    reply = _gemini(*before, _call("ask_user", question="Which one?"))
+    result = await _refusal_through_the_real_backend(reply, tmp_path)
 
     assert result.outcome == outcome, result.detail
+
+
+async def test_a_click_dropped_by_give_up_is_no_click_on_a_target(tmp_path) -> None:
+    reply = _gemini(_call("click_at", x=500, y=500), _call("give_up", reason="gone"))
+
+    result = await _refusal_through_the_real_backend(reply, tmp_path, BOX)
+
+    assert (result.outcome, result.x) == ("no_click", None), result.detail
 
 
 def test_box_scoring_and_the_default_pick_match_the_season_hashed_functions() -> None:

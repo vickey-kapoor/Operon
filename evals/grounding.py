@@ -29,12 +29,19 @@ HTTP range requests, so only the sampled screenshots are downloaded.
 second request per zoomed sample, on a crop around the first click; the report
 records the zoom setting and its cost.
 
-Outcomes per sample: ``hit``, ``miss`` (clicked outside the target, or clicked on a refusal), ``no_click``
-(the first turn proposed no click) and ``error``. A refusal is a ``hit`` only when there is no click and the model
-declined by a call: it gave up, only waited, or (with ``OPERON_ASK_USER`` on, which the paid workflow does not set) asked
-the user. A click Gemini wants confirmed is ``no_click``. So is a reply in words only or one cut off at its length limit:
-our choice, following the release's Jedi script (evaluation/qwen25_vllm_osworld_g_jedi.py), where a wait call declines
-and a reply without a usable call is wrong. The report (``.var/bench/grounding-<stamp>.json``)
+Outcomes per sample are for what Operon would do with the first turn: ``hit``, ``miss`` (pointed outside the target, or
+pointed at anything on a refusal: click, type, hover, scroll, drag), ``no_click`` (the turn gave no point Operon would
+act on) and ``error``. A refusal is a ``hit`` when the turn declines by a call:
+
+- give_up, or ask_user (``OPERON_ASK_USER`` on, which the paid workflow does not set), whatever else is in the turn,
+  since Operon then runs none of its other calls;
+- or only wait calls.
+
+Any other turn with a call Gemini wants confirmed (a click or a wait) is ``no_click``. So is a reply in words only or one
+cut off at its length limit: our choice, following the release's Jedi script
+(evaluation/qwen25_vllm_osworld_g_jedi.py), where a wait call declines and a reply without a usable call is wrong.
+
+The report (``.var/bench/grounding-<stamp>.json``)
 gives accuracy per set and target type, and the cost. Spend is capped like the
 live benchmark (``--max-cost-usd`` / ``MAX_RUN_COST_USD``, default $5).
 
@@ -439,6 +446,8 @@ def _in_polygon(point: tuple[int, int], polygon: tuple[float, ...]) -> bool:
 
 def _declined(decision: PolicyDecision) -> bool:
     """Whether the model declined by a call: give up, wait, or, only with ``OPERON_ASK_USER`` on, ask.
+
+    Operon runs only the give_up or ask_user call of a turn, so the turn's other calls do not count.
 
     The action type alone cannot say: a reply in words only, a cut-off one and a screenshot request all come out as a
     wait, and a click Gemini wants confirmed comes out as a wait for the user.

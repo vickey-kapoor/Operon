@@ -71,7 +71,7 @@ async def test_auto_run_task_is_kept_on_the_run_context(fresh_runtime, monkeypat
 
     release = asyncio.Event()
 
-    async def fake_auto_run(_loop, _run_id: str, _max_steps: int) -> None:
+    async def fake_auto_run(_loop, _run_id: str) -> None:
         await release.wait()
 
     monkeypatch.setattr(tasks, "auto_run_loop", fake_auto_run)

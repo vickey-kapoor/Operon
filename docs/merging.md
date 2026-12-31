@@ -67,7 +67,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   head) and one more review on the new head. If that second review or its Codex review still finds problems, park
   the PR instead of starting another round. Any other new commit also needs a new review, unless it is wording-only.
 - **Park a PR, don't ping (Vickey, 2026-12-21: "Only bug me for paid runs").** When a review limit is reached with findings left, post one
-  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. No scheduled report lists parked PRs since the daily 7 AM check ended: the draft PR and the In Review story are the record.
+  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. The draft PR and the In Review story are the record, and the 6 PM review lists each parked PR every day, right after the stuck items, until it is picked up again, merged or closed (Vickey, 2026-12-30): the story, the PR link, what is left, how many days it has been parked and what to do next.
   The project chat may give a parked PR another review round without asking Vickey, and decides when to merge, never
   skipping a check (her spoken yes, 2026-12-27). A PR that weakens the paid-run safeguards or raises a cost cap still waits
   for her "merge".

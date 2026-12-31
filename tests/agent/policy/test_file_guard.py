@@ -286,7 +286,10 @@ def test_a_folder_beside_the_browser_profile_is_judged_as_before(tmp_path: Path,
     monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
     monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
     for action in _profile_actions(f"{tmp_path}/rt/browser-profile-notes.txt"):
-        assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") is None
+        assert file_guard.reaches_browser_profile(action) is None
+        # A write there is refused for another reason: the runtime folder is Operon's own (KAN-500).
+        if action.tool != "write_file" and action.action_type is not ActionType.READ_TEXT:
+            assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") is None
 
 
 @pytest.mark.parametrize("action_type", [ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE])
@@ -355,7 +358,8 @@ def test_writing_the_paired_phones_file_is_refused_even_when_named_or_allowed(
         blocked = blocked_file_path(action, intent=f"write {path}", run_dir=tmp_path / "run", work_folder=tmp_path)
         assert blocked == path, action
     beside = f"{tmp_path}/notes-about-remote-access.json"
-    assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None
+    # Refused only as part of the runtime folder (KAN-500), not as the phones' file.
+    assert file_guard.writes_remote_access(_write(beside)) is None
 
 
 # ── KAN-572: the lessons folder: a write there would put the model's own words into later runs ──
@@ -417,3 +421,98 @@ def test_a_symlinked_state_file_leaves_its_lock_and_target_refused(
     for path in (f"{tmp_path}/rt/{name}", f"{tmp_path}/rt/{lock}", str(elsewhere)):
         assert blocked_file_path(_write(path), intent="x", run_dir=tmp_path / "run") == path
 
+
+
+# ── KAN-500: Operon's own folders: other runs, shared memory and settings ──
+
+
+def _own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Operon's folders under ``tmp_path``, all allowed by the roots setting; returns the current run's folder."""
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / ".env").touch()
+    monkeypatch.chdir(tmp_path / "app")
+    return tmp_path / "rt" / "runs" / "current"
+
+
+def _symlink(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("symlinks cannot be created here")
+
+
+@pytest.mark.parametrize("target", [
+    "rt/runs/other/state.json", "rt/runs/other/files/notes.txt", "rt/runs/memory/memory.jsonl",
+    "rt/RUNS/memory/memory.jsonl", "config/operon.env", "config/Operon.ENV", "config/secrets/new", "app/.env",
+])
+def test_writing_in_operons_own_folders_is_refused_even_when_named_or_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    run_dir = _own_folders(tmp_path, monkeypatch)
+    path = f"{tmp_path}/{target}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        for intent in (f"write {path}", "summarize the page"):
+            blocked = blocked_file_path(action, intent=intent, run_dir=run_dir, work_folder=tmp_path)
+            assert blocked == path, (action, intent)
+        assert file_guard.writes_own_folders(action, run_dir=run_dir) == path
+
+
+@pytest.mark.parametrize("linked", ["config/operon.env", "app/.env", "rt/runs/memory", "config/secrets"])
+def test_where_a_settings_or_memory_link_leads_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    run_dir = _own_folders(tmp_path, monkeypatch)
+    folder = linked.endswith(("memory", "secrets"))
+    elsewhere = tmp_path / "elsewhere"
+    if folder:
+        elsewhere.mkdir()
+    else:
+        elsewhere.touch()
+    (tmp_path / "app" / ".env").unlink()
+    _symlink(tmp_path / linked, elsewhere)
+    path = f"{elsewhere}/new" if folder else str(elsewhere)
+    assert blocked_file_path(_write(path), intent=f"write {path}", run_dir=run_dir) == path
+    beside = f"{tmp_path}/elsewhere-notes.txt"
+    assert blocked_file_path(_write(beside), intent="x", run_dir=run_dir) is None
+
+
+@pytest.mark.parametrize("target", [
+    "rt/runs/current/files/out.txt", "rt/runs/current/notes/a.txt", "notes.txt", "rt-notes.txt",
+    "config-notes/operon.env", "app/.env.example",
+])
+def test_the_runs_own_subfolders_and_files_beside_operons_folders_stay_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    run_dir = _own_folders(tmp_path, monkeypatch)
+    path = f"{tmp_path}/{target}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        assert blocked_file_path(action, intent="x", run_dir=run_dir) is None, action
+
+
+@pytest.mark.parametrize("target", ["rt/runs/other/state.json", "rt/runs/memory/memory.jsonl", "config/operon.env"])
+def test_reading_operons_own_folders_is_judged_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    run_dir = _own_folders(tmp_path, monkeypatch)
+    for tool in ("read_file", "list_dir"):
+        action = AgentAction(action_type=ActionType.TOOL, tool=tool, tool_args={"path": f"{tmp_path}/{target}"})
+        assert blocked_file_path(action, intent="x", run_dir=run_dir) is None
+
+
+@pytest.mark.parametrize("target", ["work/app/.env", "work/.env", ".env", "work/app/.ENV"])
+def test_making_a_new_env_file_the_server_would_load_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    run_dir = _own_folders(tmp_path, monkeypatch)
+    (tmp_path / "work" / "app").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "work" / "app")
+    path = f"{tmp_path}/{target}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        assert blocked_file_path(action, intent=f"write {path}", run_dir=run_dir, work_folder=tmp_path) == path
+    # The server never looks in an unrelated folder or below the working one.
+    for beside in (f"{tmp_path}/other/.env", f"{tmp_path}/work/app/child/.env"):
+        assert blocked_file_path(_write(beside), intent="x", run_dir=run_dir) is None

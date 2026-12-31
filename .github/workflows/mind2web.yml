@@ -321,7 +321,8 @@ jobs:
 
       # A saved copy of the grader files, for when GitHub is too busy to send them (KAN-542). Every file is
       # checked against its pin before use.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Read only: this job also handles the run's artifact, so it never writes the cache; check-grader saves the copy.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .var/mind2web-grader-saved
           key: mind2web-grader-1a8db93168d5d7870402b7f453160e1c557153c8

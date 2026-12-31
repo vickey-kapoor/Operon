@@ -492,8 +492,11 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
 def test_the_grader_is_kept_as_a_saved_copy(workflow: str, job: str) -> None:
     # KAN-542: GitHub's busy answers outlasted the retries and ended a paid run.
     steps = _workflows()[workflow]["jobs"][job]["steps"]
-    cache = [i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/cache@")]
+    cache = [i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/cache")]
     assert len(cache) == 1
+    # The grade job handles the run's artifact, so it only reads the cache.
+    action = "actions/cache/restore@" if job == "grade" else "actions/cache@"
+    assert steps[cache[0]]["uses"].startswith(action)
     settings = steps[cache[0]]["with"]
     assert settings["key"].endswith(mind2web.GRADER_COMMIT) and "restore-keys" not in settings
     if workflow == "ci.yml":

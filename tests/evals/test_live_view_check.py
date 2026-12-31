@@ -177,7 +177,7 @@ async def _checked(tmp_path, monkeypatch, *, start=None, status=None, stop=200, 
         if path == "/app/api/runs/r1":
             if isinstance(status, Exception):
                 raise status
-            return httpx.Response(200, json=status or {"done": False})
+            return status if isinstance(status, httpx.Response) else httpx.Response(200, json=status or {"done": False})
         return httpx.Response(200, json={})
 
     async def listen(*args) -> None:
@@ -255,6 +255,28 @@ async def test_the_check_stops_a_run_after_a_lost_status_reply(tmp_path, monkeyp
         await _checked(tmp_path, monkeypatch, status=httpx.ReadTimeout("slow"), stop=stop)
     assert calls == ["r1"]
     assert ("could not stop run r1" in capsys.readouterr().err) == (stop == 500)
+
+
+@pytest.mark.parametrize(("status", "error"), [
+    (httpx.Response(200, json=["x"]), httpx.DecodingError),
+    (httpx.Response(200, json="text"), httpx.DecodingError),
+    (httpx.Response(200, json=3), httpx.DecodingError),
+    (httpx.Response(200, json=None), httpx.DecodingError),
+    (httpx.Response(200, json={"a": 1}), httpx.DecodingError),
+    (httpx.Response(200, text="<html>"), httpx.DecodingError),
+    (httpx.Response(500, json={"detail": "boom"}), httpx.HTTPStatusError),
+], ids=["list", "text", "number", "null", "no-done", "not-json", "500"])
+async def test_the_check_stops_a_run_after_an_unreadable_status_reply(tmp_path, monkeypatch, status, error) -> None:
+    """The run is stopped and the first error is the one that is raised (review of #869)."""
+    stopped: list[str] = []
+
+    async def stop(http, run_id):
+        stopped.append(run_id)
+
+    monkeypatch.setattr(live_view_check, "_stop", stop)
+    with pytest.raises(error):
+        await _checked(tmp_path, monkeypatch, status=status)
+    assert stopped == ["r1"]
 
 
 @pytest.mark.parametrize(("status", "timeout_s", "stopped"), [

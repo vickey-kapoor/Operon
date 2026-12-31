@@ -74,6 +74,7 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
     from evals.fixture_site import FixtureSite
     from evals.live_bench import (
         find_lost_run,
+        read_reply,
         require_browser_allow_private,
         require_no_browser_profile,
         require_no_give_up_wait,
@@ -121,7 +122,10 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
                     await asyncio.sleep(3)
                     if listener.done() and listener.exception() is not None:
                         raise listener.exception()
-                    status = (await http.get(f"/app/api/runs/{run_id}")).json()
+                    response = await http.get(f"/app/api/runs/{run_id}")
+                    response.raise_for_status()
+                    # ``status`` keeps the last good reply: an unreadable one raises first, so the stop below still runs.
+                    status = read_reply(response, done=bool)
                     if status["done"]:
                         break
                     # Take over as soon as frames show: a short task can end in two steps.

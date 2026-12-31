@@ -166,13 +166,22 @@ def _secret_text() -> Any:
 
 
 def _environ_values() -> list[str]:
-    """The masked settings' values in this process, also stripped and as comma-separated parts."""
+    """The masked settings' values in this process, also stripped and as comma-separated parts, and each extra
+    browser header's value on its own."""
     values: list[str] = []
     for name in _MASKED_SETTINGS:
         if raw := os.environ.get(name, ""):
             values.append(raw)
             parts = (raw.strip(), *(part.strip() for part in raw.split(",")))
             values += [part for part in parts if part != raw and len(part) >= 6]  # a short part masks ordinary text
+    # The headers are a JSON object; as core.secret_text does, mask each value, decoded (KAN-496).
+    headers: Any = None
+    with contextlib.suppress(ValueError, RecursionError):  # not JSON: only the raw value and its parts
+        headers = json.loads(os.environ.get("OPERON_BROWSER_EXTRA_HEADERS", ""))
+    if isinstance(headers, dict):
+        for value in headers.values():
+            if isinstance(value, str):
+                values += [form for form in (value, value.strip()) if len(form) >= 6]
     return values
 
 

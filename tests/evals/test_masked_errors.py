@@ -327,6 +327,13 @@ key, part, shape = sys.argv[1], sys.argv[2], "sk-" + "a1B2c3D4" * 5
 out = {name: b.error_text(ValueError(straddle(value))) for name, value in
        (("key", key), ("part", part), ("shape", shape))}
 out["tail"] = b.cut_text(key + "." * 188, 200, tail=True)
+header, padded = json.loads(os.environ["OPERON_BROWSER_EXTRA_HEADERS"])["X-Token"], sys.argv[3]
+out["header"] = b.cut_text(f"sent {header} to the site", 300)
+out["stripped"] = b.cut_text(f"sent {padded.strip()} to the site", 300)
+out["short"] = b.cut_text("step 1 of 10", 300)
+for name, raw in (("invalid", "{not json"), ("list", '["listed-value"]'), ("number", '{"X-N": 1234567}')):
+    os.environ["OPERON_BROWSER_EXTRA_HEADERS"] = raw
+    out[name] = b.cut_text(f"sent {raw} to the site", 300)
 b._secret_text = lambda: None
 out["missing"] = b.error_text(ValueError(straddle(key)))
 
@@ -343,9 +350,12 @@ print(json.dumps(out))
 
 def test_a_runner_without_operon_masks_before_the_cut_or_withholds() -> None:
     part = "second-" + "Part0value"
-    env = {**os.environ, "GEMINI_API_KEY": f" {VALUE} ", "API_KEYS": f"first,{part}"}
-    done = subprocess.run([sys.executable, "-c", WITHOUT_OPERON, VALUE, part], cwd=REPO, env=env, capture_output=True,
-                          text=True, timeout=60, check=False)
+    header, padded = "Hq7," + 'mV2"xR8\u00e9Tn4Lw6', "  " + "Pd3Gk9Sb5" + "  "
+    headers = json.dumps({"X-Token": header, "X-Padded": padded, "X-Short": "1"})
+    env = {**os.environ, "GEMINI_API_KEY": f" {VALUE} ", "API_KEYS": f"first,{part}",
+           "OPERON_BROWSER_EXTRA_HEADERS": headers}
+    done = subprocess.run([sys.executable, "-c", WITHOUT_OPERON, VALUE, part, padded], cwd=REPO, env=env,
+                          capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
     assert out["loaded"] == []
@@ -353,4 +363,8 @@ def test_a_runner_without_operon_masks_before_the_cut_or_withholds() -> None:
         _clean(out[name])
     assert "sk-a1B2" not in out["shape"] and "second-" not in out["part"]
     assert out["key"].startswith("ValueError: ..") and "[secret]" in out["tail"] + out["key"]
+    assert out["header"] == out["stripped"] == "sent [secret] to the site"
+    assert out["short"] == "step 1 of 10"
+    assert out["invalid"] == out["list"] == "sent [secret] to the site"  # the raw value, as before
+    assert out["number"] == "sent [secret] to the site"
     assert out["missing"] == out["broken"] == "ValueError: " + secret_text.WITHHELD

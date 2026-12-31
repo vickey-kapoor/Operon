@@ -1,6 +1,7 @@
 """Shared pytest configuration and auto-skip guards."""
 
 import importlib.util
+import logging
 import os
 import sys
 import uuid
@@ -73,14 +74,47 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
         del self.data[(service, username)]
 
 
+# Named here so their levels are known before a test first imports or starts the server (KAN-495).
+for _name in ("operon", "uvicorn", "uvicorn.access", "uvicorn.asgi", "uvicorn.error"):
+    logging.getLogger(_name)
+
+
 @pytest.fixture(autouse=True)
-def _no_phone_notices(monkeypatch):
+def _process_settings_put_back():
+    """KAN-495: put back the environment and the log levels, and give every test its own secret masker.
+
+    ``monkeypatch`` alone is not enough: code under test sets variables itself, and a test that then deletes one
+    through ``monkeypatch`` gets it back at the end. So this must be undone after ``monkeypatch``: every fixture
+    here that uses ``monkeypatch`` for all tests asks for this one first.
+    """
+    from operon.core import secret_text
+
+    environment = dict(os.environ)
+    loggers = [logging.root, *(item for item in logging.root.manager.loggerDict.values() if isinstance(item, logging.Logger))]
+    levels = [(logger, logger.level) for logger in loggers]
+    disabled = logging.root.manager.disable
+    secret_text._MASKER = secret_text.Masker()
+    yield
+    secret_text._MASKER = secret_text.Masker()
+    logging.disable(disabled)
+    for logger, level in levels:
+        if logger.level != level:
+            logger.setLevel(level)
+    for name in (os.environ.keys() | environment.keys()) - {"PYTEST_CURRENT_TEST"}:  # pytest's own, per phase
+        if name not in environment:
+            del os.environ[name]
+        elif os.environ.get(name) != environment[name]:
+            os.environ[name] = environment[name]
+
+
+@pytest.fixture(autouse=True)
+def _no_phone_notices(_process_settings_put_back, monkeypatch):
     """KAN-555: a machine's own topic must never get a test's notices. A test that wants one sets its own."""
     monkeypatch.delenv("OPERON_PHONE_NOTIFY_URL", raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _no_machine_cost_cap(monkeypatch):
+def _no_machine_cost_cap(_process_settings_put_back, monkeypatch):
     """KAN-533: a shell's run cost cap must not reach a test. A test that wants one sets its own."""
     monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
 
@@ -92,7 +126,7 @@ def load_env_files(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _own_schedules(monkeypatch, tmp_path_factory):
+def _own_schedules(_process_settings_put_back, monkeypatch, tmp_path_factory):
     """KAN-556: no test reads, or starts a task from, the checkout's own .var/schedules.json."""
     if importlib.util.find_spec("operon.store.schedules") is None:
         return  # the red-test check runs this file over the base branch's code
@@ -182,14 +216,3 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.skip(reason="Windows-only test"))
         if item.get_closest_marker("linux_only") and sys.platform != "linux":
             item.add_marker(pytest.mark.skip(reason="Linux-only test"))
-
-
-@pytest.fixture(autouse=True)
-def _forget_typed_values():
-    """KAN-553: what one test typed into a password field must not mask the next test's text."""
-    yield
-    from operon.core.secret_text import default_masker
-
-    forget = getattr(default_masker(), "forget_typed", None)  # absent on the red test check's base code
-    if forget is not None:
-        forget()

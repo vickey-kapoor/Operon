@@ -261,6 +261,10 @@ def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, mo
     return env
 
 
+# OSWorld's own words to its agents (mm_agents/prompts.py:18 at OSWorld 61d031b).
+PASSWORD_LINE = "My computer's password is '{CLIENT_PASSWORD}', feel free to use it when you need sudo rights."
+
+
 @dataclass(frozen=True)
 class BenchSpec:
     """What tells one desktop benchmark from another."""
@@ -275,9 +279,12 @@ class BenchSpec:
     hybrid: bool  # has --hybrid, and "hybrid" in its report
     none_reset_is_error: bool  # reset returning None means it failed
     planning: bool = False  # has --running-plan, --planner and --done-proof, and their three fields in its report
+    client_password: str = ""  # the task VM's public password: the task ends with PASSWORD_LINE, "password_line" in the report
 
 
 def operon_command(spec: BenchSpec, instruction: str, max_steps: int, python: str | None = None) -> list[str]:
+    if spec.client_password:
+        instruction += "\n" + PASSWORD_LINE.format(CLIENT_PASSWORD=spec.client_password)
     return [python or sys.executable, "-m", "operon.cli", "run", "--desktop", "--env", spec.environment,
             "--mode", "auto", "--max-steps", str(max_steps), instruction]
 
@@ -1657,6 +1664,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   **({"hybrid": hybrid} if spec.hybrid else {}),
                   **({"running_plan": running_plan, "planner": planner, "done_proof": done_proof}
                      if spec.planning else {}),
+                  **({"password_line": True} if spec.client_password else {}),
                   "label": f"{name} · {spec.title}" + (" · hybrid" if hybrid else "")
                   + (" · running plan" if running_plan else "")
                   + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")

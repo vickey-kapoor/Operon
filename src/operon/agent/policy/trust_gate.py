@@ -215,14 +215,19 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
 _MAX_LABEL_WORDS = 5
 # "Don't allow", "Do not allow", "Cancel payment" decline the action; they are not it.
 _NEGATED_LABEL = re.compile(r"^(?:don['\u2019]?t|do\s+not|cancel)(?!\w)")
+# Whole names that hold a risk word but risk nothing (KAN-680): this one only takes a shortcut
+# out of a list. Compared with the whole name, so "Remove" and "Remove from cart" still ask.
+_HARMLESS_LABELS = frozenset({"remove from favorites", "remove from favourites"})
 
 
 def match_risk_category(text: str, categories: tuple[str, ...]) -> tuple[str, str]:
     """``(category, phrase)`` for the first enabled category whose phrase appears in the
-    short button-like label ``text``, else ``("", "")``. Longer text and labels that start
-    with a negation (don't / do not / cancel) never match."""
+    short button-like label ``text``, else ``("", "")``. Longer text, labels that start
+    with a negation (don't / do not / cancel) and ``_HARMLESS_LABELS`` never match."""
     lowered = text.lower().strip()
     if not lowered or len(lowered.split()) > _MAX_LABEL_WORDS or _NEGATED_LABEL.match(lowered):
+        return "", ""
+    if " ".join(lowered.split()) in _HARMLESS_LABELS:
         return "", ""
     for name, pattern in _CATEGORY_PATTERNS.items():
         if name in categories and (found := pattern.search(lowered)):
@@ -273,9 +278,10 @@ def match_reason_category(reason: str, categories: tuple[str, ...]) -> tuple[str
 def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]:
     """``(category, phrase)`` when a category phrase STARTS ``label`` and it is short enough to
     be a button name, else ``("", "")``. A label that runs over the end of a sentence or holds
-    "the" or "then" is prose ("post title, then the back" button), not a name."""
+    "the" or "then" is prose ("post title, then the back" button), not a name. One of
+    ``_HARMLESS_LABELS`` never matches."""
     words = label.split(" ")
-    if len(words) > _MAX_LABEL_WORDS or "the" in words or "then" in words:
+    if label in _HARMLESS_LABELS or len(words) > _MAX_LABEL_WORDS or "the" in words or "then" in words:
         return "", ""
     if any(word.endswith(tuple(_TRAILING_PUNCTUATION)) for word in words[:-1]):
         return "", ""
@@ -285,12 +291,19 @@ def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]
     return "", ""
 
 
+def _opens_a_list(label: str) -> bool:
+    """``label`` is a risk phrase and a list word, nothing between ("allow dropdown"): the name of
+    a list. "delete from dropdown" and "delete all dropdown" may pick Delete, so they are not."""
+    field = _LIST_WORD.search(label)
+    return field is not None and any(p.fullmatch(label, 0, field.start()) for p in _CATEGORY_PATTERNS.values())
+
+
 def _unquoted_labels(lowered: str) -> Iterator[tuple[int, str]]:
     """``(start, label)`` for each unquoted button name one squeezed line may hold: the words
     right before "button", "icon", "option", "menu item" or "menu entry" (not "link"), the words
     after "button labeled" / "button that says" (and the like; again not "link"), and the words
-    straight after a click verb with no article between ("click Delete all"), unless it is a
-    link's name."""
+    straight after a click verb with no article between ("click Delete all"), unless it is the
+    name of a link or of a list named by a risk phrase alone ("click Allow dropdown", KAN-680)."""
     for found in _CONTROL_WORD.finditer(lowered):
         for label in _labels_before(lowered, found.start()):
             yield found.start() - len(label), label
@@ -301,7 +314,7 @@ def _unquoted_labels(lowered: str) -> Iterator[tuple[int, str]]:
     for found in _BARE_CLICK_VERB.finditer(lowered):
         begin = found.end()
         for label in _labels_from(lowered, begin):
-            if not label.endswith(" link") and not _LINK_NEXT.match(lowered, begin + len(label)):
+            if not label.endswith(" link") and not _opens_a_list(label) and not _LINK_NEXT.match(lowered, begin + len(label)):
                 yield begin, label
 
 
@@ -390,6 +403,9 @@ _MAX_BUTTON_LABEL = 80
 _BUTTON_WORD = re.compile(r" (?:button|link|option|icon)(?!\w)")
 # The risk categories' own two forms (KAN-551): no "link" ("click the Send us feedback link" is not sending).
 _CONTROL_WORD = re.compile(r" (?:button|option|icon|menu item|menu entry)(?!\w)")
+# The end of a list's name (KAN-680). "Delete dropdown button" is still judged: ``_CONTROL_WORD``
+# finds the name before "button".
+_LIST_WORD = re.compile(r" (?:dropdown|drop-down|combo box)$")
 _LINK_NEXT = re.compile(r" link(?!\w)")
 _NEGATION_BEFORE = re.compile(r"(?<!\w)(?:don['\u2019]?t|do not|cancel) $")
 _BUTTON_CALLED = re.compile(

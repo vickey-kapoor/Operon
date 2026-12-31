@@ -120,10 +120,11 @@ function harnessSuffix(name, harness) {
   if (limits) return `${harnessSuffix(name, limits[1])} · ${limits[2]} steps, $${limits[3]} a task`;
   if (harness === "thin-own") return `${name} · thin, own done`;
   // OSWorld's switches, in the order evals/dashboard.py writes them.
-  const thin = /^thin(-hybrid)?(-plan)?(?:-planner-(.+?))?(-doneproof)?(-donecheck)?$/.exec(harness || "");
+  const thin = /^thin(-password)?(-hybrid)?(-plan)?(?:-planner-(.+?))?(-doneproof)?(-donecheck)?$/.exec(harness || "");
   if (!thin) return name;
-  const [, hybrid, plan, planner, doneProof, doneCheck] = thin;
+  const [, password, hybrid, plan, planner, doneProof, doneCheck] = thin;
   const parts = ["thin"];
+  if (password) parts.push("password line");
   if (hybrid) parts.push("with tools and structure");
   if (plan) parts.push("running plan");
   if (planner) {
@@ -702,6 +703,7 @@ function setupExtras(run) {
   const c = run.config || {};
   const harness = c.harness_profile || "";
   const parts = [];
+  if (harness.includes("-password")) parts.push("password line");
   if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
   const planner = /-planner-(.+?)(?=-doneproof|-donecheck|-\d+steps|$)/.exec(harness);

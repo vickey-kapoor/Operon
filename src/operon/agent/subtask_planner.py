@@ -190,6 +190,7 @@ def parse_reply(raw: str) -> tuple[Verdict, RunningPlan, str] | None:
         text = fenced.group(1)
     try:
         data = json.loads(text)
+        json.dumps(data, ensure_ascii=False).encode("utf-8")  # a lone surrogate cannot be saved in the plan
     except (TypeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):

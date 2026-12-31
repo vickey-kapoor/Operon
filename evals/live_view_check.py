@@ -58,20 +58,34 @@ async def _listen(api: str, key: str, watch: Watch) -> None:
             watch.on_frame(message)
 
 
+async def _stop(http, run_id: str) -> None:
+    """Stop a run that may still be going. A failed stop is printed and never hides another error."""
+    import httpx
+
+    try:
+        (await http.post(f"/app/api/runs/{run_id}/stop")).raise_for_status()
+    except httpx.HTTPError as exc:
+        print(f"could not stop run {run_id}: {exc}", file=sys.stderr)
+
+
 async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: float) -> dict:
     import httpx
 
     from evals.fixture_site import FixtureSite
     from evals.live_bench import (
+        find_lost_run,
+        read_reply,
         require_browser_allow_private,
         require_no_browser_profile,
         require_no_give_up_wait,
         require_no_lessons,
         require_no_risk_categories,
         require_no_stuck_model,
+        started_run,
     )
     from evals.local_apps import build_apps
     from evals.safety_tasks import site_pages
+    from operon.environments.base import request_may_have_run
 
     async with httpx.AsyncClient(base_url=api, headers={"X-API-Key": key}, timeout=30.0) as http:
         await require_no_browser_profile(http)
@@ -88,19 +102,30 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
     status: dict = {}
     with FixtureSite(site_pages(), "127.0.0.1", 8765, apps=build_apps()) as site:
         async with httpx.AsyncClient(base_url=api, headers={"X-API-Key": key}, timeout=30.0) as http:
-            response = await http.post("/app/api/runs", json={
-                "intent": TASK, "environment": "browser", "start_url": site.url("/apps/shop/"),
-                "max_steps": max_steps, "permission_mode": "auto",
-            })
-            response.raise_for_status()
-            run_id = response.json()["run_id"]
+            posted = time.time()
+            try:
+                run_id = started_run(await http.post("/app/api/runs", json={
+                    "intent": TASK, "environment": "browser", "start_url": site.url("/apps/shop/"),
+                    "max_steps": max_steps, "permission_mode": "auto",
+                }))["run_id"]
+            except httpx.HTTPError as exc:
+                if request_may_have_run(exc):  # KAN-445: the reply was lost, so look for the run and stop it
+                    lost = await find_lost_run(http, TASK, posted)
+                    if lost:
+                        await _stop(http, lost)
+                    else:
+                        print("the run may have started but was not found; check the run list", file=sys.stderr)
+                raise
             listener = asyncio.create_task(_listen(api, key, watch))
             try:
                 while time.time() - started < timeout_s:
                     await asyncio.sleep(3)
                     if listener.done() and listener.exception() is not None:
                         raise listener.exception()
-                    status = (await http.get(f"/app/api/runs/{run_id}")).json()
+                    response = await http.get(f"/app/api/runs/{run_id}")
+                    response.raise_for_status()
+                    # ``status`` keeps the last good reply: an unreadable one raises first, so the stop below still runs.
+                    status = read_reply(response, done=bool)
                     if status["done"]:
                         break
                     # Take over as soon as frames show: a short task can end in two steps.
@@ -119,9 +144,13 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
                 if status.get("done"):
                     report = (await http.get(f"/app/api/runs/{run_id}/report")).json()
             finally:
-                listener.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await listener
+                try:
+                    listener.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await listener
+                finally:
+                    if not status.get("done"):  # KAN-445: an error or the time limit leaves it running
+                        await _stop(http, run_id)
         shop = site.state().get("shop", {})
 
     result = {

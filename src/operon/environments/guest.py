@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from operon.core.secret_text import DEFERRED_CUTS, DeferredCuts, private_screen_watch
 from operon.core.vault import HOST_FILLED
@@ -52,6 +52,8 @@ FILE_FIELDS = ("artifact_path", "execution_trace_artifact_path")
 
 
 class ExecuteRequest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     action: AgentAction
     # The host already filled a secret into this action's text (KAN-103): type it without
     # the clipboard, do not look for placeholders in it, and mask it in the reply.
@@ -62,15 +64,21 @@ class ExecuteRequest(BaseModel):
 
 
 class CallRequest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     method: str
     kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
 class LiveFrameRequest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     run_id: str
 
 
 class UserInputRequest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     run_id: str
     input_type: str
     x_ratio: float = 0.0

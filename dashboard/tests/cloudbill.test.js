@@ -6,6 +6,7 @@ import pg from "pg";
 import bill from "../api/bill.js";
 import runcosts from "../api/runcosts.js";
 
+const noTable = () => Object.assign(new Error("relation does not exist"), { code: "42P01" });
 const real = { error: console.error, query: pg.Pool.prototype.query, env: { ...process.env }, now: Date.now };
 let typed; // the rows of typed_bill, as {month: value}
 let typedFails; // whether reading typed_bill fails
@@ -34,11 +35,10 @@ beforeEach(() => {
     // The typed table is apart from the billed ones, so `tables`, `fail` and `failOn` do not touch it.
     if (/typed_bill|lost_calls/.test(sql)) {
       if (typedFails) throw Object.assign(new Error("permission denied for dashboard_ro"), { code: "42501" });
-      if (/to_regclass/.test(sql)) return { rows: [{ ok: true }] };
       return { rows: /typed_bill/.test(sql) ? Object.entries(typed).map(([month, value]) => ({ month, value })) : [] };
     }
     if (fail || failOn?.test(sql)) throw Object.assign(new Error("password authentication failed for dashboard_ro"), { code: "28P01" });
-    if (/to_regclass/.test(sql)) return { rows: [{ ok: tables, billed: tables }] };
+    if (!tables && /FROM cloud_/.test(sql)) throw noTable();
     if (/FROM cloud_costs/.test(sql)) return { rows: cloud };
     if (/FROM cloud_other_projects/.test(sql)) return { rows: others };
     if (/FROM cloud_run_costs/.test(sql)) return { rows: [{ run_id: "7", billed_vm_usd: 0.3 }] };
@@ -122,14 +122,16 @@ test("runcosts sends each run's billed VM cost, and works before that table exis
   const answer = pg.Pool.prototype.query;
   pg.Pool.prototype.query = async (sql) => { asked.push(sql); return answer(sql); };
   assert.equal((await call(runcosts)).body.runs[0].billed_vm_usd, 0.3);
-  assert.match(asked.at(-1), /cloud_run_costs/);
-  asked = [];
+  assert.ok(asked.some((q) => /cloud_run_costs/.test(q)));
+  assert.equal(asked.length, 3); // run_costs, cloud_run_costs, lost_calls
   pg.Pool.prototype.query = async (sql) => {
-    asked.push(sql);
-    return /to_regclass/.test(sql) ? { rows: [{ ok: true, billed: false }] } : { rows: [] };
+    if (/cloud_run_costs/.test(sql)) throw noTable();
+    return answer(sql);
   };
-  assert.equal((await call(runcosts)).status, 200);
-  assert.ok(!/cloud_run_costs/.test(asked.at(-1)));
+  const { status, body } = await call(runcosts);
+  assert.equal(status, 200);
+  assert.deepEqual(body.runs, [{ run_id: "7", vm_cost_usd: 0.2 }]);
+  assert.deepEqual(logged, []);
 });
 
 test("without the typed bill the billed cloud costs still show, and the answer says what is missing", async () => {
@@ -395,4 +397,13 @@ test("the typed Cloud line stays when nothing under Cloud is billed", async () =
   const items = [item("Cloud", "Google Cloud VM", 4)];
   assert.equal(await cloudLine(items, [row("google", "Gemini API", 1)]), TYPED_LINE);
   assert.equal(await cloudLine(items, [row("google", "Compute Engine", 1, { last_day: "2026-12-03" })]), TYPED_LINE);
+});
+
+test("the bill asks three queries: the typed months, the billed costs and the other projects", async () => {
+  const asked = [];
+  const answer = pg.Pool.prototype.query;
+  pg.Pool.prototype.query = async (sql) => { asked.push(sql); return answer(sql); };
+  await call(bill);
+  assert.equal(asked.length, 3);
+  assert.ok(!asked.some((q) => /to_regclass/.test(q)));
 });

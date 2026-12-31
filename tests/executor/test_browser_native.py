@@ -17,6 +17,8 @@ from operon.models.policy import ActionType, AgentAction
 
 _WEBRTC = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 
+pytestmark = pytest.mark.usefixtures("fake_proxy_sign_in")
+
 
 @pytest.fixture(autouse=True)
 def _no_window_settle_delays(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,7 +104,7 @@ async def test_ensure_session_enables_recording_for_all_runs(tmp_path: Path, mon
     playwright.chromium.launch.assert_awaited_once_with(
         headless=False,
         args=["--window-size=1920,1080", "--window-position=0,0", _WEBRTC],
-        proxy={"server": ANY, "bypass": "<-loopback>", "username": "operon", "password": ANY},
+        proxy={"server": ANY, "bypass": "<-loopback>"},
     )
     session.page.bring_to_front.assert_awaited_once()
     session.page.keyboard.press.assert_awaited_once_with("Control+0")
@@ -121,7 +123,7 @@ async def test_ensure_session_uses_per_run_headless_override(tmp_path: Path, mon
     playwright.chromium.launch.assert_awaited_once_with(
         headless=True,
         args=["--window-size=1440,900", "--window-position=0,0", _WEBRTC],
-        proxy={"server": ANY, "bypass": "<-loopback>", "username": "operon", "password": ANY},
+        proxy={"server": ANY, "bypass": "<-loopback>"},
     )
 
 
@@ -171,7 +173,7 @@ async def test_ensure_session_forces_headless_in_test_safe_mode(
     playwright.chromium.launch.assert_awaited_once_with(
         headless=True,
         args=["--window-size=1440,900", "--window-position=0,0", _WEBRTC],
-        proxy={"server": ANY, "bypass": "<-loopback>", "username": "operon", "password": ANY},
+        proxy={"server": ANY, "bypass": "<-loopback>"},
     )
 
 

@@ -13,6 +13,8 @@ from operon import browser_profile_command
 from operon.browser import profile as profile_mod
 from operon.core.paths import browser_profile_dir
 
+pytestmark = pytest.mark.usefixtures("fake_proxy_sign_in")
+
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 
 

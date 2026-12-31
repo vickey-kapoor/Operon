@@ -177,6 +177,16 @@ async def test_the_password_is_new_for_each_proxy_and_never_sent_on(world) -> No
     assert b"proxy-authorization" not in world.site.requests[0].lower()
 
 
+async def test_the_sign_in_address_is_answered_by_the_proxy_and_only_with_the_password(world) -> None:
+    head, body = await _ask(world, _get("http://operon-proxy.invalid/"))
+    assert head.startswith(b"HTTP/1.1 200") and b"Cache-Control: no-store\r\n" in head and body.startswith(b"GIF89a")
+    reader, writer = await _client(world, signed=False)
+    writer.write(_get("http://operon-proxy.invalid/"))
+    assert (await _response(reader))[0].startswith(b"HTTP/1.1 407")
+    writer.close()
+    assert world.dialed == [] and world.lookups == []
+
+
 async def test_a_request_body_is_forwarded(world) -> None:
     world.names = {"public.example": [[PUBLIC_IP]]}
     head, _ = await _ask(world, b"POST http://public.example/f HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")

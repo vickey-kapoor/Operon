@@ -509,12 +509,21 @@ jobs:
 
       # Each worker owns its fixture server and browser. Repetitions within a scenario stay sequential.
       # loadfile: test_browser_profile.py's live view tests share the fixed port 9222 (KAN-573).
+      # A saved copy of the Mind2Web grader files (KAN-542); every file is checked against its pin before use.
+      # The nightly run on main keeps the copy fresh for paid runs (GitHub drops a copy unused for 7 days).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.docs.outputs.only != 'true'
+        with:
+          path: .var/mind2web-grader-saved
+          key: mind2web-grader-1a8db93168d5d7870402b7f453160e1c557153c8
+
       - name: Run the browser end-to-end tests
         if: steps.docs.outputs.only != 'true'
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_BROWSER: "true"
           OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
+          OPERON_E2E_GRADER_SAVED_DIR: ${{ github.workspace }}/.var/mind2web-grader-saved
         run: uv run pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -n 2 --dist loadfile -v --tb=short
 
       - name: Run the browser structure tests (they skip without Chromium; here a missing one fails)

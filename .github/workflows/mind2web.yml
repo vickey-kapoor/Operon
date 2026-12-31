@@ -164,8 +164,15 @@ jobs:
           uv venv --python 3.12 .grader-venv
           uv pip install --python .grader-venv/bin/python --require-hashes -r evals/mind2web_grader_requirements.txt
 
+      # A saved copy of the grader files, for when GitHub is too busy to send them (KAN-542). Every file is
+      # checked against its pin before use.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .var/mind2web-grader-saved
+          key: mind2web-grader-1a8db93168d5d7870402b7f453160e1c557153c8
+
       - name: Run the official grader on a one-step trajectory
-        run: uv run python -m evals.mind2web check-grader --fetch --grader-dir .var/grader --grader-python .grader-venv/bin/python
+        run: uv run python -m evals.mind2web check-grader --fetch --saved-dir .var/mind2web-grader-saved --grader-dir .var/grader --grader-python .grader-venv/bin/python
 
   run:
     name: Run the web tasks
@@ -312,6 +319,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$RUN_ID" --name "$ARTIFACT" --dir run-data
 
+      # A saved copy of the grader files, for when GitHub is too busy to send them (KAN-542). Every file is
+      # checked against its pin before use.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .var/mind2web-grader-saved
+          key: mind2web-grader-1a8db93168d5d7870402b7f453160e1c557153c8
+
       - name: Grade
         run: |
           set -o pipefail
@@ -320,7 +334,7 @@ jobs:
           # A failed grading still keeps the report (graded is not true), so the dashboard imports its spend as a
           # flagged, cost-only run; the step still fails.
           status=0
-          uv run python -m evals.mind2web grade --fetch --report "$report" --trajectories "$(dirname "$report")/trajectories" \
+          uv run python -m evals.mind2web grade --fetch --saved-dir .var/mind2web-grader-saved --report "$report" --trajectories "$(dirname "$report")/trajectories" \
             --grader-dir .var/grader --grader-python .grader-venv/bin/python | tee mind2web-grade.txt || status=$?
           mkdir -p graded && cp "$report" graded/
           exit "$status"

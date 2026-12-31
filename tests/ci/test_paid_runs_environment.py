@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import bench_runner, osworld_v2
+from evals import bench_runner, mind2web, osworld_v2
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 KEYS = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -485,6 +485,25 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+@pytest.mark.parametrize(("workflow", "job"), [("mind2web.yml", "check-grader"), ("mind2web.yml", "grade"),
+                                               ("ci.yml", "browser-e2e")])
+def test_the_grader_is_kept_as_a_saved_copy(workflow: str, job: str) -> None:
+    # KAN-542: GitHub's busy answers outlasted the retries and ended a paid run.
+    steps = _workflows()[workflow]["jobs"][job]["steps"]
+    cache = [i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/cache@")]
+    assert len(cache) == 1
+    settings = steps[cache[0]]["with"]
+    assert settings["key"].endswith(mind2web.GRADER_COMMIT) and "restore-keys" not in settings
+    if workflow == "ci.yml":
+        users = [(i, s["env"]["OPERON_E2E_GRADER_SAVED_DIR"].removeprefix("${{ github.workspace }}/"))
+                 for i, s in enumerate(steps) if "OPERON_E2E_GRADER_SAVED_DIR" in s.get("env", {})]
+    else:
+        users = [(i, found[1] if (found := re.search(r"--saved-dir (\S+)", s["run"])) else None)
+                 for i, s in enumerate(steps) if "-m evals.mind2web" in s.get("run", "")]
+    assert len(users) == 1
+    assert cache[0] < users[0][0] and users[0][1] == settings["path"]
 
 
 def test_the_webgames_page_is_built_without_any_key_outside_paid_runs() -> None:

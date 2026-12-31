@@ -295,7 +295,8 @@ hex characters that start a task id in `evals/mind2web_tasks.json`; anything els
 `evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
 made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL
 WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
-(a mismatch aborts before grading). It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
+(a mismatch aborts before grading). With `--saved-dir <folder>`, a saved copy that matches its pin is used instead of the
+download, and downloaded files are saved there; the workflows keep that folder in GitHub's cache (KAN-542). It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
 Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
 GPT-6 refuses two settings the official code sends, so for a `gpt-6*` grader the launcher changes them in memory: `max_completion_tokens`
 25,000 (thinking counts against it) in place of `max_tokens` 512, and no `temperature`. An empty, cut-off or filtered answer to any of its calls leaves the task without a label (upstream would score such a
@@ -312,8 +313,8 @@ then sends again), a request has no recorded outcome (its process was killed, or
 
 ```
 python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--gemini-base-url URL] [--max-cost-usd X] [--list]
-python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY [--grader-base-url URL] --fetch
-python -m evals.mind2web check-grader --grader-dir G --grader-python PY [--grader-base-url URL] --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
+python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY [--grader-base-url URL] --fetch [--saved-dir S]
+python -m evals.mind2web check-grader --grader-dir G --grader-python PY [--grader-base-url URL] --fetch [--saved-dir S]   # one tiny trajectory, about $0.002: proves the grader model and key work first
 python -m evals.mind2web freeze --dataset Online_Mind2Web.json                    # free; only to remake the list
 ```
 

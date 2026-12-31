@@ -10,7 +10,8 @@ FIXED list of 25 (``evals/mind2web_tasks.json``, 7 easy, 12 medium, 6 hard; none
 each in a fresh headless Chromium through Operon's real loop (``operon run --url``, thin harness, auto mode), then write
 the official "online-mind2web-v2" trajectory (``result.json`` plus one screenshot per step) and let the OFFICIAL grader
 (WebJudge, upstream code unchanged, pinned to one commit and checked by sha256) decide. Operon's own done is not the score.
-The grader is not vendored: ``--fetch`` downloads it at run time and any hash mismatch aborts before grading.
+The grader is not vendored: ``--fetch`` takes a saved copy from ``--saved-dir`` when it matches the pin, else downloads
+it at run time (KAN-542), and any hash mismatch aborts before grading.
 Running costs real credits (agent model plus the grader model): it is started by hand and needs Vickey's OK.
 """
 
@@ -616,8 +617,23 @@ def _worth_retrying(error: Exception) -> bool:
                               http.client.IncompleteRead, http.client.BadStatusLine))
 
 
-def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None) -> None:
-    """Download the pinned grader files (raw.githubusercontent.com at one commit) into ``grader_dir``."""
+def _saved_copy(saved_dir: Path, rel: str) -> bytes | None:
+    """The saved copy of one pinned file, read once, or None when it cannot be used (KAN-542)."""
+    try:
+        data = (saved_dir / rel).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != GRADER_SHA256[rel]:
+        print(f"saved copy of {rel} does not match its pin; downloading it instead", file=sys.stderr)
+        return None
+    return data
+
+
+def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None,
+                 saved_dir: Path | None = None) -> None:
+    """Put the pinned grader files into ``grader_dir``: each from ``saved_dir`` when its saved copy matches the pin,
+    else downloaded (raw.githubusercontent.com at one commit). Only the files named in GRADER_SHA256 are read, never
+    the folder: an extra file there could shadow a module in a job that holds an API key (KAN-542)."""
     def get(url: str) -> bytes:
         with urllib.request.urlopen(url, timeout=60) as response:
             return response.read()
@@ -626,6 +642,10 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None)
     for rel in GRADER_SHA256:
         dest = grader_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
+        saved = _saved_copy(saved_dir, rel) if saved_dir else None
+        if saved is not None:
+            dest.write_bytes(saved)  # the very bytes that were checked
+            continue
         url = FETCH_URL.format(commit=GRADER_COMMIT, path=rel)
         for wait in (*GRADER_RETRY_WAITS, None):
             try:
@@ -649,10 +669,31 @@ def verify_grader(grader_dir: Path) -> None:
             raise GraderError(f"grader file {rel} does not match its pinned sha256: the grader changed. Nothing was graded.")
 
 
-def prepare_grader(grader_dir: Path, fetch: bool) -> None:
+def save_grader(grader_dir: Path, saved_dir: Path) -> None:
+    """Keep a copy of each pinned file whose saved copy is missing or wrong. Failing to save never ends a run."""
+    try:
+        for rel, want in GRADER_SHA256.items():
+            dest = saved_dir / rel
+            if dest.is_file() and sha256_file(dest) == want:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp = tempfile.mkstemp(dir=dest.parent)
+            try:
+                with os.fdopen(handle, "wb") as out:
+                    out.write((grader_dir / rel).read_bytes())
+                os.replace(temp, dest)  # whole or not at all
+            finally:
+                Path(temp).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"warning: the grader files were not saved to {saved_dir} ({error})", file=sys.stderr)
+
+
+def prepare_grader(grader_dir: Path, fetch: bool, saved_dir: Path | None = None) -> None:
     if fetch:
-        fetch_grader(grader_dir)
+        fetch_grader(grader_dir, saved_dir=saved_dir)
     verify_grader(grader_dir)
+    if fetch and saved_dir:
+        save_grader(grader_dir, saved_dir)  # only files that passed the check
 
 
 def grader_output_path(output_dir: Path, model: str) -> Path:
@@ -1102,7 +1143,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     trajectories = Path(args.trajectories)
     grader_dir = Path(args.grader_dir)
     try:
-        prepare_grader(grader_dir, args.fetch)
+        prepare_grader(grader_dir, args.fetch, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1215,7 +1256,7 @@ def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
         parser.error("check-grader needs OPENAI_API_KEY in the environment. Nothing was graded.")
     grader_dir = Path(args.grader_dir)
     try:
-        prepare_grader(grader_dir, args.fetch)
+        prepare_grader(grader_dir, args.fetch, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1294,6 +1335,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help=grader_help + ("; recorded in the report (KAN-401)" if name == "grade"
                                            else "; this check writes no report (KAN-401)"))
         p.add_argument("--fetch", action="store_true", help="download the pinned grader files first")
+        p.add_argument("--saved-dir", default="",
+                       help="folder of saved copies of the grader files, used with --fetch (KAN-542)")
         if name == "grade":
             p.add_argument("--report", required=True)
             p.add_argument("--trajectories", required=True)

@@ -4,9 +4,9 @@
 
 Needs ``GH_TOKEN`` and ``GITHUB_REPOSITORY``, and ``DATABASE_URL`` unless ``--dry-run``. A column is NULL when GitHub
 cannot tell, never 0 or false. ``est_cost_usd`` does not come from GitHub: no script can read what a Claude session
-cost, so each session saves its own estimate in ``job_session_costs`` (KAN-661, ``docs/benchmarks-reference.md``) and
-every run adds those rows up per PR. A PR with no row is NULL. Amounts never go in this repository, a log or the
-monthly bill.
+cost, so each session saves its own estimate in ``job_session_costs`` (KAN-661, ``docs/benchmarks-reference.md``), and
+a run adds those rows up per PR after recording (not a dry run, nor a run that cannot list the merged PRs). A PR with no
+saved estimate is NULL. Amounts never go in this repository, a log or the monthly bill.
 
 The repository, its logs and PR text are public and untrusted: only counts, PR numbers and facts built from fixed
 patterns are printed, never a title, a body, a URL or an error's message.
@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS job_records_merged ON job_records (merged_at);
 CREATE TABLE IF NOT EXISTS job_session_costs (
     session      text PRIMARY KEY CHECK (session LIKE 'session_%'),
     pr           integer NOT NULL,
-    est_cost_usd double precision NOT NULL CHECK (est_cost_usd >= 0 AND est_cost_usd < 1e308),  -- no NaN or Infinity
+    est_cost_usd numeric NOT NULL CHECK (est_cost_usd >= 0 AND est_cost_usd < 1000),  -- one session's; no NaN or Infinity
     saved_at     timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 DO $$ BEGIN
@@ -89,7 +89,7 @@ UPSERT = (f"INSERT INTO job_records (pr, {', '.join(FACTS)}) "
 MARK_BUG = ("UPDATE job_records SET bug_prs = CASE WHEN %(bug)s::integer = ANY(bug_prs) THEN bug_prs "
             "ELSE array_append(bug_prs, %(bug)s::integer) END WHERE pr = %(cause)s RETURNING pr")
 
-# Every row, every run: a session may save before its PR has a row, or again after. A PR with no session rows is NULL,
+# Every row, each time: a session may save before its PR has a row, or again after. A PR with no session rows is NULL,
 # also one that a session named by mistake before it saved again.
 _COST = "(SELECT sum(c.est_cost_usd) FROM job_session_costs c WHERE c.pr = job_records.pr)"
 FILL_COSTS = f"UPDATE job_records SET est_cost_usd = {_COST} WHERE est_cost_usd IS DISTINCT FROM {_COST}"

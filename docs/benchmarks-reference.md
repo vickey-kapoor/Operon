@@ -433,7 +433,8 @@ Limits:
 
 **How:** call `get_session` with no id and take `external_metadata.usage.cost_usd`, the session's running total,
 subagents included. Then run this through the Neon connector's `run_sql`, in the project and database that hold
-`job_records`, with your session's `session_` id as `get_session` returns it, the PR number and the amount:
+`job_records`, with your session's `session_` id as `get_session` returns it, the PR number and the amount (dollars,
+under 1000 for one session):
 
 ```sql
 INSERT INTO job_session_costs (session, pr, est_cost_usd)
@@ -447,7 +448,8 @@ ON CONFLICT (session) DO UPDATE SET pr = EXCLUDED.pr, saved_at = EXCLUDED.saved_
 - The estimate is missing until the session's first turn has ended, so save on a later turn (the CI result wakes a
   builder anyway). For a session that gets no later turn, another session or the chat of the same Claude project can
   read it with `get_session` and that id; other projects are refused.
-- The next run of the workflow adds the rows up (the first run after this change also makes the table).
+- The next run of the workflow that can list the merged PRs adds the rows up, but not a dry run (the first run after
+  this change also makes the table).
 
 Limits:
 

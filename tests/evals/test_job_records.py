@@ -170,7 +170,7 @@ def test_session_costs_add_up_once_each_on_the_pr_last_named() -> None:
     save("session_a", 2, 1.5)
     save("session_b", 2, 2.5)
     assert fill() == (2, {1: None, 2: 4.0, 3: None})
-    for session, amount in (("cse_a", 1.0), ("session_c", -1.0), ("session_c", "9e999")):  # 9e999 is Infinity
+    for session, amount in (("cse_a", 1.0), ("session_c", -1.0), ("session_c", 1000), ("session_c", "9e999")):  # 9e999 is Infinity
         with pytest.raises(sqlite3.IntegrityError):
             save(session, 3, amount)
 
@@ -299,6 +299,20 @@ def test_a_run_fills_the_costs_and_prints_no_amount(capsys, args: tuple, broken:
     assert "estimated cost changed on 0 PRs" in capsys.readouterr().out
 
 
+def test_a_failed_fill_prints_its_type_only_and_keeps_the_rows(capsys) -> None:
+    class BrokenFill(FakeConn):
+        def execute(self, sql: str, params=None):
+            if sql == jr.FILL_COSTS:
+                raise ValueError("bad amount 12.34")
+            return super().execute(sql, params)
+
+    conn = BrokenFill()
+    assert _main(FakeGitHub(_pull(8), _pull(9)), conn) == 1
+    assert sorted(conn.rows) == [8, 9]
+    out = capsys.readouterr().out
+    assert "::warning::costs were not filled: ValueError" in out and "12.34" not in out and "2 PRs recorded" in out
+
+
 def test_an_unmerged_pr_is_refused(capsys) -> None:
     conn = FakeConn()
     assert _main(FakeGitHub(_pull(8, merged_at=None)), conn, "--pr", "8") == 1
@@ -362,16 +376,20 @@ def test_a_row_is_saved_and_recorded_again_in_a_real_database() -> None:
         env = {**ENV, "DATABASE_URL": url}
         assert jr.main([], env=env, http=github, now=NOW) == 0
         with psycopg.connect(url, autocommit=True) as conn:
-            for session, amount in (("session_a", 1.5), ("session_b", 1.0), ("session_b", 0.5)):
+            for session, amount in (("session_a", 0.1), ("session_b", 0.2), ("session_c", 0.3), ("session_c", 0.05)):
                 conn.execute(_save_statement(session, 8, amount))
-            for session, amount in (("cse_a", 1.0), ("session_c", float("nan"))):
+            for session, amount in (("cse_a", "1"), ("session_d", "1000"), ("session_d", "'NaN'"),
+                                    ("session_d", "'Infinity'"), ("session_d", "-1")):
                 with pytest.raises(psycopg.errors.CheckViolation):
-                    conn.execute(_save_statement(session, 8, f"'{amount}'"))
+                    conn.execute(_save_statement(session, 8, amount))
             assert jr.main(["--pr", "9", "8"], env=env, http=github, now=NOW) == 0
             assert jr.main([], env=env, http=github, now=NOW) == 0
             rows = conn.execute("SELECT pr, stories, risk, sessions, review_rounds, est_cost_usd, bug_prs "
                                 "FROM job_records ORDER BY pr").fetchall()
-        assert rows == [(8, [], None, None, 0, 2.5, [9]),
+            assert conn.execute(jr.FILL_COSTS).rowcount == 0  # the exact sum equals the stored double
+            conn.execute(_save_statement("session_c", 8, 0.3))
+            assert conn.execute(jr.FILL_COSTS).rowcount == 0
+        assert rows == [(8, [], None, None, 0, 0.6, [9]),
                         (9, ["KAN-2", "KAN-1"], None, None, 0, None, [])]
     finally:
         with psycopg.connect(base) as conn:

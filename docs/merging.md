@@ -2,6 +2,8 @@
 
 The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read it before you open a PR, mark one ready, review one or merge one. Where another file says `CLAUDE.md` "Merging", it means this file.
 
+**Who does it (Vickey, 2026-12-30).** Where this file says the story thread or the project chat marks a PR ready, reviews, parks or merges it, that is Operon reviewer, never the Operon coder thread that built it (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
+
 **When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over
 every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:
 - a paid run: a workflow that uses the `paid-runs` environment or can start one that does, the code such a workflow runs, or `infra/`;
@@ -67,7 +69,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   head) and one more review on the new head. If that second review or its Codex review still finds problems, park
   the PR instead of starting another round. Any other new commit also needs a new review, unless it is wording-only.
 - **Park a PR, don't ping (Vickey, 2026-12-21: "Only bug me for paid runs").** When a review limit is reached with findings left, post one
-  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. No scheduled report lists parked PRs since the daily 7 AM check ended: the draft PR and the In Review story are the record.
+  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. The draft PR and the In Review story are the record, and the 6 PM review lists each parked PR every day, right after the stuck items, until it is picked up again, merged or closed (Vickey, 2026-12-30): the story, the PR link, what is left, how many days it has been parked and what to do next.
   The project chat may give a parked PR another review round without asking Vickey, and decides when to merge, never
   skipping a check (her spoken yes, 2026-12-27). A PR that weakens the paid-run safeguards or raises a cost cap still waits
   for her "merge".

@@ -979,10 +979,12 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; it was not interrupted")
     try:
         with driving_desktop(run_id):
-            await _tasks.resume_interrupted_and_schedule(loop, run_id)
+            response = await _tasks.resume_interrupted_and_schedule(loop, run_id)
     except ValueError as exc:  # e.g. the run started in another environment provider
         raise FrontDoorError(error_for_api(exc)) from exc
-    _ws_stream.set_active_run(run_id, loop=loop)
+    # A running one is on screen already, unless it was stopped meanwhile: an ended run must not go there.
+    if response.status is RunStatus.WAITING_FOR_USER:
+        _ws_stream.show_run(run_id, loop)
     return await run_status(run_id)
 
 
@@ -1174,9 +1176,11 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     with driving_desktop(run_id):
         _check_environment(loop, record)  # before the hint and in_takeover change
         try:
-            await loop.hand_back(run_id, note)
+            response = await loop.hand_back(run_id, note)
         except ValueError as exc:
             raise FrontDoorError(error_for_api(exc)) from exc
+    if response.status is RunStatus.RUNNING:  # a stop can end it while the hand back waits (KAN-490)
+        _ws_stream.show_run(run_id, loop)
     _tasks.schedule_auto_run(loop, run_id, record.max_steps)
     _ws_stream.publish_event({"type": "control_ack", "action": "handback", "run_id": run_id})
     return await run_status(run_id)

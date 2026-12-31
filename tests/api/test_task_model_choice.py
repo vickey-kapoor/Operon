@@ -497,11 +497,11 @@ async def test_a_websocket_resume_of_a_run_whose_model_is_gone_says_why_and_runs
     monkeypatch.setattr(current_runtime().stream, "active_loop", None)
     before = (loop._run_dir(run_id) / "state.json").read_text(encoding="utf-8")
 
-    await ws_stream._handle_control({"type": "resume"})
+    await ws_stream._handle_control({"type": "resume", "run_id": run_id})
 
     with pytest.raises(task_model.ModelNotOfferedError) as refused:  # the words REST answers with
         task_model.check_saved_model("browser", UNOFFERED)
-    assert events == [{"type": "control_ack", "action": "resume", "error": str(refused.value)}]
+    assert events == [{"type": "control_ack", "action": "resume", "run_id": run_id, "error": str(refused.value)}]
     await bg_writer.flush()
     assert (loop._run_dir(run_id) / "state.json").read_text(encoding="utf-8") == before and fake.models == []
 

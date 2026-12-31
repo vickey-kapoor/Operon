@@ -256,12 +256,12 @@ async def test_the_live_view_resume_passes_the_question(monkeypatch, tmp_path, s
     monkeypatch.setattr(ws_stream, "publish_event", events.append)
     ws_stream.set_active_run(run_id, loop=loop)
 
-    await ws_stream._handle_control({"type": "resume", "question": "0" * 16})
+    await ws_stream._handle_control({"type": "resume", "run_id": run_id, "question": "0" * 16})
 
     assert "something else" in events[-1]["error"]
     assert (await loop.run_store.get_run(run_id)).status is RunStatus.WAITING_FOR_USER
     record = await loop.run_store.get_run(run_id)
-    await ws_stream._handle_control({"type": "resume", "question": record.question_id()})
+    await ws_stream._handle_control({"type": "resume", "run_id": run_id, "question": record.question_id()})
     assert "error" not in events[-1]
 
 

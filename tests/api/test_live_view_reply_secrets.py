@@ -54,25 +54,25 @@ def _stream_on(monkeypatch: pytest.MonkeyPatch, loop, run_id: str) -> None:
 
 
 def _failing_resume(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
-    monkeypatch.setattr(ws_stream, "_resume_active_run", AsyncMock(side_effect=ValueError(text)))
+    monkeypatch.setattr(ws_stream, "_resume_run", AsyncMock(side_effect=ValueError(text)))
 
 
 async def test_the_pause_error_reply_is_masked(tmp_path, monkeypatch, published) -> None:
     loop = SimpleNamespace(pause_run=AsyncMock(side_effect=ValueError(f"cannot pause after typing {SECRET}")))
     _stream_on(monkeypatch, loop, "run-1")
 
-    await ws_stream._handle_control({"type": "pause"})
+    await ws_stream._handle_control({"type": "pause", "run_id": "run-1"})
 
-    assert published == [{"type": "control_ack", "action": "pause", "error": "cannot pause after typing [secret]"}]
+    assert published == [{"type": "control_ack", "action": "pause", "run_id": "run-1", "error": "cannot pause after typing [secret]"}]
 
 
 async def test_the_resume_error_reply_is_masked(monkeypatch, published) -> None:
     _stream_on(monkeypatch, SimpleNamespace(), "run-1")
     _failing_resume(monkeypatch, f"no resume for {SECRET}")
 
-    await ws_stream._handle_control({"type": "resume"})
+    await ws_stream._handle_control({"type": "resume", "run_id": "run-1"})
 
-    assert published == [{"type": "control_ack", "action": "resume", "error": "no resume for [secret]"}]
+    assert published == [{"type": "control_ack", "action": "resume", "run_id": "run-1", "error": "no resume for [secret]"}]
 
 
 async def test_the_override_error_reply_is_masked(tmp_path, monkeypatch, published) -> None:
@@ -80,30 +80,30 @@ async def test_the_override_error_reply_is_masked(tmp_path, monkeypatch, publish
     _stream_on(monkeypatch, SimpleNamespace(run_store=store), run_id)
     _failing_resume(monkeypatch, f"no resume for {SECRET}")
 
-    await ws_stream._handle_control({"type": "override", "hint": f"use {SECRET}"})
+    await ws_stream._handle_control({"type": "override", "hint": f"use {SECRET}", "run_id": run_id})
 
     assert published == [
-        {"type": "control_ack", "action": "override", "hint": "use [secret]", "error": "no resume for [secret]"}
+        {"type": "control_ack", "action": "override", "run_id": run_id, "hint": "use [secret]", "error": "no resume for [secret]"}
     ]
 
 
 async def test_the_override_reply_is_masked_and_the_model_keeps_the_real_words(tmp_path, monkeypatch, published) -> None:
     store, run_id = await _waiting_run(tmp_path)
     _stream_on(monkeypatch, SimpleNamespace(run_store=store), run_id)
-    monkeypatch.setattr(ws_stream, "_resume_active_run", AsyncMock())
+    monkeypatch.setattr(ws_stream, "_resume_run", AsyncMock())
 
-    await ws_stream._handle_control({"type": "override", "hint": f"use {SECRET}"})
+    await ws_stream._handle_control({"type": "override", "hint": f"use {SECRET}", "run_id": run_id})
 
-    assert published == [{"type": "control_ack", "action": "override", "hint": "use [secret]"}]
+    assert published == [{"type": "control_ack", "action": "override", "run_id": run_id, "hint": "use [secret]"}]
     assert current_runtime().run(run_id).override_hint == f"use {SECRET}"
 
 
 async def test_the_override_reply_with_no_loop_is_masked(monkeypatch, published) -> None:
     _stream_on(monkeypatch, None, "run-no-loop")
 
-    await ws_stream._handle_control({"type": "override", "hint": f"use {SECRET}"})
+    await ws_stream._handle_control({"type": "override", "hint": f"use {SECRET}", "run_id": "run-no-loop"})
 
-    assert published == [{"type": "control_ack", "action": "override", "hint": "use [secret]"}]
+    assert published == [{"type": "control_ack", "action": "override", "run_id": "run-no-loop", "hint": "use [secret]"}]
     assert current_runtime().run("run-no-loop").override_hint == f"use {SECRET}"
 
 
@@ -112,18 +112,18 @@ async def test_an_unreadable_secret_gives_a_non_empty_error_with_none_of_the_tex
     _stream_on(monkeypatch, SimpleNamespace(), "run-1")
     _failing_resume(monkeypatch, f"no resume for {SECRET}")
 
-    await ws_stream._handle_control({"type": "resume"})
+    await ws_stream._handle_control({"type": "resume", "run_id": "run-1"})
 
-    assert published == [{"type": "control_ack", "action": "resume", "error": NOT_SHOWN}]
+    assert published == [{"type": "control_ack", "action": "resume", "run_id": "run-1", "error": NOT_SHOWN}]
 
 
 async def test_a_plain_error_is_unchanged(monkeypatch, published) -> None:
     _stream_on(monkeypatch, SimpleNamespace(), "run-1")
     _failing_resume(monkeypatch, "no active run to resume")
 
-    await ws_stream._handle_control({"type": "resume"})
+    await ws_stream._handle_control({"type": "resume", "run_id": "run-1"})
 
-    assert published == [{"type": "control_ack", "action": "resume", "error": "no active run to resume"}]
+    assert published == [{"type": "control_ack", "action": "resume", "run_id": "run-1", "error": "no active run to resume"}]
 
 
 def _start_loop(store: FileBackedRunStore) -> SimpleNamespace:

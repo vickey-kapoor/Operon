@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from operon.agent.loop import AgentLoop
+from operon.api import ws_stream as _ws_stream
 from operon.api.runtime.events import (
     StepStart,
     fail_saved_run,
@@ -85,6 +86,8 @@ async def _schedule_or_fail(loop: AgentLoop, run_id: str) -> None:
     nothing stepping it (the shape KAN-358 fixed for a start). The error is raised again."""
     try:
         state = await loop.run_store.get_run(run_id)
+        if state is not None and state.status is RunStatus.RUNNING:  # not stopped meanwhile
+            _ws_stream.show_run(run_id, loop)
         schedule_auto_run(loop, run_id, state.max_steps if state is not None else 200)
     except Exception as exc:
         await fail_saved_run(loop, run_id, exc)

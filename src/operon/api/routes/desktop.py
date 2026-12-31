@@ -18,6 +18,7 @@ from operon.agent.loop import (
 )
 from operon.agent.subtask_planner import PlannerConfigError
 from operon.api import frontdoor as _frontdoor
+from operon.api import ws_stream as _ws_stream
 from operon.api.dependencies import (
     get_desktop_agent_loop,
     require_checkpoints,
@@ -111,7 +112,11 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
         check_question(None, saved, request.question)  # a yes for another question starts no machine
         await _loops.ensure_desktop_provider_for_run(saved)
         with _frontdoor.driving_desktop(request.run_id):
-            return await get_desktop_agent_loop().resume_run(request.run_id, question=request.question)
+            loop = get_desktop_agent_loop()
+            response = await loop.resume_run(request.run_id, question=request.question)
+            if response.status is RunStatus.RUNNING:
+                _ws_stream.show_run(request.run_id, loop)
+            return response
     except (TakeoverActiveError, QuestionChangedError, NothingToApproveError, ModelNotOfferedError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:

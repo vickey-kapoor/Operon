@@ -308,6 +308,12 @@ A `step` event on `/ws/stream` says what the model asked for and, once the step 
 `stopped_before_typing` and `failed_on` (the action type a failed batch stopped on, which may have sent
 input). A scroll's `action_target` is `up` for a positive amount, or `right` when the scroll is horizontal.
 
+The stream shows one run at a time. A `run_on_screen` event (with `run_id`) says a run that was already
+going is on screen again: it was approved, resumed or handed back, or the run on screen ended and it is the
+only one still going (a running run comes before one waiting for you; with two or more, none is picked).
+`pause`, `resume` and `override` messages must carry the `run_id` of the run on screen, or nothing is done
+and the `control_ack` says why. `inject_input` may carry it, and is then refused for any other run.
+
 ## Examples
 
 ```bash

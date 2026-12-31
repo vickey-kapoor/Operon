@@ -26,6 +26,7 @@ from operon.agent import control as _control
 from operon.browser.manager import NO_LIVE_PAGE_MESSAGE, NoLivePageError
 from operon.core.runtime import StreamState, current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
+from operon.models.common import RunStatus
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -58,6 +59,44 @@ def set_active_run(run_id: str | None, loop: Any = None) -> None:
     stream = _stream()
     stream.active_run_id = run_id
     stream.active_loop = loop if run_id is not None else None
+    if run_id is not None:
+        stream.loops[run_id] = loop
+
+
+def show_run(run_id: str, loop: Any) -> None:
+    """Put a run that goes on back on screen (KAN-490)."""
+    stream = _stream()
+    if stream.active_run_id == run_id and stream.active_loop is loop:
+        return
+    set_active_run(run_id, loop=loop)
+    publish_event({"type": "run_on_screen", "run_id": run_id})
+
+
+def run_ended(run_id: str) -> None:
+    """Forget an ended run. A screen left empty goes to the only run still going (KAN-490)."""
+    stream = _stream()
+    stream.loops.pop(run_id, None)
+    if stream.active_run_id == run_id:
+        set_active_run(None)
+    if stream.active_run_id is not None:
+        return
+    going: list[str] = []
+    waiting: list[str] = []
+    for each, loop in list(stream.loops.items()):
+        # Read from the store's memory: nothing may change between this choice and the screen.
+        held_runs = getattr(getattr(loop, "run_store", None), "held_runs", None)
+        record = next((r for r in held_runs() if r.run_id == each), None) if held_runs is not None else None
+        if record is None:
+            continue
+        if record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}:
+            del stream.loops[each]
+        elif record.status is RunStatus.WAITING_FOR_USER:
+            waiting.append(each)
+        else:
+            going.append(each)
+    choice = going or waiting
+    if len(choice) == 1:
+        show_run(choice[0], stream.loops[choice[0]])
 
 
 def active_run_id() -> str | None:
@@ -71,8 +110,8 @@ def _control_loop() -> Any:
 
 async def _active_run_in_takeover() -> bool:
     """Whether input over the live connection cannot fight a run: the run on screen is under the
-    person's control or not stepping. With none marked on screen (a run resumed after another one
-    finished), that must hold for every run open in the shared browser (KAN-616)."""
+    person's control or not stepping. With none marked on screen (several runs still going when the
+    one on screen ended), that must hold for every run open in the shared browser (KAN-616)."""
     loop = _control_loop()
     run_id = _stream().active_run_id
     if loop is None:
@@ -196,15 +235,23 @@ async def _receiver(ws: WebSocket, scope: str = "control") -> None:
             )
 
 
-async def _resume_active_run(*, approve_gated_action: bool = True, question: str | None = None) -> None:
+async def _resume_run(loop: Any, run_id: str, *, approve_gated_action: bool = True, question: str | None = None) -> None:
     # Local import: runtime.tasks imports this module at load time.
     from operon.api.runtime.tasks import resume_and_schedule
-    run_id = _stream().active_run_id
-    if run_id is None:
-        raise ValueError("no active run to resume")
-    await resume_and_schedule(
-        _control_loop(), run_id, approve_gated_action=approve_gated_action, question=question
-    )
+    await resume_and_schedule(loop, run_id, approve_gated_action=approve_gated_action, question=question)
+
+
+_SAY_WHICH_RUN = "say which run you mean: send its run_id"
+_NOT_ON_SCREEN = "that run is not on screen, so nothing was done"
+
+
+def _wrong_run(msg: dict) -> str | None:
+    """Why a message that acts on a run does nothing (KAN-490): it must name the run on screen. The reason
+    never repeats what the client sent."""
+    named = msg.get("run_id")
+    if not isinstance(named, str) or not named:
+        return _SAY_WHICH_RUN
+    return None if named == _stream().active_run_id else _NOT_ON_SCREEN
 
 
 async def _input_to_run_page(msg: dict) -> None:
@@ -242,6 +289,10 @@ async def _handle_control(msg: dict) -> None:
         if not await _active_run_in_takeover():
             publish_event({"type": "control_ack", "action": "inject_input", "error": "take control of the run first"})
             return
+        # Checked after the await above, so the screen cannot change between this and the send.
+        if "run_id" in msg and msg["run_id"] != _stream().active_run_id:
+            publish_event({"type": "control_ack", "action": "inject_input", "error": _NOT_ON_SCREEN})
+            return
         stream = _stream()
         manager = stream.browser_manager
         try:
@@ -274,50 +325,64 @@ async def _handle_control(msg: dict) -> None:
         publish_event({"type": "control_ack", "action": "set_confidence_threshold", "threshold": threshold})
 
     elif msg_type == "pause":
-        # Pause the active run for real: the auto-run loop stops at the next step
+        # Pause the run for real: the auto-run loop stops at the next step
         # boundary, and a step in flight ends paused instead of RUNNING.
-        if _control_loop() is None or _stream().active_run_id is None:
-            publish_event({"type": "control_ack", "action": "pause", "error": "no active run"})
+        if refusal := _wrong_run(msg):
+            publish_event({"type": "control_ack", "action": "pause", "error": refusal})
+            return
+        run_id, loop = msg["run_id"], _control_loop()
+        ack = {"type": "control_ack", "action": "pause", "run_id": run_id}
+        if loop is None:
+            publish_event({**ack, "error": "no active run"})
             return
         try:
-            run = await _control_loop().pause_run(_stream().active_run_id)
+            run = await loop.pause_run(run_id)
         except Exception as exc:
-            publish_event({"type": "control_ack", "action": "pause", "error": error_for_api(exc)})
+            publish_event({**ack, "error": error_for_api(exc)})
             return
-        publish_event({"type": "control_ack", "action": "pause", "status": run.status.value})
+        publish_event({**ack, "status": run.status.value})
 
     elif msg_type == "resume":
         # Resume a HITL-paused run from the UI "Proceed" button.
-        if _control_loop() is not None and _stream().active_run_id is not None:
-            try:
-                question = msg.get("question")
-                await _resume_active_run(question=question if isinstance(question, str) else None)
-                publish_event({"type": "control_ack", "action": "resume"})
-            except Exception as exc:
-                publish_event({"type": "control_ack", "action": "resume", "error": error_for_api(exc)})
-        else:
-            publish_event({"type": "control_ack", "action": "resume"})
+        if refusal := _wrong_run(msg):
+            publish_event({"type": "control_ack", "action": "resume", "error": refusal})
+            return
+        run_id, loop = msg["run_id"], _control_loop()
+        ack = {"type": "control_ack", "action": "resume", "run_id": run_id}
+        if loop is None:
+            publish_event({**ack, "error": "no active run"})
+            return
+        try:
+            question = msg.get("question")
+            await _resume_run(loop, run_id, question=question if isinstance(question, str) else None)
+            publish_event(ack)
+        except Exception as exc:
+            publish_event({**ack, "error": error_for_api(exc)})
 
     elif msg_type == "override":
         # Store the correction hint and resume the paused run in one shot.
         hint = msg.get("hint", "").strip()
-        run_id = _stream().active_run_id
-        loop = _control_loop()
-        if loop is not None and run_id is not None:
+        ack = {"type": "control_ack", "action": "override"}
+        if refusal := _wrong_run(msg):
+            publish_event({**ack, "hint": mask_for_api(hint), "error": refusal})
+            return
+        run_id, loop = msg["run_id"], _control_loop()
+        ack["run_id"] = run_id
+        if loop is not None:
             try:
                 record = await loop.run_store.get_run(run_id)
                 async with _control.attempt_while_waiting(loop.run_store, run_id, record, hint or None):
                     # A correction, not an approval: the paused action stays gated.
-                    await _resume_active_run(approve_gated_action=False)
+                    await _resume_run(loop, run_id, approve_gated_action=False)
             except BaseException as exc:  # CancelledError restores, then re-raises
                 if not isinstance(exc, Exception):
                     raise
-                publish_event({"type": "control_ack", "action": "override", "hint": mask_for_api(hint), "error": error_for_api(exc)})
+                publish_event({**ack, "hint": mask_for_api(hint), "error": error_for_api(exc)})
                 return
-        elif run_id is not None:
+        else:
             # No loop to resume (the hint is stored for the next step). An empty hint clears one.
             _control.set_override_hint(run_id, hint)
-        publish_event({"type": "control_ack", "action": "override", "hint": mask_for_api(hint)})
+        publish_event({**ack, "hint": mask_for_api(hint)})
 
 
 async def _frame_pusher(q: asyncio.Queue) -> None:

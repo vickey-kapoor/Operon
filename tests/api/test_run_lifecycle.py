@@ -120,7 +120,7 @@ def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     return calls
 
 
-@pytest.mark.parametrize("message", [{"type": "resume"}, {"type": "override", "hint": "click Next"}])
+@pytest.mark.parametrize("message", [{"type": "resume", "run_id": "run-1"}, {"type": "override", "hint": "click Next", "run_id": "run-1"}])
 async def test_ws_resume_and_override_reschedule_auto_run(paused_loop, events, scheduled, message: dict) -> None:
     await ws_stream._handle_control(message)
 
@@ -151,7 +151,7 @@ async def test_override_hint_is_scoped_to_the_run_it_was_sent_for(monkeypatch: p
     monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-a")
     monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
 
-    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+    await ws_stream._handle_control({"type": "override", "hint": "click Next", "run_id": "run-a"})
 
     assert ws_stream.consume_override_hint("run-b") is None
     assert ws_stream.consume_override_hint("run-a") == "click Next"
@@ -164,7 +164,7 @@ async def test_empty_override_clears_a_pending_hint(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
     control.set_override_hint("run-a", "old hint")
 
-    await ws_stream._handle_control({"type": "override", "hint": "  "})
+    await ws_stream._handle_control({"type": "override", "hint": "  ", "run_id": "run-a"})
 
     assert ws_stream.consume_override_hint("run-a") is None
 
@@ -189,7 +189,7 @@ async def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> 
     assert (intent["viewport_w"], intent["viewport_h"]) == (1280, 720)
 
 
-@pytest.mark.parametrize("message", [{"type": "resume"}, {"type": "override", "hint": "click Next"}])
+@pytest.mark.parametrize("message", [{"type": "resume", "run_id": "run-1"}, {"type": "override", "hint": "click Next", "run_id": "run-1"}])
 async def test_ws_resume_and_override_during_takeover_return_an_error(paused_loop, events, scheduled, message: dict) -> None:
     from operon.agent.loop import TakeoverActiveError
 
@@ -212,7 +212,7 @@ async def test_a_refused_empty_override_puts_back_the_earlier_note(paused_loop, 
     paused_loop.resume_run = refuse
     control.set_override_hint("run-1", "earlier note")
 
-    await ws_stream._handle_control({"type": "override", "hint": "  "})
+    await ws_stream._handle_control({"type": "override", "hint": "  ", "run_id": "run-1"})
 
     assert "error" in events[-1]
     assert queued_hint("run-1") == "earlier note"  # the empty message cleared it, the refusal put it back
@@ -224,7 +224,7 @@ async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(paus
 
     monkeypatch.setattr(tasks, "schedule_auto_run", fail_to_schedule)
 
-    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+    await ws_stream._handle_control({"type": "override", "hint": "click Next", "run_id": "run-1"})
 
     assert paused_loop.resumed == ["run-1"]  # the resume itself was accepted
     assert "could not schedule" in events[-1]["error"]
@@ -238,7 +238,7 @@ async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_no
     paused_loop.resume_run = explode
     control.set_override_hint("run-1", "earlier note")
 
-    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+    await ws_stream._handle_control({"type": "override", "hint": "click Next", "run_id": "run-1"})
 
     assert "failed before acceptance" in events[-1]["error"]
     assert queued_hint("run-1") == "earlier note"
@@ -253,7 +253,7 @@ async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(pa
     paused_loop.resume_run = explode
     control.set_override_hint("run-1", "earlier note")
 
-    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+    await ws_stream._handle_control({"type": "override", "hint": "click Next", "run_id": "run-1"})
 
     assert "failed before acceptance" in events[-1]["error"]  # the real error, not an AttributeError
     assert queued_hint("run-1") == "earlier note"
@@ -270,7 +270,7 @@ async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note
     control.set_override_hint("run-1", "earlier note")
     try:
         with pytest.raises(asyncio.CancelledError):
-            await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+            await ws_stream._handle_control({"type": "override", "hint": "click Next", "run_id": "run-1"})
         assert queued_hint("run-1") == "earlier note"
         assert not any(e.get("action") == "override" for e in events)
     finally:

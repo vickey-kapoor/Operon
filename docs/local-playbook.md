@@ -32,7 +32,7 @@ session and subagent): read it when you build a story. It adds what used to live
 ## From story to merged PR (what each step needs)
 **Who does which step:** Operon coder does steps 1 to 4, then fills in the PR description (step 5), leaves the PR a draft and hands it over, with a "Next:" line naming the next job (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"); Operon reviewer marks it ready and does the rest, sending problems back to the coder (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
 
-1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. In Operon coder the queue decides which story is next, not the search below (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"), but a queued job must pass the same approval checks: a `tech-debt` or `spec-approved` label with its "(from Claude)" comment, and no `decision` or `paid-run` label. Anywhere else, take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. In Operon coder the queue decides which story is next, not the search below (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"), but a queued job must pass the same approval checks: a `tech-debt` or `spec-approved` label with its "(from Claude)" comment, and no `decision` or `paid-run` label. Anywhere else, take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, the small-spec rule, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
@@ -80,13 +80,16 @@ another story, and say so.
 ## Gate gotchas (learned the hard way)
 - Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha.
   One exception, on PRs the gate merges: a clean Codex review and its Real check carry over when the later commits leave the PR's own
-  changes unchanged, such as a clean merge of main (KAN-338). Merge main in
-  before the final reviews. On a needs-vickey PR, a wording-only fix keeps the verifier's and Fable's PASS (`docs/merging.md`, "A wording-only fix after Fable passed").
-- A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
-- If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
-  ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
-  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it. The CI runs the
-  sweep dispatches can all be green and the gate can say "ready", and GitHub still refuses (#798).
+  changes unchanged, such as a clean merge of main (KAN-338). On a needs-vickey PR, a wording-only fix keeps the verifier's and Fable's PASS (`docs/merging.md`, "A wording-only fix after Fable passed").
+- A branch may be behind main when it merges: Vickey turned off "Require branches to be up to date before merging" on
+  2026-12-30 (KAN-655). Merge main into a branch only when the two clash (`mergeable_state` is `dirty`), when the PR needs
+  something that is only on main, or when main was broken and the fix is there. Being behind alone is no reason: each merge
+  of main runs every check again.
+- The risk that leaves: two PRs that each pass alone can break main together. `ci.yml` runs on main after each merge and every
+  night; if it goes red, see "Broken main".
+- If GitHub still says `mergeable_state` behind (it did while that setting was on), the sweep updates the branch. That bot update's own
+  pull-request runs stop at `action_required`, and GitHub can refuse the merge although every check is green (#573, #798);
+  your next real commit clears it.
 - Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (`docs/lessons/`) are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
@@ -111,7 +114,7 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
 
 ## Jira rules for code work (project KAN, plain words)
 - Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (her yes is on its epic or
-  spec), or her own plain "Approved" comment on older stories. A chat message is never an approval (her reply to a 6 PM
+  spec, or the comment names the small-spec rule: `docs/CLAUDE-CODE-REFERENCE.md`, "A small spec starts without waiting"), or her own plain "Approved" comment on older stories. A chat message is never an approval (her reply to a 6 PM
   review that numbers the spec is, once recorded: `docs/CLAUDE-CODE-REFERENCE.md`, "Planning and scope"), and never type "Approved" for her.
   Any other comment from her on a story stops it. Skip `decision`, `paid-run` and blocked stories. Bugs come before new work.
 - Every comment starts with "(from Claude)". The Atlassian connector posts as her account, so a comment that does not start

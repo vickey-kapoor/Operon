@@ -95,10 +95,12 @@ another story, and say so.
   merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
 
 ## Broken main
-Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
+The one owner named by the project chat fixes the real cause in a normal PR, or undoes the whole merge that broke main in one
+(Vickey, 2026-12-30); anyone else only reports it. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
-the failing workflow on main to check it is still red; never re-run the old run. One fix try per break. Give up when the
+the failing workflow on main to check it is still red; never re-run the old run. One try per break, a fix or an undo; the 6 PM
+review says how it went. Give up when the
 cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a line to the lesson file for that code.
 Open a `main-broken` issue only if one is not open already.
 

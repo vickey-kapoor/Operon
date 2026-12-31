@@ -50,9 +50,11 @@ Approve), `~/.operon` and a local `.env`.
   If fixing its notes needs any other new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
   instead of starting another round. The Codex review after a Fable fix commit does not count toward
   the 3.
-- When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
-  or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
-  weekly summary, and she is told only if the try failed or stalled. A broken main has one owner, named by the
+- When main is broken, fix the real cause in a normal PR, or undo the whole merge that broke it in one (Vickey,
+  2026-12-30), never by skipping, disabling, ignoring or weakening a test or check; Codex, and on a needs-vickey PR the
+  verifier and Fable, fail any PR that does. One try per break, a fix or an undo; a flaky result waits for the weekly
+  summary. The 6 PM review says what broke and whether the try worked, failed or stalled (Vickey, 2026-12-30; before, she
+  was told only if it failed or stalled). A broken main has one owner, named by the
   project chat (Vickey, 2026-12-27); anyone else who sees it reports it and does not fix it. No new story starts while a try is running. The
   pickup never starts a `paid-run` story on its own. The weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
   in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in the Operon coder project (Vickey, 2026-12-30).
@@ -159,6 +161,18 @@ Approve), `~/.operon` and a local `.env`.
   in Jira or on the Confluence page with a "(from Claude)" comment quoting her reply, so she never has to open Jira or date
   a page. An unanswered one is listed again the next day. Claude never assumes a yes. Paid runs do not change: her OK for that
   run and its cost, then her own Approve in GitHub.
+- **When a build hits something unexpected (Vickey, 2026-12-30: "yes" to the edge-case table).** If the next step is free
+  and can be undone, Claude decides and lists it in the 6 PM review. Otherwise it waits there for her yes. This changes
+  nothing she is always asked about (above).
+  - A story turns out much bigger than the spec said: pause it and ask in the review.
+  - The audit missed something and code would break: fix it if it is inside the spec, else ask in the review.
+  - A test or check keeps failing: retry, then park the PR and say why. Never weaken the check.
+  - Two builds touch the same code: run them one after the other.
+  - Something merged breaks main: its one owner, named by the project chat, undoes or fixes it right away, one try, then tells
+    her in the review ("When main is broken", under "Who does what" above). Anyone else only reports it.
+  - She says "stop" mid-build: stop, and keep the work unmerged.
+  - The spec is unclear: take the safest reading and say which one in the review.
+  - A leaked secret or an unexpected cost does not wait for the review: message her at once.
 - Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
   a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). When nothing else can start,
@@ -221,7 +235,7 @@ Approve), `~/.operon` and a local `.env`.
   [decision log](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20250855). Warn her when the month's costs
   pass $100. Review these rules with her after two weeks (about 2027-01-10), then monthly.
 - **"Only bug me for paid runs" (Vickey, 2026-12-21).** This wins over the list in the next bullet: right away, message her only
-  about a paid run or something that could cost money. Everything else waits for the scheduled reports. Always answer her own messages.
+  about a paid run, something that could cost money, or a leaked secret (added 2026-12-30). Everything else waits for the scheduled reports. Always answer her own messages.
 - Between weekly summaries (KAN-223), message her only when something needs her right away: main is broken and needs
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try

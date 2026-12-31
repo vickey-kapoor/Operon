@@ -141,6 +141,27 @@ Settings: `OPERON_CONTAINER_IMAGE` (use a prebuilt image), `OPERON_CONTAINER_STA
 (120 seconds), `OPERON_CONTAINER_CA_BUNDLE` (a CA bundle for pip during the build, behind a
 TLS-inspecting proxy).
 
+### With no internet
+
+`LinuxContainerProvider(no_internet=True)` is for code that shows the desktop harmful web pages (KAN-484).
+No setting or environment variable turns it on, and `linux-container` chosen the normal way is unchanged.
+It works on Linux hosts only.
+
+- Each start creates a network `<container>-net` with `docker network create --internal`, which has no
+  route out. No port is published: Operon reaches the guest at the container's own address on that network.
+- `provider.gateway` is this machine's address on that network. A page server listening there can be
+  opened from inside the container.
+- `stop()` removes the container, then the network. A failed or cancelled start does the same.
+- A stored secret is never typed into this guest.
+
+Known limits:
+
+- The container can still reach whatever this machine listens on on all addresses (`0.0.0.0`).
+- If the Operon process is killed hard, both stay. Remove them with
+  `docker rm -f <container>; docker network rm <container>-net`.
+- Docker Engine before 23.0.11, 25.0.5 or 26.0.0 could forward DNS lookups out of an internal network
+  (CVE-2024-29018), so use a newer one.
+
 **`DOCKER_HOST` is not passed on** (to `linux-container`, `dockur-windows`, or any process Operon starts through `launch_env()`, which
 `windows-sandbox` also uses). If Docker is reached only through `DOCKER_HOST` (rootless Docker, colima, a remote engine), `operon envs`
 says "Docker is not running" although it is. Fix it without the variable: make that engine the Docker client's default with

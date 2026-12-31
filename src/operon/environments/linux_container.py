@@ -10,12 +10,19 @@ read-only over the image's copy, so code changes need no rebuild.
 The image tag carries a hash of the files that shape it (Dockerfile, entrypoint,
 ``pyproject.toml``), so a change to the dependencies builds a new image by itself.
 The Gemini key, ``.env`` and ``~/.operon`` never go in. ``stop()`` removes the container.
+
+``no_internet=True`` (KAN-484, Linux hosts only) puts the container on its own ``--internal``
+network instead of publishing a port: it has no route out, and the host reaches it at its own
+address. ``gateway`` is the host's address on that network. Limits: the container can still reach
+whatever the host listens on on all addresses; and if the Operon process is killed hard, the
+container and network stay until ``docker rm -f <container>; docker network rm <container>-net``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import platform
 import shutil
 import subprocess
 import uuid
@@ -30,6 +37,8 @@ from operon.environments.docker_guest import LOOPBACK, DockerGuestMixin
 from operon.environments.guest import DEFAULT_GUEST_PORT, new_token
 
 logger = logging.getLogger(__name__)
+
+_LINUX_ONLY = "linux-container: a desktop with no internet needs a Linux host."
 
 IMAGE_REPO = "operon-linux-desktop"
 DOCKERFILE = Path("docker") / "linux-desktop" / "Dockerfile"
@@ -61,8 +70,10 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     def start_budget_s(self) -> float:
         return float(self.start_timeout_s)
 
-    def __init__(self, *, runner: Runner | None = None, root: Path | None = None) -> None:
+    def __init__(self, *, runner: Runner | None = None, root: Path | None = None,
+                 no_internet: bool = False) -> None:
         self._run = runner or subprocess.run
+        self.no_internet = no_internet
         self.root = root if root is not None else source_checkout()
         settings = get_settings()
         self.image = settings.container_image or (image_tag(self.root) if self.root is not None else "")
@@ -72,12 +83,23 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     def platform(self) -> str:
         return "linux"
 
+    @property
+    def gateway(self) -> str | None:
+        """With ``no_internet``, the host address the started container can reach (a page server can
+        listen there). None before start, after stop and without the option."""
+        return self._gateway
+
+    def _host_system(self) -> str:
+        return platform.system()
+
     def _image_present(self) -> bool:
         return bool(self.image) and self._docker(["image", "inspect", self.image]).returncode == 0
 
     # ── check ────────────────────────────────────────────────────
 
     def check(self) -> ProviderCheck:
+        if self.no_internet and self._host_system() != "Linux":
+            return ProviderCheck(False, (_LINUX_ONLY,))
         if shutil.which("docker") is None and self._run is subprocess.run:
             return ProviderCheck(False, ("Docker is not installed. Install Docker Desktop, then start it.",))
         try:
@@ -117,7 +139,8 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
         args = [
             "run", "-d", "--rm",
             "--name", self.container,
-            "-p", f"{LOOPBACK}::{DEFAULT_GUEST_PORT}",
+            *(["--network", self.network] if self.network is not None
+              else ["-p", f"{LOOPBACK}::{DEFAULT_GUEST_PORT}"]),
             "--shm-size", "1g",
             "-e", "OPERON_GUEST_TOKEN",
         ]
@@ -131,18 +154,26 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     def start(self) -> None:
         if self.container is not None:
             return
+        if self.no_internet and self._host_system() != "Linux":
+            raise RuntimeError(_LINUX_ONLY)
         if not self._image_present():
             self.build_image()
         self._token = new_token()
         self.container = f"operon-desktop-{uuid.uuid4().hex[:8]}"
         env = {**launch_env(), "OPERON_GUEST_TOKEN": self._token}
         try:
+            if self.no_internet:
+                self.create_internal_network(f"{self.container}-net")
             result = self._docker(self.run_args(), env=env, timeout=120)
         except BaseException:  # includes cancel and Ctrl+C: never leave the container running
             self.stop()
             raise
         if result.returncode != 0:
-            self.container = None
+            if self.no_internet:
+                self.stop()
+            else:
+                self.container = None
             raise RuntimeError(f"linux-container: docker run failed: {(result.stderr or result.stdout).strip()}")
-        self.await_guest(self.published_endpoint, self._token, self.start_timeout_s)
+        find_endpoint = self.internal_endpoint if self.no_internet else self.published_endpoint
+        self.await_guest(find_endpoint, self._token, self.start_timeout_s)
         logger.info("linux-container: %s ready at %s", self.container, self._endpoint)

@@ -1,4 +1,5 @@
-"""KAN-235: click-label reading and risk categories follow a real-PC default, never on a benchmark run."""
+"""KAN-235, KAN-551: click-label reading and risk categories each follow a real-PC default, never on a benchmark run.
+Categories ship on; click-label reading ships off."""
 
 from __future__ import annotations
 
@@ -22,10 +23,11 @@ _VARS = ("OPERON_CLICK_TEXT", "OPERON_TRUST_CATEGORIES", "OPERON_BENCHMARK", "OP
 
 @pytest.fixture
 def real_pc_default(monkeypatch: pytest.MonkeyPatch):
-    """Force the real-PC default to True, with every related variable unset."""
+    """Force both real-PC defaults to True, with every related variable unset."""
     for name in _VARS:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(settings_mod, "REAL_PC_CLICK_SAFETY_DEFAULT", True)
+    monkeypatch.setattr(settings_mod, "REAL_PC_CLICK_TEXT_DEFAULT", True)
+    monkeypatch.setattr(settings_mod, "REAL_PC_TRUST_CATEGORIES_DEFAULT", True)
     monkeypatch.setattr(settings_mod, "_cached", None)  # the cache keys on the environment only
     yield monkeypatch
     monkeypatch.setattr(settings_mod, "_cached", None)
@@ -74,10 +76,23 @@ def _gate(loop: AgentLoop, frame: CaptureFrame, action: AgentAction):
         patcher.undo()
 
 
-def test_the_shipped_default_is_off() -> None:
-    assert settings_mod.REAL_PC_CLICK_SAFETY_DEFAULT is False
+def test_the_shipped_default_is_categories_on_and_click_text_off() -> None:
+    assert settings_mod.REAL_PC_CLICK_TEXT_DEFAULT is False
+    assert settings_mod.REAL_PC_TRUST_CATEGORIES_DEFAULT is True
     parsed = Settings.from_env({})
+    assert parsed.click_text is False and parsed.trust_categories is True
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"OPERON_BENCHMARK": "on"}, {"OPERON_ENVIRONMENT": "osworld"}, {"OPERON_ENVIRONMENT": "waa"}],
+    ids=["benchmark flag", "osworld", "waa"],
+)
+def test_the_shipped_default_is_off_on_a_benchmark_run_and_an_explicit_value_wins(env: dict[str, str]) -> None:
+    parsed = Settings.from_env(env)
     assert parsed.click_text is False and parsed.trust_categories is False
+    assert Settings.from_env({**env, "OPERON_TRUST_CATEGORIES": "on"}).trust_categories is True
+    assert Settings.from_env({"OPERON_TRUST_CATEGORIES": "off"}).trust_categories is False
 
 
 @pytest.mark.parametrize("label", ["Delete", "Send", "Pay"])
@@ -124,7 +139,8 @@ def test_an_explicit_off_wins_over_the_default(real_pc_default, tmp_path: Path) 
 
 
 def test_an_explicit_on_wins_on_a_benchmark_run_and_without_the_default(real_pc_default) -> None:
-    real_pc_default.setattr(settings_mod, "REAL_PC_CLICK_SAFETY_DEFAULT", False)
+    real_pc_default.setattr(settings_mod, "REAL_PC_CLICK_TEXT_DEFAULT", False)
+    real_pc_default.setattr(settings_mod, "REAL_PC_TRUST_CATEGORIES_DEFAULT", False)
     on = Settings.from_env({"OPERON_CLICK_TEXT": "on", "OPERON_TRUST_CATEGORIES": "on"})
     assert on.click_text and on.trust_categories
     bench = Settings.from_env({"OPERON_CLICK_TEXT": "on", "OPERON_BENCHMARK": "on"})

@@ -418,6 +418,10 @@ class PolicyDecision(StrictModel):
     words_only: str | None = None
     # KAN-509: the reply was cut off before it finished, so nothing of it runs.
     cut_off: bool = False
+    # KAN-551: what the model said for each action of the turn (Gemini's per-call ``intent``), in the order the
+    # actions run; "" where it said nothing. For a TYPE it is only what was said for the click merged into it,
+    # never the type's own words. Only the gates read it; it is never saved in a decision.
+    call_intents: tuple[str, ...] = Field(default=(), exclude=True)
     # KAN-388, OPERON_RUNNING_PLAN: set only by a backend that cut the model's PLAN block out of the rationale
     # before shortening it. The loop saves it as the run's plan and clears it; it is never written to a log.
     running_plan: RunningPlan | None = Field(default=None, exclude=True)

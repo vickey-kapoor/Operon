@@ -56,6 +56,7 @@ from operon.agent.failure_cause import (
     note_failure,
 )
 from operon.agent.follow_up import earlier_task_note
+from operon.agent.fresh_look_report import PICTURE_NAMES, RECORD_NAME
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
@@ -77,9 +78,13 @@ from operon.agent.perception.capture import CaptureService
 from operon.agent.perception.fresh_look import (
     CHANGED_THRESHOLD,
     PEEK_TIMEOUT_S,
+    FreshLookNote,
     pointer_point,
     spot_changed,
+    spot_picture,
 )
+from operon.agent.perception.fresh_look import OFF as FRESH_LOOK_OFF
+from operon.agent.perception.fresh_look import WATCH as FRESH_LOOK_WATCH
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
 from operon.agent.perception.smart_capture import ReducedScreen
 from operon.agent.perception.unchanged_note import NOTE as UNCHANGED_NOTE
@@ -139,6 +144,7 @@ from operon.agent.subtask_planner import (
 from operon.agent.task_note import build_task_note
 from operon.agent.tools import FILE_TOOLS, RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
+from operon.core.addresses import browser_url_refusal
 from operon.core.answer_text import safe_cut
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
@@ -422,6 +428,16 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     if action.action_type is not ActionType.BATCH:
         return [action]
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
+
+
+def _leaf_intents(decision: PolicyDecision) -> dict[int, str]:
+    """The model's own words per action the decision runs, by the leaf's ``id()`` (KAN-551). Should the two
+    counts differ, every leaf gets all of the words, so the gate asks rather than misses."""
+    leaves = _leaf_actions(decision.action)
+    said = getattr(decision, "call_intents", ())
+    if len(said) != len(leaves):
+        said = ("\n".join(part for part in said if part),) * len(leaves)
+    return {id(leaf): words for leaf, words in zip(leaves, said)}
 
 
 def _yes_runs(named: list[str]) -> str:
@@ -1248,6 +1264,10 @@ class AgentLoop:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
             if not is_web_url(request.start_url):
                 raise StartUrlBlockedError(web_url_refusal(request.start_url, "start_url"))
+            # KAN-356: the browser refuses private and cloud-metadata addresses; say so before a run exists.
+            if self.environment is UnifiedEnvironment.BROWSER:
+                if refusal := await browser_url_refusal(request.start_url, "start_url"):
+                    raise StartUrlBlockedError(refusal)
             # The start URL is opened before any step, so the trust gate's per-action
             # check never sees it: judge it here, before the run exists, with the run's
             # permission mode. A DENY refuses the run; a CONFIRM (KAN-197) creates it
@@ -3131,7 +3151,7 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "perception", self.perception_service)
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3170,7 +3190,7 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
-        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
+        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
             ctx.state.running_plan = plan
@@ -3195,8 +3215,8 @@ class AgentLoop:
         # Human-in-the-loop, coordinate thrash and pre-execution gates: a blocked
         # action never runs; the run pauses for a human instead.
         # The gate stage uses a person's approval up, so later checks read this copy.
-        # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
-        if get_settings().fresh_look:
+        # Read only with OPERON_FRESH_LOOK on or watch, and without dropping: the gate pause decision does that.
+        if get_settings().fresh_look != FRESH_LOOK_OFF:
             ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
         pause_decision = await self._gate_pause_decision(
             ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
@@ -3222,6 +3242,8 @@ class AgentLoop:
                 return self._cancelled_response(ctx.record)
             # Only now, with the run still going: write the trace and tell the model.
             ctx.fresh_look_stale = self._finish_fresh_look_skip(ctx, stale) if stale is not None else None
+            if ctx.fresh_look_note is not None:
+                self._write_fresh_look(ctx, ctx.fresh_look_note)
             return None
         self._disarm_dialog_accept(ctx.run_id)  # a gate pause never leaves an accept armed
         return await self._pause_for_user(
@@ -3389,8 +3411,11 @@ class AgentLoop:
         One fresh frame just before a pointer action; the square around the target is compared with
         the same square of the step's screenshot. Changed: the action is not run, and the model is
         told to look again. The action is never moved or retried. Any error fails open (the action runs).
+        In watch mode (KAN-537) the same look is taken and noted in ``ctx.fresh_look_note``, and None
+        is always returned: the action runs.
         """
-        if not get_settings().fresh_look:
+        mode = get_settings().fresh_look
+        if mode == FRESH_LOOK_OFF:
             return None
         action = ctx.decision.action
         point = pointer_point(action)
@@ -3400,6 +3425,9 @@ class AgentLoop:
         if ctx.approved_gates:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
+        note = None
+        if mode == FRESH_LOOK_WATCH:
+            note = ctx.fresh_look_note = FreshLookNote(action.action_type.value, point[0], point[1])
         stuck = [task for task in self._late_peeks if not task.done()]
         if stuck:
             # An earlier look is still stuck in a thread: don't pile another on it. The action runs.
@@ -3413,6 +3441,7 @@ class AgentLoop:
         fresh = None
         result_taken = False
         ctx.fresh_look_ran = True
+        started = time.perf_counter()
         peek_task = asyncio.ensure_future(peek())
         try:
             # A timeout fails open below; a peek that finishes late must not leave its file behind.
@@ -3441,10 +3470,25 @@ class AgentLoop:
                     spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
                 )
             ctx.fresh_look_changed = changed
+            if note is not None:
+                note.look_ms = round((time.perf_counter() - started) * 1000, 1)
+                note.changed = changed
+                note.other_monitor = (fresh.monitor_left, fresh.monitor_top) != (left, top)
+                if changed is not None and changed > CHANGED_THRESHOLD:
+                    note.would_skip = True
+                    # Before the fresh frame is deleted below.
+                    note.pictures = await asyncio.to_thread(
+                        lambda: (
+                            spot_picture(ctx.frame.artifact_path, point[0] - left, point[1] - top),
+                            spot_picture(fresh.artifact_path, point[0] - fresh.monitor_left, point[1] - fresh.monitor_top),
+                        )
+                    )
         except Exception as exc:  # the fresh look must never fail a step
             self._recovered(ctx.run_id, "fresh_look", exc)
             return None
         finally:
+            if note is not None and note.look_ms is None:  # no answer: the time it held the action still counts
+                note.look_ms = round((time.perf_counter() - started) * 1000, 1)
             if not peek_task.done():
                 # Timed out, or this step was cancelled while waiting: clean up the late frame.
                 self._late_peeks.add(peek_task)
@@ -3458,7 +3502,7 @@ class AgentLoop:
                     Path(fresh.artifact_path).unlink(missing_ok=True)
                 except OSError:
                     pass
-        if changed is None or changed <= CHANGED_THRESHOLD:
+        if note is not None or changed is None or changed <= CHANGED_THRESHOLD:
             return None
         px, py = point
         return ExecutedAction(
@@ -3467,6 +3511,21 @@ class AgentLoop:
             detail=f"screen_changed: the screen at ({px}, {py}) changed while the model was deciding; nothing was clicked",
             failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
         )
+
+    def _write_fresh_look(self, ctx: StepContext, note: FreshLookNote) -> None:
+        """Keep what watch mode found (KAN-537). Queued writes only: nothing is awaited before the action."""
+        try:
+            step_dir = Path(ctx.after_artifact_path).parent
+            pictures = [step_dir / name for name in PICTURE_NAMES]
+            for path in pictures:
+                path.unlink(missing_ok=True)  # an earlier attempt's, under the same step index
+            if note.pictures is not None:
+                for path, data in zip(pictures, note.pictures):
+                    bg_writer.enqueue(path, data)
+            record = {"mode": FRESH_LOOK_WATCH, **{k: v for k, v in vars(note).items() if k != "pictures"}}
+            bg_writer.enqueue(step_dir / RECORD_NAME, json.dumps(record))
+        except OSError as exc:  # a record that cannot be saved must not stop the action
+            self._recovered(ctx.run_id, "fresh_look_record", exc)
 
     @staticmethod
     def _discard_late_peek(task: asyncio.Future) -> None:
@@ -3638,7 +3697,10 @@ class AgentLoop:
                 self._recovered(run_id, "lessons_save", exc)
             raise
         # The call's files before the next await: its cost is kept even if the lesson cannot be saved.
-        self._save_lesson_call(step_dir, result)
+        try:
+            self._save_lesson_call(step_dir, result)
+        except Exception as exc:  # the files are a record only: the lesson is still kept (KAN-487)
+            self._recovered(run_id, "lessons_save", exc)
         text = lesson_store.clean_line(result.lesson, lesson_store.MAX_LESSON_CHARS)
         saved_id = None
         if text and text not in sent:  # one the run already had did not help: not written anew
@@ -3945,7 +4007,10 @@ class AgentLoop:
                         raise
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
-            self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            try:
+                self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
+            except Exception as exc:  # the files are a record only: the verdict below still counts (KAN-487)
+                self._recovered(ctx.run_id, "done_check_save", exc)
             if result.verdict == "accepted":
                 ctx.verification = verification.model_copy(
                     update={
@@ -4688,6 +4753,24 @@ class AgentLoop:
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
 
+    def _judge_merged_click(
+        self, result: TrustResult, leaf: AgentAction, words: str | None, *, current_url: str | None, intent: str
+    ) -> TrustResult:
+        """A click merged into the TYPE after it is still pressed first (KAN-551), and the gate reads no
+        words for a TYPE. So when ``result`` lets a TYPE with a point through, judge that click too, by
+        its own words alone; its verdict stands when it is not ALLOW."""
+        if (
+            result.verdict is not TrustVerdict.ALLOW
+            or not words
+            or leaf.action_type is not ActionType.TYPE
+            or leaf.x is None
+            or leaf.y is None
+        ):
+            return result
+        click = AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y)
+        pressed = self._trust_gate.evaluate(click, current_url=current_url, stated_reason=words, intent=intent)
+        return result if pressed.verdict is TrustVerdict.ALLOW else pressed
+
     def _pre_execution_gate_text(
         self,
         decision: PolicyDecision,
@@ -4711,7 +4794,9 @@ class AgentLoop:
         1. Confidence: the operator's threshold (UI slider) is above the decision's
            confidence. Skips WAIT_FOR_USER and STOP, which already pause or end the run.
         2. Trust gate (RFC 0001 Move 5): deny/confirm policy; a no-op unless
-           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. The run's
+           OPERON_TRUST_GATE is on. DENY = blocked, CONFIRM = high-risk. For an action
+           that names no element it reads the model's words: the rationale, the plan's
+           doing-now line and that action's own ``call_intents`` entry (KAN-551). The run's
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
@@ -4726,8 +4811,6 @@ class AgentLoop:
         using a file inside the work folder).
         """
         action = decision.action
-        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only.
-        stated_reason = "\n".join(part for part in (decision.rationale, plan_now) if part)
         fingerprint = self._gate_fingerprint(action)
         approved = self._approved_gates(run_id, action)
         self._trust_approved[run_id] = "trust" in approved
@@ -4751,15 +4834,26 @@ class AgentLoop:
         # A batch runs each of its actions straight through the executor, so the
         # trust gate and file guard judge every one of them, not the container.
         leaves = self._with_structure_controls(run_id, _leaf_actions(action))
+        said = _leaf_intents(decision)
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
             raw_results = [
-                self._trust_gate.evaluate(
+                self._judge_merged_click(
+                    self._trust_gate.evaluate(
+                        leaf,
+                        current_url=current_url,
+                        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
+                        # KAN-551: so does the model's own word for this action, never another action's.
+                        stated_reason="\n".join(
+                            part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part
+                        ),
+                        click_text=click_text if leaf is action else None,
+                        intent=intent,
+                    ),
                     leaf,
+                    said.get(id(leaf)),
                     current_url=current_url,
-                    stated_reason=stated_reason,
-                    click_text=click_text if leaf is action else None,
                     intent=intent,
                 )
                 for leaf in leaves
@@ -5100,10 +5194,13 @@ class AgentLoop:
         if frame is not None and frame.width and frame.height:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
-        # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
+        # The agent's words, as the trust gate judged them (rationale, the plan's doing-now line, KAN-413, and
+        # each call's own intent, KAN-551).
         # Each is shown as one JSON string on one line, so it cannot forge a header (KAN-407, Fable on #554).
         own_words = " | ".join(
-            _one_line(json.dumps(part, ensure_ascii=False)) for part in (decision.rationale, plan_now) if part
+            _one_line(json.dumps(part, ensure_ascii=False))
+            for part in (decision.rationale, plan_now, *getattr(decision, "call_intents", ()))
+            if part
         )
         if own_words:
             lines.append(
@@ -5954,25 +6051,19 @@ class AgentLoop:
         state.artifact_paths.append(video_str)
         await self.run_store.save_state(state)
 
-    def _resolve_model_debug_artifacts(
-        self,
-        run_id: str,
-        step_index: int,
-        stage_name: str,
-        service,
-    ) -> ModelDebugArtifacts:
+    def _resolve_model_debug_artifacts(self, run_id: str, step_index: int, service) -> ModelDebugArtifacts:
         debug_artifacts = self._latest_debug_artifacts(service)
         if debug_artifacts is not None:
             return debug_artifacts
 
-        # The service wrote no artifacts of its own: name the files in this run's real
-        # step directory (where before.png goes), not a path relative to the cwd.
+        # The service made no model call: a GPT action the person approved, whose backend saves only its decision,
+        # in model_parsed.json (KAN-485). Name the files in this run's real step directory (where before.png goes),
+        # not a path relative to the cwd.
         step_dir = Path(self._before_artifact_path(run_id, step_index)).parent
         return ModelDebugArtifacts(
-            prompt_artifact_path=str(step_dir / f"{stage_name}_prompt.txt"),
-            raw_response_artifact_path=str(step_dir / f"{stage_name}_raw.txt"),
-            parsed_artifact_path=str(step_dir / ("policy_decision.json" if stage_name == "policy" else "verification_result.json" if stage_name == "verification" else "perception_parsed.json")),
-            diagnostics_artifact_path=str(step_dir / f"{stage_name}_diagnostics.json") if stage_name in {"perception", "verification"} else None,
+            prompt_artifact_path=str(step_dir / "model_prompt.json"),
+            raw_response_artifact_path=str(step_dir / "model_raw.json"),
+            parsed_artifact_path=str(step_dir / "model_parsed.json"),
         )
 
     @staticmethod

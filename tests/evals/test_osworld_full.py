@@ -430,6 +430,16 @@ def test_merge_counts_a_task_once_and_all_the_money(tmp_path, capsys) -> None:
     assert dashboard.find_reports([out]) == []
 
 
+def test_merge_carries_the_fresh_look_mode_and_takes_older_parts(tmp_path, capsys) -> None:
+    old = _write(tmp_path, "a", [(0, "passed")])
+    new = _write(tmp_path, "b", [(1, "passed")])
+    report = json.loads(new.read_text(encoding="utf-8"))
+    report["fresh_look"] = "watch"
+    new.write_text(json.dumps(report), encoding="utf-8")
+    for parts, mode in (([old], None), ([new], "watch"), ([old, new], "mixed")):
+        assert osworld_full.merge([str(part) for part in parts])["fresh_look"] == mode
+
+
 def test_kan_513_merge_says_which_costs_are_missing(tmp_path, capsys) -> None:
     a = _write(tmp_path, "a", [(0, "passed"), (1, "passed")])
     report = json.loads(a.read_text(encoding="utf-8"))

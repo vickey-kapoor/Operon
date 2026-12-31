@@ -346,6 +346,18 @@ def test_the_server_reads_no_checkout_env_file_and_no_key_stays_in_its_log(
     assert "fake-test-key" not in capsys.readouterr().out
 
 
+def test_the_server_takes_the_benchmarks_fresh_look_mode(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_FRESH_LOOK", "on")
+    monkeypatch.setattr(a, "port_in_use", lambda port: False)
+    monkeypatch.setattr(a, "SERVER_START_S", 20)
+    job = {"work": str(tmp_path), "runs_root": str(tmp_path), "video": str(tmp_path / "v.webm")}
+    says_mode = [sys.executable, "-c", "import os; print(os.environ['OPERON_FRESH_LOOK'])"]
+    with pytest.raises(RuntimeError, match="exited 0 before it answered"):
+        a.drive(job, server_command=says_mode)
+    assert (tmp_path / "serve.log").read_text(encoding="utf-8").strip() == "watch"
+
+
 def test_the_apps_port_is_held_while_a_vm_boots(monkeypatch: pytest.MonkeyPatch) -> None:
     port = a.free_port()
     monkeypatch.setattr(a, "CDP_PORT", port)

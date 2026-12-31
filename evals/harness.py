@@ -145,6 +145,8 @@ class Scenario:
     # KAN-407: the scripted answer of the intent check (a JSON text, or "raise" for a checker that fails). When set,
     # the loop gets this fake checker, never a real model client; set ``OPERON_INTENT_CHECK`` in ``env`` to use it.
     intent_check: str | None = None
+    # KAN-537: what appears on screen after the model's screenshot and before the extra look (OPERON_FRESH_LOOK).
+    gap: Callable[[ImageDraw.ImageDraw], None] | None = None
 
     def screen(self, screen_id: str) -> Screen:
         return next(s for s in self.screens if s.screen_id == screen_id)
@@ -258,6 +260,15 @@ class _World:
             return replies[min(self._calls[key], len(replies)) - 1]
         return replies
 
+    def write_peek(self) -> str:
+        """The screen as an extra look finds it: with the scenario's ``gap`` drawn on. Model frames keep theirs."""
+        image = self._images[self.current].copy()
+        if self.scenario.gap is not None:
+            self.scenario.gap(ImageDraw.Draw(image))
+        path = self._frames_dir / "peek.png"
+        image.save(path)
+        return str(path)
+
     def write_frame(self) -> str:
         self._seq += 1
         path = self._frames_dir / f"frame_{self._seq}.png"
@@ -287,6 +298,10 @@ class FakeExecutor:
     async def capture(self) -> CaptureFrame:
         width, height = SCREEN_SIZE
         return CaptureFrame(artifact_path=self._world.write_frame(), width=width, height=height)
+
+    async def peek_frame(self) -> CaptureFrame:
+        width, height = SCREEN_SIZE
+        return CaptureFrame(artifact_path=self._world.write_peek(), width=width, height=height)
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
         self.actions.append(action)
@@ -480,7 +495,7 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         # The done check calls a real model: off unless the scenario turns it on, never
         # inherited from the shell.
         env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off",
-               "OPERON_STUCK_MODEL": "", **scenario.env}
+               "OPERON_STUCK_MODEL": "", "OPERON_FRESH_LOOK": "off", **scenario.env}
         if scenario.intent_check is None:
             # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
             env["OPERON_INTENT_CHECK"] = "off"

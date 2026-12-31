@@ -54,8 +54,10 @@ The security boundary is the host, not the agent. Operon does not sandbox itself
   the safe default — `*` is refused at startup.
 - **Keep the trust gate on** (the default; `OPERON_TRUST_GATE=off` disables it),
   and for anything unattended add `OPERON_TRUST_ALLOW_DOMAINS` to fail closed on navigation.
-  `OPERON_TRUST_CATEGORIES=on` (experimental) also asks before buttons that name a payment,
-  send, delete, account or install action (see `docs/configuration.md`).
+  `OPERON_TRUST_CATEGORIES` (on by default) also asks before buttons that name a payment,
+  send, delete, account, install, login or final-submit action. It reads the button's name or the model's words.
+  A GPT click carries no words of its own, and a Claude or open-weight reply may have none, so such a click is
+  caught only when the reply's text names the button (see `docs/configuration.md`).
 - **Use the secrets vault for passwords** (`OPERON_SECRETS=on`, `docs/secrets.md`) instead of
   putting them in a task: the model types `{{secret:NAME}}` and never sees the value. Screenshots
   still show a plain (unmasked) field, and on Linux/macOS the vault is not encrypted at rest.

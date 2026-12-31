@@ -185,7 +185,8 @@ def normalize_computer_use_function_call(
             "y_end": _scale_grid_coord(args.get("end_y", args.get("destination_y")), screen_height),
         }
     # Action set of the Gemini 3.x models' built-in computer_use tool. Every call
-    # carries an ``intent`` argument, which is the model's reasoning, not a target.
+    # carries an ``intent`` argument, the model's own words for it. It is not a target:
+    # only the safety gates read it (``normalize_computer_use_actions``, KAN-551).
     if name in {"click", "double_click", "triple_click", "right_click", "move"}:
         action_type = {"click": "click", "move": "hover"}.get(name, name)
         return {
@@ -258,9 +259,13 @@ def normalize_computer_use_actions(
     screen_height: int,
     key_hold: KeyHold | None = None,
     action_ends: list[int] | None = None,
+    intents: list[str] | None = None,
 ) -> dict[str, Any]:
     """One turn's calls as one payload. ``action_ends`` gets, per call that runs, how many
-    actions the turn has once it is translated (see ``calls_run``)."""
+    actions the turn has once it is translated (see ``calls_run``). ``intents`` gets, per
+    action of the payload, the model's ``intent`` for it, else "" (KAN-551). For a TYPE action
+    it is only the ``intent`` of the click merged into it, "" for a type on its own: the gates
+    judge those words as that click's, and the type's own words say what is typed, not pressed."""
     if not function_calls:
         raise BackendCompatibilityError("No Computer Use function calls were provided.")
     for function_call in function_calls:
@@ -268,6 +273,8 @@ def normalize_computer_use_actions(
         if isinstance(safety_decision, dict) and safety_decision.get("decision") == "require_confirmation":
             # One call in the turn needs a human: pause before any of them runs. A
             # batch would run the calls before it, and keep going after the pause.
+            if intents is not None:
+                intents.append(_call_intent(function_call))
             return normalize_computer_use_function_call(
                 function_call,
                 screen_width=screen_width,
@@ -291,8 +298,11 @@ def normalize_computer_use_actions(
             hold.skipped[-1] += "; the calls after it were not run and no key is held now"
             hold.keys.clear()
             normalized.append(action)
+            if intents is not None:
+                intents.append(_call_intent(function_call))
             break
         previous = normalized[-1] if normalized else None
+        words = "" if action["action_type"] == "type" else _call_intent(function_call)
         if (
             action["action_type"] == "type"
             and "x" not in action
@@ -304,12 +314,22 @@ def normalize_computer_use_actions(
             # at the click's point rather than a CLICK then a TYPE.
             normalized.pop()
             action = {**action, "x": previous["x"], "y": previous["y"]}
+            if intents is not None:
+                words = intents.pop()  # the click's words only
         normalized.append(action)
+        if intents is not None:
+            intents.append(words)
         if action_ends is not None:
             action_ends.append(len(normalized))
     if len(normalized) == 1:
         return normalized[0]
     return {"action_type": "batch", "actions": normalized}
+
+
+def _call_intent(function_call: dict[str, Any]) -> str:
+    """The call's ``intent`` argument when it is text, else ""."""
+    words = (function_call.get("args") or {}).get("intent")
+    return words if isinstance(words, str) else ""
 
 
 def calls_run(action_ends: list[int], actions_ran: int) -> int:
@@ -696,4 +716,5 @@ def build_policy_decision(response_payload: dict[str, Any]) -> PolicyDecision:
         expected_change=expected_change,
         words_only=response_payload.get("words_only"),
         cut_off=response_payload.get("cut_off", False),
+        call_intents=tuple(response_payload.get("call_intents") or ()),
     )

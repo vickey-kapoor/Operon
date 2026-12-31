@@ -20,18 +20,45 @@ Approve), `~/.operon` and a local `.env`.
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
 - **Three claude.ai projects (Vickey, 2026-12-30).** "Operon planning and research" plans: research, specs, approvals,
   Jira, Confluence, health checks and summaries. "Operon coder" builds the stories. "Operon reviewer" checks and ships them.
-  The planning project finishes and ships the builds it already had running and starts no new ones, small bugs included;
-  the one exception is KAN-660 (hidden tests), built there. New approved jobs go to Operon coder. This split
+  The planning project finishes and ships the builds it already had running and starts no new ones, small bugs included.
+  New approved jobs go to Operon coder. This split
   wins wherever this file, `docs/merging.md`, `docs/local-playbook.md`, `AGENTS.md` or the pipeline skill (`.claude/skills/pipeline/SKILL.md`) says that the project chat, the story
   thread or "you" starts builds, marks a PR ready, reviews it, merges it or closes its story; every check, review and approval stays:
-  - **Operon coder stops at a draft PR** with its checks green, its description filled in and a short handover note on it, and
-    tells Operon reviewer the story, the PR link and the head commit. It never marks a PR ready, runs the verifier or Fable on
+  - **Operon coder stops at a draft PR** with its checks green, its description filled in, a short handover note on it, and then the
+    label `ready-to-check` ("The label hands the work over", below). It never marks a PR ready, runs the verifier or Fable on
     it, starts the gate for it, merges it or moves its story to Done. When the reviewer sends problems back (its own, Codex's,
-    the verifier's or Fable's), the coder fixes them on the same PR and tells the reviewer the new head commit.
+    the verifier's or Fable's), the coder fixes them on the same PR and hands it over again the same way.
   - **Operon reviewer takes over from there**: it checks the draft, marks it ready, sees the Codex review through, runs the verifier
     and Fable where they apply, starts the gate or merges by hand where `docs/merging.md` allows it, parks the PR when a
     review limit is reached, and moves the story to Done after the merge. Problems go back only after the PR is a draft again
     (`docs/merging.md`, "Who does it").
+  - **The label hands the work over (KAN-670).** An open PR with the label `ready-to-check` is in Operon reviewer's hands, from the handover until it is
+    merged. Dependabot opens its PRs without the label (`docs/local-playbook.md`, "Dependabot"); one that Operon coder changed gets it at the handover, like any other.
+    - The build session adds the label last, when the checks are green on the head and a new handover note names that head. Every handover gets its own note, also when
+      only the description changed. If it has to push again
+      while the label is on, it takes the label off first and hands over again once the new head is green.
+    - Operon reviewer takes the label off in three cases only: it sends problems back, it parks the PR, or the head is newer than the one the handover note
+      names (a merge of main by the gate itself does not count). A newer head is sent back like a problem: a draft again, and a message to the Operon coder chat.
+      The label stays on when the PR is marked ready, so a check that stops halfway, before or after that, stays on the list.
+    - A label wakes nobody by itself. So the Operon coder chat also sends the reviewer one line, "look: PR <link>". That line is only the wake-up: the
+      story, the commit and the notes are on the PR.
+    - Only the Operon reviewer project chat reads the list, never a check session: when a "look" line comes, and when one of its check sessions reports. So a lost
+      line only delays a PR. A PR that fixes a broken main goes first (`docs/local-playbook.md`, "Broken main"), then the oldest:
+      `gh api "repos/vickey-kapoor/Operon/issues?labels=ready-to-check&state=open&sort=created&direction=asc&per_page=100" --jq '.[] | "\(.number) \(.title)"'`
+    - Before it starts a check session, the chat comments `Check started: <full head sha>` on the PR. A PR is taken when such a line is newer than its latest
+      handover note, whatever the head is now, so a merge of main by the gate changes nothing. The session keeps the PR until it is merged, sent back or parked, or
+      a newer handover note is posted, and then it is finished with it: a PR that comes back has a new note, so it is free and gets a new session. So before it
+      sends problems back, marks the PR ready or merges it, the session looks for a newer note, and stops if there is one. A parked PR that is given another round
+      comes back the same way only: Operon coder posts a new handover note and adds the label, also when no file changed. The chat starts a second session on a taken PR only
+      when it sees that the first has stopped or failed, and says so in a new line.
+    - The label is a list, not a check: the gate does not read it, and it replaces no check, review or comment.
+  - **Operon reviewer never changes a PR's files**, not even a typo: it pushes no commit, and every fix goes back to the coder. It still does its own part
+    on the PR: comments, labels, draft or ready, the description lines the rules give it, and the merge.
+  - **Round 1 lists every problem.** The reviewer reads the whole change before it sends anything back, then sends all it found in one list, small ones
+    too. Every later round is a new session, so it reads the whole change too, and checks everything that changed since the last checked head, not only the fixes.
+    A real problem found late is still reported, with a note that round 1 missed it. None of this limits what Codex, the verifier or Fable look at.
+  - **An answer travels with its question.** Whoever passes on an answer from Vickey or from another project quotes the question, the answer word for
+    word, and where it was given. A bare "yes" that arrives without its question is not acted on: ask the sender for the question.
   - **A big or unclear job gets its own planning session first**, before the build session (the pipeline skill, "Two sessions per job").
   - **This split is a trial (KAN-658).** It is judged on the first five jobs merged this way after KAN-658's PR merges, against five
     similar ones that a single session built and shipped before 2026-12-30 (same risk label, about the same number of changed
@@ -40,14 +67,25 @@ Approve), `~/.operon` and a local `.env`.
     records"), bugs traced back to it later, and the estimated cost, or "not known" while `est_cost_usd` is empty (KAN-661).
     Five against five is a hint, not proof, so the comparison says so. KAN-658 stays open until Vickey has it and decides: keep it, drop it or
     split further. Until then the split applies to every job except the ones in the next line.
-  - The builds the planning project already had running, and KAN-660, do not change hands: the planning project takes those all the way.
+  - The builds the planning project already had running do not change hands: the planning project takes those all the way.
 - Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
   building it, with a link. Never take a story that is already In Progress.
+- **Skills in the planning project (Vickey, 2026-12-31).** For "Operon planning and research" only: for a new idea, spec, or big or
+  unclear story, use operon-plan-work. After a benchmark or Test Bench run, use benchmark-miss-review. Existing logs only, never a
+  paid run. Never use operon-check-pr or operon-ship-pr.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR that touches paid runs, costs or the merge check also gets Fable and a verifier of any model (`docs/merging.md`, "When the verifier and Fable run"). Never open a PR with failing tests.
 - A story that fixes a failure found in a paid run adds a free check that fails without the fix (a scripted scenario in `evals/scenarios.py`, or for an executor fix the failing task's `evals/recordings/osw_*.json` with `expected_score`), named on the PR's "Free guard:" line (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before it is merged.
+- **Skills used (Vickey, 2026-12-31).** Every pull request has a "Skills used:" line saying what each skill caught. The two-week count
+  for unused skills starts the day this rule is merged. The details below were added by the planning project, not worded by Vickey:
+  - The line goes in the pull request body: `Skills used: <skill> (<what it caught, with a link>)`, separated by ` · `. If a skill
+    caught nothing, write `(nothing found)`. If no skill ran, write `Skills used: none`. Name only skills really loaded in that work.
+  - Work with no pull request (a plan, a benchmark miss review) puts the same line in its "(from Claude)" Jira comment.
+  - Hidden tests are the exception: name the skill only, never what it caught and no link, in a pull request or in Jira
+    (`docs/merging.md`, "Hidden tests before ready").
+  - The session that checks or ships a pull request adds its own skills to the line. The Sunday summary reads these lines.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   merging. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
 - The verifier and Fable run only on a needs-vickey PR that touches paid runs, costs or the merge check (Vickey, 2026-12-26; `docs/merging.md`, "When the verifier and Fable run"); any other needs-vickey PR gets Codex only.
@@ -71,21 +109,26 @@ Approve), `~/.operon` and a local `.env`.
 - **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
   what's next, and ask for missing approvals before it runs out. The approval limits do not change.
   How it works in Operon coder (KAN-657):
-  - A build session ends with one result message: the story, the PR link, the head commit, and a "Next:" line. That line names
+  - A build session puts the `ready-to-check` label on its PR, then ends with one result message: the story, the PR link, the head commit, and a "Next:" line. That line names
     the first job in the queue that can start now, or says why none can. The session does not start that job itself.
-  - The project chat starts that job in a fresh thread in the same turn, or writes down why not, in its reply and next to the
+  - The project chat sends Operon reviewer its one-line "look", and starts that job in a fresh thread in the same turn, or writes down why not, in its reply and next to the
     job in the queue in project memory.
+  - Fixes go before the queue: when a place is free, the chat first starts a fix for a broken main, then the oldest waiting fix for a PR the reviewer sent
+    back, and only then the job on the "Next:" line.
   - The chat checks the queue the same way each time it is told that something may have changed. Who tells it: Operon reviewer when a
     job merges or is parked; the planning project or Vickey when they send a new job; the chat Vickey says "resume" to when a pause is
     lifted; whoever owned the broken main when it is repaired; the planning project when one of its own builds ends and frees a slot.
   - The queue is the approved jobs the planning project or Vickey sent, in their order; it wins over the Jira search in
     `docs/local-playbook.md`, step 1, but the approval checks there apply to every queued job. A job can start when it is approved, still
     To Do and what it depends on has merged. Good reasons to wait: five builds are running, `auto-work-paused` is open, main is
-    broken, or a running build touches the same code. If only that job is held up, start the next one that can go.
+    broken, or a running build or an open PR touches the same code (a parked PR or one of Dependabot's does not count). If only that job is held up, start the next one that can go.
   - If the queue is empty, the chat tells the planning project in the same turn. No timer does any of this.
   - Aim: the typical wait from a merge (GitHub) to the next start (a story's move to In Progress) is under 15 minutes.
 - At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
-  from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
+  from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count.
+  A PR waiting for Operon reviewer, or being checked by it, does not count either (Vickey, 2026-12-31, on a card: "Don't count them"; KAN-670): a job counts only while a build session is working on it, and
+  that includes fixing what the reviewer sent back. A fix never goes over the five: it takes the next free place, before any new story.
+  A fix for a broken main does not wait for a place: if five are running, the project chat pauses one of them, and that job goes on when the repair is handed over. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.

@@ -14,6 +14,7 @@ from evals import run_video
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.store.run_logger import append_step_log
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 from tests.fixtures.step_rows import step_row
 
 
@@ -231,3 +232,78 @@ def test_captions_keep_a_row_whose_text_holds_an_odd_line_mark(tmp_path) -> None
     action = AgentAction(action_type=ActionType.TYPE, text=mark)
     append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
     assert list(run_video.actions_of(tmp_path)) == [1]
+
+
+_CLICK = AgentAction(action_type=ActionType.CLICK, x=10, y=20)
+_TYPE = AgentAction(action_type=ActionType.TYPE, text="Paris")
+_TYPE_AT = AgentAction(action_type=ActionType.TYPE, text="Paris", x=1, y=2)
+_TOOL = AgentAction(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "ls"}, text="run_shell: ls")
+
+
+def _failed(action: AgentAction, detail: str = "refused", **fields) -> ExecutedAction:
+    return ExecutedAction(action=action, success=False, detail=detail, **fields)
+
+
+@pytest.mark.parametrize(
+    ("executed", "caption"),
+    [
+        (_failed(_CLICK), "tried to click at (10, 20)"),
+        (_failed(_TOOL), 'tried to use tool "run_shell: ls"'),
+        (_failed(_TYPE), 'tried to type "Paris"'),
+        (_failed(_TYPE, "Type ran but Enter failed: x"), 'tried to press Enter after type "Paris"'),
+        (_failed(_TYPE, typed_prefix_chars=2), 'typed only part of "Paris"'),
+        (_failed(_CLICK, failure_category="stale_target_before_action"), "tried to click at (10, 20); nothing was done"),
+        (untyped(_TYPE), "stopped before typing"),
+        (untyped(_TYPE_AT), "click at (1, 2), stopped before typing"),
+    ],
+)
+def test_a_step_that_did_not_finish_is_not_captioned_as_done(tmp_path, executed, caption) -> None:
+    append_step_log(tmp_path / "run.jsonl", step_row(executed))
+    assert run_video.actions_of(tmp_path) == {1: caption}
+
+
+@pytest.mark.parametrize(
+    ("executed", "caption"),
+    [
+        (failed_batch(batch(*[_CLICK] * 5), 0), "batch: 0 of 5 done, tried to click at (10, 20)"),
+        (failed_batch(batch(_CLICK, _TYPE, _CLICK), 1), 'batch: 1 of 3 done, tried to type "Paris"'),
+        (stopped_batch(batch(*[_CLICK] * 3), 0), "batch: 1 of 3 done"),
+        (stopped_batch(batch(_CLICK, _TYPE, _CLICK), 1, untyped(_TYPE)), "batch: 1 of 3 done, stopped before typing"),
+        (
+            stopped_batch(batch(_CLICK, batch(_CLICK, _CLICK)), 1, stopped_batch(batch(_CLICK, _CLICK), 0)),
+            "batch: 2 of 3 done",
+        ),
+        (_failed(batch(_CLICK, _CLICK)), "tried to run a batch of 2"),
+        (
+            _failed(batch(_CLICK, _CLICK), failure_category="stale_target_before_action"),
+            "tried to run a batch of 2; nothing was done",
+        ),
+    ],
+)
+def test_a_batch_caption_counts_only_what_ran(tmp_path, executed, caption) -> None:
+    append_step_log(tmp_path / "run.jsonl", step_row(executed))
+    assert run_video.actions_of(tmp_path) == {1: caption}
+
+
+def test_a_batch_that_finished_keeps_its_caption(tmp_path) -> None:
+    done = ExecutedAction(action=batch(_CLICK, _TYPE), success=True, detail="Executed batch")
+    append_step_log(tmp_path / "run.jsonl", step_row(done))
+    assert run_video.actions_of(tmp_path) == {1: "batch of 2"}
+
+
+def test_a_long_failed_type_still_reads_as_tried_once_cut() -> None:
+    text = AgentAction(action_type=ActionType.TYPE, text="word " * 60)
+    caption = run_video._describe(json.loads(_failed(text).model_dump_json()))
+    assert run_video._clip(f"Step 1/1: {caption}").startswith('Step 1/1: tried to type "word')
+
+
+@pytest.mark.parametrize(
+    ("index", "caption"),
+    [(0, "tried to run a batch of 4"), (1, "batch: at least 1 of 4 done, then failed")],
+)
+def test_a_batch_that_failed_somewhere_in_a_child_batch_reads_as_failed(tmp_path, index, caption) -> None:
+    """The child batch did not save where it stopped, so the caption neither hides the failure nor says nothing ran."""
+    children = [_CLICK, _CLICK]
+    children.insert(index, batch(_CLICK, _CLICK))
+    append_step_log(tmp_path / "run.jsonl", step_row(_failed(batch(*children), batch_failed_index=index)))
+    assert run_video.actions_of(tmp_path) == {1: caption}

@@ -111,6 +111,8 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
+# OSWorld-G runs only when named (564 samples from OSWorld screenshots, Apache 2.0, original instructions; see docs/evaluation.md):
+.venv\Scripts\python -m evals.grounding --set osworld-g --per-set 564
 
 # Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
 # or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
@@ -152,7 +154,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Paid runs start by hand in Actions, never from a PR comment or on push: Run Operon on test tasks (paid) > Run workflow
 #   with cells: the day's approved queue in one run, caps summed up front (KAN-105, benchmark.yml, evals/bench_batch.py).
 #   zoom on a grounding cell is OPERON_ZOOM=dense (KAN-82). Cells:
-#       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
+#       grounding [zoom|zoom=always] [per_set=<1..500>] [set=<v2-desktop|v2-web|pro|osworld-g>] [pr=<n>|ref=<ref>] [cap=<USD>]   (no set=: the three ScreenSpot sets; set=osworld-g allows per_set up to 564)
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [doneproof] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4; only= is 1 to 32 hex characters starting an id in evals/mind2web_tasks.json)

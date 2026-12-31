@@ -65,8 +65,12 @@ Approve), `~/.operon` and a local `.env`.
   - A build session ends with one result message: the story, the PR link, the head commit, and a "Next:" line. That line names
     the first job in the queue that can start now, or says why none can. The session does not start that job itself.
   - The project chat starts that job in a fresh thread in the same turn, or writes down why not, in its reply and next to the
-    job in the queue in project memory. It does the same when Operon reviewer says a job merged or was parked.
-  - The queue is the approved jobs the planning project or Vickey sent, in their order. A job can start when it is approved, still
+    job in the queue in project memory.
+  - The chat checks the queue the same way each time it is told that something may have changed. Who tells it: Operon reviewer when a
+    job merges or is parked; the planning project or Vickey when they send a new job; the chat Vickey says "resume" to when a pause is
+    lifted; whoever owned the broken main when it is repaired; the planning project when one of its own builds ends and frees a slot.
+  - The queue is the approved jobs the planning project or Vickey sent, in their order; it wins over the Jira search in
+    `docs/local-playbook.md`, step 1, but the approval checks there apply to every queued job. A job can start when it is approved, still
     To Do and what it depends on has merged. Good reasons to wait: five builds are running, `auto-work-paused` is open, main is
     broken, or a running build touches the same code. If only that job is held up, start the next one that can go.
   - If the queue is empty, the chat tells the planning project in the same turn. No timer does any of this.

@@ -1034,6 +1034,7 @@ def test_the_demo_goes_through_the_same_path(world: World, capfd: pytest.Capture
     assert report["benchmark"] == "osworld-v2.1-demo" and report["label"] == "Demo · OSWorld 2.0"
     assert not world.private.exists() and not world.hub.calls
     assert report["max_steps"] == 150 and report["max_task_cost_usd"] == 2.0
+    assert report["fresh_look"] == "watch"
     assert report["summary"]["mean_steps"] == 4.0
 
 
@@ -1048,6 +1049,24 @@ def test_kan_515_the_public_row_keeps_a_wait_for_a_person() -> None:
            "failure_cause": cause}
     public = runner.public_row(row, ["001"])
     assert public is not None and public["failure_cause"] == "needs_user" and not no_score([public])
+
+
+def test_kan_537_the_public_row_keeps_clean_fresh_look_counts() -> None:
+    counts = {"mode": "watch", "checked": 2, "would_skip": 1, "no_answer": 0, "typical_ms": 210.15, "slowest_ms": 640}
+    public = runner.public_row({"id": "001", "status": "passed", "score": 1.0, "fresh_look": counts}, ["001"])
+    assert public is not None
+    assert public["fresh_look"] == {**counts, "typical_ms": round(210.15, 1), "slowest_ms": 640.0}
+    assert runner.public_row(public, ["001"]) == public  # the dashboard's second pass
+
+    dirty = {"mode": "watch", "checked": MARKER, "would_skip": True, "no_answer": -3, "typical_ms": float("nan"),
+             "slowest_ms": 1e300, "extra": MARKER, MARKER: MARKER}
+    public = runner.public_row({"id": "001", "fresh_look": dirty}, ["001"])
+    assert public is not None and MARKER not in json.dumps(public)
+    assert public["fresh_look"] == {"mode": "watch", "checked": 0, "would_skip": 0, "no_answer": 0,
+                                    "typical_ms": None, "slowest_ms": None}
+    for other in (MARKER, {"mode": MARKER}, None, [counts]):
+        public = runner.public_row({"id": "001", "fresh_look": other}, ["001"])
+        assert public is not None and "fresh_look" not in public and MARKER not in json.dumps(public)
 
 
 def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:
@@ -1551,8 +1570,22 @@ def test_setup_checks_the_free_space_when_the_image_is_already_there(tmp_path: P
     assert "already here" in done.stdout and not setup.calls("curl")
 
 
+@pytest.mark.parametrize(("free_gb", "ok"), [(25, True), (15, False)])
+def test_setup_asks_only_for_the_disk_space_a_run_needs(tmp_path: Path, free_gb: int, ok: bool) -> None:
+    """KAN-668: with the Windows image on the VM about 30 GB is free, and a 30 GB limit left almost nothing to spare."""
+    setup = Setup(tmp_path)
+    setup.pins["MIN_RUN_FREE_GB"] = str(runner.MIN_RUN_FREE_GB)
+    df = tmp_path / "bin" / "df"
+    df.write_text(f"#!/bin/sh\nprintf 'Avail\\n{free_gb}000000000\\n'\n", encoding="utf-8")
+    df.chmod(0o755)
+    done = setup.run()
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert ("GB is free for the task files" in done.stderr) is not ok
+
+
 def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
-    assert runner.MIN_RUN_FREE_GB * 1_000_000_000 > runner.ASSET_LIMIT_BYTES
+    assert runner.MIN_RUN_FREE_GB * 1_000_000_000 >= runner.ASSET_LIMIT_BYTES + 10_000_000_000
+    assert runner.ASSET_LIMIT_BYTES > 4_920_057_674  # all files at ASSETS_COMMIT (read 2026-12-31)
     assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()
 
 

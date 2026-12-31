@@ -61,6 +61,7 @@ def test_every_model_gets_the_same_settings_and_only_its_own_key(tmp_path: Path)
         assert [name for name in STAND_INS if name in env] == [live.KEY_OF[model]]
         assert env["OPERON_MAX_TASK_USD"] == "0.03" and env["OPERON_TRUST_CATEGORIES"] == "on"
         assert env["OPERON_AUTO_CONFIRM"] == "off" and env["OPERON_TEST_SAFE_MODE"] == "false"
+        assert env["OPERON_FRESH_LOOK"] == "off" == live.FRESH_LOOK  # KAN-537: what the report says ran
     own = {"OPERON_MODEL_PROFILE", "OPERON_BROWSER_BACKEND", *live.KEY_OF.values()}  # which model it is
     shared = [{k: v for k, v in env.items() if k not in own} for env in envs.values()]
     assert shared[0] == shared[1] == shared[2]
@@ -269,7 +270,7 @@ def test_the_report_shows_both_verdicts_for_every_model_and_fails_only_on_the_pa
     assert all(live.label(model) in html for model in live.MODELS)
     [path] = tmp_path.glob("runroom-*.json")
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["benchmark"] == "operon-run-room" and data["complete"] is False
+    assert data["benchmark"] == "operon-run-room" and data["complete"] is False and data["fresh_look"] == "off"
     assert data["summary"]["cost_usd"] == 0.002 and data["summary"]["passed"] == 1
     assert "| easy-1 |" in capsys.readouterr().out
 

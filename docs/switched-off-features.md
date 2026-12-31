@@ -7,11 +7,14 @@ approves a paid run.
 Every name below starts with `OPERON_`. `docs/configuration.md` has the full description of each. Empty names, keys,
 paths and addresses that only fill in a value are not listed.
 
+`TRUST_CATEGORIES` (asks before a click that means pay, send, delete and the like) is on by default since KAN-551, so
+it is no longer listed. A benchmark run still has it off.
+
 ## Vickey's picks (2026-12-29)
 
 | Group | Pick | Where it goes |
 |---|---|---|
-| Safety: the first six switches | Keep. Test them on their PC, then turn on those that work | KAN-551, KAN-559, KAN-629 |
+| Safety: the first six switches | Keep. Test them on their PC, then turn on those that work (`TRUST_CATEGORIES` is on since KAN-551) | KAN-551, KAN-559, KAN-629 |
 | Safety: your own lists and work folder | Keep | Yours to fill in |
 | Finish-task helpers | Keep and test. `RUNNING_PLAN` and `SUBTASK_PLANNER` stay until KAN-398 | KAN-630, KAN-398 |
 | `KEEP_SCREENSHOTS` and `SHORT_CONTEXT` | Test both and keep one | KAN-631 |
@@ -42,10 +45,9 @@ Basis: Gemini's 15 tasks cost $0.18 on 2026-12-28 (run 52356994653, switches off
 
 | Switch | What it does | How to test | Cost | Suggestion |
 |---|---|---|---|---|
-| `TRUST_CATEGORIES` | Asks you before a click that means pay, send, delete, sign in, install and the like | Time it and try it on a Windows machine (KAN-235) | PC | **Keep, test, turn on** |
-| `CLICK_TEXT` | Reads the words under a click, so the safety check knows what is being pressed. Needs the `ocr` extra | Same test as above (KAN-235); time it per click | PC | **Keep, test, turn on** |
+| `CLICK_TEXT` | Reads the words under a click, so the safety check knows what is being pressed. Needs the `ocr` extra | Time it and try it on a Windows machine (KAN-235); time it per click | PC | **Keep, test, turn on** |
 | `INTENT_CHECK` | In auto mode, a cheap model checks that a risky action fits what you asked | Auto mode tasks, one fitting and one not | PC | **Keep, test** |
-| `FRESH_LOOK` | Skips a click if the screen changed while the model was thinking | A page that moves under the pointer | PC | **Keep, test** |
+| `FRESH_LOOK` | Skips a click if the screen changed while the model was thinking. `watch` only counts what it would skip | A page that moves under the pointer; the benchmarks count in `watch` (KAN-537) | PC | **Keep, test** |
 | `FOCUS_GUARD` | Windows: does not type or click if another program jumped in front | Open a pop-up window during a run | PC | **Keep, test, turn on** |
 | `DPI_AWARE` | Windows: clicks land right on scaled screens | A click run on a screen set to 150% | PC | **Keep, test, turn on** |
 | `TRUST_DENY`, `TRUST_ALLOW_DOMAINS` | Your own list of blocked words, and of the only sites allowed (empty) | Free tests cover them | Free | **Keep** (your choice to fill in) |

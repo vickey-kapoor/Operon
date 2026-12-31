@@ -20,12 +20,14 @@ from operon.api.runtime import loops, tasks
 from operon.api.server import app
 from operon.core import vault
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import build_needles
 from operon.models.common import StepRequest, StopReason
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.background_writer import bg_writer
-from tests.fixtures.batches import untyped
+from tests.fixtures.batches import batch, failed_batch, untyped
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 SECRET = "hunter2-vault-value-XYZ"
@@ -126,33 +128,31 @@ def test_a_secret_step_shows_no_value_and_unknown_secret_steps_show_none() -> No
 
 
 def test_a_batch_shows_the_text_its_type_children_sent() -> None:
-    from operon.models.execution import ExecutedAction
-
-    batch = AgentAction(
+    two = AgentAction(
         action_type=ActionType.BATCH,
         actions=[
             AgentAction(action_type=ActionType.CLICK, x=1, y=2),
             AgentAction(action_type=ActionType.TYPE, text="Bright Smile"),
         ],
     )
-    executed = ExecutedAction(action=batch, success=True, detail="ok")
+    executed = ExecutedAction(action=two, success=True, detail="ok")
     step = _step(1, "batch", "Clicked, then typed", text=None)
     ctx = _ctx(set())
-    ctx.batch_typed[1] = step_feed.batch_typed_values(executed)
+    ctx.batch_typed[1] = step_feed.batch_typed_values(ctx, executed)
     assert _card([step], ctx=ctx)["values"] == [{"step": 1, "value": "Bright Smile"}]
 
     stopped = ExecutedAction(
-        action=batch, success=True, detail="Stopped after type: Stopped before typing: the page asked a question",
+        action=two, success=True, detail="Stopped after type: Stopped before typing: the page asked a question",
         batch_failed_index=1, stopped_before_typing=True,
     )
-    ctx.batch_typed[1] = step_feed.batch_typed_values(stopped)
+    ctx.batch_typed[1] = step_feed.batch_typed_values(ctx, stopped)
     assert _card([step], ctx=ctx)["values"] == []
 
     failed = ExecutedAction(
-        action=batch, success=False, detail="Batch failed on click: miss", batch_failed_index=0,
+        action=two, success=False, detail="Batch failed on click: miss", batch_failed_index=0,
     )
     # The click failed first, so the type after it never ran.
-    assert step_feed.batch_typed_values(failed) == []
+    assert step_feed.batch_typed_values(ctx, failed) == []
     ran = AgentAction(
         action_type=ActionType.BATCH,
         actions=[
@@ -162,11 +162,57 @@ def test_a_batch_shows_the_text_its_type_children_sent() -> None:
     )
     kept = ExecutedAction(action=ran, success=False, detail="Batch failed on click: miss", batch_failed_index=1)
     step["ok"] = False
-    ctx.batch_typed[1] = step_feed.batch_typed_values(kept)
+    ctx.batch_typed[1] = step_feed.batch_typed_values(ctx, kept)
     assert _card([step], ctx=ctx)["values"] == [{"step": 1, "value": "Ada"}]
     secret = _ctx({1})
     secret.batch_typed[1] = ctx.batch_typed[1]
     assert _card([step], ctx=secret)["values"] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "sent", "shown"),
+    [
+        (f"pin {SECRET}", 11, ["pin"]),  # stopped in the middle of the secret
+        (f"{SECRET} ok", 7, []),
+        (f"pin {SECRET}", 2, ["pi"]),  # stopped before the secret began
+        ("Bright Smile", 6, ["Bright"]),
+    ],
+)
+@pytest.mark.parametrize("shape", ["flat", "nested", "count_in_detail_only", "no_needles"])
+def test_a_part_typed_batch_text_is_masked_before_it_is_cut(shape: str, text: str, sent: int, shown: list[str]) -> None:
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
+    typed = AgentAction(action_type=ActionType.TYPE, text=text)
+    child = ExecutedAction(
+        action=typed, success=False, detail=f"Type failed after typing at least {sent} of {len(text)} characters",
+        typed_prefix_chars=None if shape == "count_in_detail_only" else sent,
+    )
+    action = batch(click, typed)
+    executed = failed_batch(action, 1, child)
+    if shape == "nested":
+        action = batch(click, action)
+        executed = failed_batch(action, 1, executed)
+    ctx = step_feed.FeedContext("r", Path("."), "browser", None if shape == "no_needles" else build_needles([SECRET]), set(), set())
+    ctx.batch_typed[1] = step_feed.batch_typed_values(ctx, executed)
+    step = _step(1, "batch", "Clicked, then typed", ok=False, detail=executed.detail)
+    values = _card([step], ctx=ctx, succeeded=False, done_checked=None)["values"]
+    assert [v["value"] for v in values] == ([] if shape == "no_needles" else shown)
+
+
+async def test_the_report_hides_a_part_typed_secret_stored_after_its_step(monkeypatch, tmp_path, scheduled) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    action = batch(AgentAction(action_type=ActionType.CLICK, x=4, y=5), AgentAction(action_type=ActionType.TYPE, text=f"pin {SECRET}"))
+    loop, executor = build_loop(monkeypatch, tmp_path, [action])
+    child = ExecutedAction(action=action.actions[1], success=False, detail="Type failed", typed_prefix_chars=11)
+    executor.execute = AsyncMock(return_value=failed_batch(action, 1, child))
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        await client.post(f"/app/api/runs/{run_id}/stop")
+        await bg_writer.flush()
+        vault.set_secret("bank", SECRET)
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+    assert report["summary_card"]["values"] == [{"step": 1, "value": "pin"}]
 
 
 def test_the_card_caps_its_lists_and_says_how_many_more() -> None:

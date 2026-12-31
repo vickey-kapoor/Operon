@@ -21,6 +21,7 @@ from evals import sanity as s
 from evals import sanity_tasks as tasks
 from evals.bench_runner import MODEL_LABELS
 from evals.failure_cause import NO_RUN_BEFORE_LIMIT
+from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 from tests.free_port import free_port
 
 CONTENTS = tasks.ORIGINAL
@@ -466,6 +467,7 @@ def operon(costs: float = 0.02):
         step = Path(env["OPERON_RUNS_ROOT"]) / run_id / "step_1"
         step.mkdir(parents=True)
         (step / "computer_use_usage.json").write_text(json.dumps({"estimated_cost_usd": costs}), encoding="utf-8")
+        write_fresh_look(step.parent)
         return SimpleNamespace(returncode=0, stdout=f"Run {run_id} started", stderr="")
 
     return run, calls, envs
@@ -498,6 +500,8 @@ def test_a_run_sets_vision_only_and_reports_under_its_own_model_folder(tmp_path:
     assert calls[0][calls[0].index("--max-steps") + 1] == "15"
     report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
     assert report["benchmark"] == "operon-sanity" and report["results"][0]["passed"] and report["complete"]
+    assert report["fresh_look"] == "watch"  # the suite's report (bench_runner.run_suite)
+    assert report["results"][0]["fresh_look"] == COUNTS  # and its row (bench_runner.run_one)
 
 
 def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -632,6 +636,7 @@ def test_a_used_up_cap_starts_nothing_and_says_so(tmp_path: Path, spent: float, 
     assert s.main(run_args(tmp_path, model="gpt-6-luna"), env_factory=nothing) == 0
     reports = list((tmp_path / "out" / "gpt").glob("sanity-*.json"))
     assert json.loads(reports[0].read_text(encoding="utf-8"))["budget_stop"]["tasks_run"] == 0
+    assert json.loads(reports[0].read_text(encoding="utf-8"))["fresh_look"] == "watch"
     assert s.main(["table", str(tmp_path / "out"), "--models", "gpt"]) == 1
     assert "gpt rename: not run: the cost cap" in capsys.readouterr().out
 

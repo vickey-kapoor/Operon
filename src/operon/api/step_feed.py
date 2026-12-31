@@ -122,7 +122,8 @@ class FeedContext:
     secret_steps: set[int] | None
     controls: dict[str, tuple[str, str]] = field(default_factory=dict)
     approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
-    # Raw texts a batch typed, by step. Kept off the step dict so status and the timeline never return them.
+    # Texts a batch typed, by step, masked before the cut (KAN-675). Kept off the step dict so status and
+    # the timeline never return them.
     batch_typed: dict[int, list[str]] = field(default_factory=dict)
     # Each step's (``ExecutedAction``, known controls), for comparing two runs (KAN-640). Off the step dict too.
     acted: dict[int, Any] = field(default_factory=dict)
@@ -597,16 +598,34 @@ def _comparable(ctx: FeedContext, text: Any) -> str:
     return _mask(ctx, str(text or ""), 100_000).rstrip("\u2026. ").casefold()
 
 
-def batch_typed_values(executed: Any) -> list[str]:
+def _masked_texts(action: Any, needles: Needles) -> Any:
+    """A copy of a saved action tree with every ``text`` masked, nested batches too."""
+    if not isinstance(action, dict):
+        return action
+    masked = dict(action)
+    if isinstance(masked.get("text"), str):
+        masked["text"] = clean_text(masked["text"], needles)
+    if isinstance(masked.get("actions"), list):
+        masked["actions"] = [_masked_texts(child, needles) for child in masked["actions"]]
+    return masked
+
+
+def batch_typed_values(ctx: FeedContext, executed: Any) -> list[str]:
     """Texts a batch actually typed, including a type that finished before a later child failed.
 
     The saved row is the batch, whose own text is empty. The done check already knows which
     children ran and which type sent no text, so the summary uses that same reading.
+    That reading cuts a stopped type to the characters sent, so the texts are masked first:
+    half a secret would no longer match (KAN-675).
     """
+    if ctx.needles is None:
+        return []
     from operon.agent import done_proof
 
     found: list[done_proof.LoggedAction] = []
     payload = executed.model_dump(mode="json") if hasattr(executed, "model_dump") else executed
+    if isinstance(payload, dict):
+        payload = {**payload, "action": _masked_texts(payload.get("action"), ctx.needles)}
     done_proof._collect_executed(payload, found)
     return [item.text for item in found if item.action_type == "type" and item.text]
 

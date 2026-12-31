@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from operon.api import frontdoor, observer, run_usage
 from operon.api.server import app
-from operon.models.common import RunStatus
+from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.execution import ExecutedAction
 from operon.models.logs import ModelDebugArtifacts, StepLog
 from operon.models.perception import ScreenPerception
@@ -19,7 +20,9 @@ from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
+from operon.store.background_writer import bg_writer
 from operon.store.run_logger import append_step_log
+from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 from tests.fixtures.paths import unique_artifact_dir
 
 
@@ -373,3 +376,64 @@ def test_a_call_with_no_known_price_reads_as_cost_not_recorded(monkeypatch, tmp_
     _log_step(free, 1, _usage("gemini", "model-free", "policy", total_tokens=200, estimated_cost_usd=0.0))
     assert run_usage.step_timing("run-2")[1]["cost_usd"] == 0.0
     assert frontdoor._cost_and_step_table("run-2", [], None)[0] == 0.0
+
+
+def _save_usage(run_dir: Path, step: int, name: str, cost: float) -> ModelUsage:
+    usage = _usage("gemini", "model-a", "computer_use", total_tokens=200, estimated_cost_usd=cost)
+    (run_dir / f"step_{step}").mkdir(parents=True, exist_ok=True)
+    (run_dir / f"step_{step}" / name).write_text(usage.model_dump_json(), encoding="utf-8")
+    return usage
+
+
+@pytest.mark.parametrize("name", ["computer_use_usage.json", "model_usage.json", "done_check_usage.json"])
+def test_an_unlogged_middle_step_is_counted_once(monkeypatch, tmp_path, name) -> None:
+    """KAN-650: a step stopped after its model turn has no record, and the resumed run logs later steps."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    run = tmp_path / "run-1"
+    for step, cost in ((1, 0.01), (4, 0.04)):  # logged: the file and the record hold the same call
+        _log_step(run, step, _save_usage(run, step, "computer_use_usage.json", cost))
+    for step, cost in ((2, 0.02), (3, 0.03), (5, 0.05), (6, 0.06)):  # stopped, twice in a row, in the middle and at the end
+        _save_usage(run, step, name, cost)
+
+    timing = run_usage.step_timing("run-1")
+    total = run_usage.summarize_run_usage("run-1")
+
+    assert {step: row["cost_usd"] for step, row in timing.items()} == {n: n / 100 for n in range(1, 7)}
+    assert total.request_count == 6 and total.estimated_cost_usd == pytest.approx(0.21)
+
+
+async def test_a_step_cut_off_after_its_model_turn_is_in_the_resumed_runs_total(monkeypatch, tmp_path) -> None:
+    """KAN-650, over the real loop: the cut-off step used up its number, so the run goes on with the next one."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE] * 3)
+    run_id = (await loop.start_run(RunTaskRequest(intent="Look", start_url="https://example.com"))).run_id
+    perceive, execute = loop.perception_service.perceive, executor.execute
+    saved: list[ModelUsage] = []
+
+    async def perceive_and_save(screenshot, state):
+        saved.append(_save_usage(tmp_path / run_id, state.step_count + 1, "computer_use_usage.json", 0.01))
+        return await perceive(screenshot, state)
+
+    def debug() -> ModelDebugArtifacts:
+        path = tmp_path / run_id / f"step_{len(saved)}" / "computer_use_usage.json"
+        return _debug("perception", path.parent).model_copy(update={"usage": saved[-1], "usage_artifact_path": str(path)})
+
+    async def cut_off_in_step_two(action):
+        if len(saved) == 2:
+            raise asyncio.CancelledError
+        return await execute(action)
+
+    monkeypatch.setattr(loop.perception_service, "perceive", perceive_and_save)
+    monkeypatch.setattr(loop.perception_service, "latest_debug_artifacts", debug)
+    monkeypatch.setattr(executor, "execute", cut_off_in_step_two)
+
+    await loop.step_run(StepRequest(run_id=run_id))
+    with pytest.raises(asyncio.CancelledError):
+        await loop.step_run(StepRequest(run_id=run_id))
+    await loop.step_run(StepRequest(run_id=run_id))
+    await bg_writer.flush()
+
+    logged = [entry.step_index for entry in run_usage.load_entries(run_id) if isinstance(entry, StepLog)]
+    total = run_usage.summarize_run_usage(run_id)
+    assert logged == [1, 3]
+    assert total.request_count == 3 and total.estimated_cost_usd == pytest.approx(0.03)

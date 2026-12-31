@@ -8,13 +8,15 @@ shows up as a large change there; a blinking caret does not.
 Pure and local: no model call. The loop decides what to do with the answer (skip the
 action and let the model look again); this module never moves or replaces coordinates.
 
-Off by default: ``OPERON_FRESH_LOOK``.
+Off by default: ``OPERON_FRESH_LOOK``. ``watch`` (KAN-537) takes the same look but always
+lets the action run, and keeps what ``on`` would have done.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -23,6 +25,10 @@ from operon.agent.perception.settle import PIXEL_DIFF
 from operon.models.policy import ActionType, AgentAction
 
 logger = logging.getLogger(__name__)
+
+# OPERON_FRESH_LOOK: "on" skips an action on a changed spot; "watch" only records that it would.
+OFF, WATCH, ON = "off", "watch", "on"
+MODES = (OFF, WATCH, ON)
 
 # Half the side of the square compared around the target: an 80x80 square.
 REGION_RADIUS = 40
@@ -67,6 +73,20 @@ def pointer_point(action: AgentAction) -> tuple[int, int] | None:
     return action.x, action.y
 
 
+@dataclass
+class FreshLookNote:
+    """Watch mode (KAN-537): what the look found for one action."""
+
+    action: str
+    x: int
+    y: int
+    changed: float | None = None  # None: the look gave no answer
+    would_skip: bool = False
+    look_ms: float | None = None  # None: no look was taken
+    other_monitor: bool = False
+    pictures: tuple[bytes, bytes] | None = None  # the square the model saw, and the fresh one
+
+
 def _load(source: ImageSource) -> Image.Image:
     if isinstance(source, Image.Image):
         return source
@@ -99,3 +119,10 @@ def spot_changed(
     except Exception as exc:  # an unreadable image means "no answer", never a failure
         logger.debug("fresh look: compare failed: %s", exc)
         return None
+
+
+def spot_picture(source: ImageSource, x: int, y: int, radius: int = REGION_RADIUS) -> bytes:
+    """The square around (x, y) as a PNG. Not clamped: what is outside the image is black."""
+    out = io.BytesIO()
+    _load(source).convert("RGB").crop((x - radius, y - radius, x + radius, y + radius)).save(out, "PNG")
+    return out.getvalue()

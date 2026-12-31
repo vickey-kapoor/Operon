@@ -4,6 +4,7 @@
     python -m evals.mind2web run [--limit 5] [--only <task id prefix>] [--max-cost-usd 4]
     python -m evals.mind2web grade --report <report> --trajectories <dir> --fetch
     python -m evals.mind2web check-grader --grader-dir <dir> --fetch
+    python -m evals.mind2web fetch-grader --grader-dir <dir> [--saved-dir <dir>]     # free, no key
 
 Online-Mind2Web (OSU NLP Group, arXiv:2504.01382, CC-BY-4.0 data, MIT code) has 300 tasks on live sites. We run a
 FIXED list of 25 (``evals/mind2web_tasks.json``, 7 easy, 12 medium, 6 hard; none needing a login, payment or CAPTCHA),
@@ -1267,6 +1268,17 @@ def tiny_png(size: int = 64) -> bytes:
             + chunk(b"IDAT", zlib.compress(row * size)) + chunk(b"IEND", b""))
 
 
+def cmd_fetch_grader(args: argparse.Namespace) -> int:
+    """Get the pinned grader files and check them: free, and needs no key (KAN-542)."""
+    try:
+        prepare_grader(Path(args.grader_dir), True, Path(args.saved_dir) if args.saved_dir else None)
+    except (GraderError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"grader files ok: {len(GRADER_SHA256)} files in {args.grader_dir} match their pins")
+    return 0
+
+
 def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
                      run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     """Run the official grader on one tiny bundled one-step trajectory: proves the grader model and key work
@@ -1328,6 +1340,9 @@ def build_parser() -> argparse.ArgumentParser:
     freeze = sub.add_parser("freeze", help="pick the fixed task list from the official dataset (free)")
     freeze.add_argument("--dataset", required=True)
     freeze.add_argument("--out", default=str(TASKS_FILE))
+    fetchp = sub.add_parser("fetch-grader", help="get the pinned grader files and check them (free, no key)")
+    fetchp.add_argument("--grader-dir", default=".var/mind2web-grader")
+    fetchp.add_argument("--saved-dir", default="", help="folder of saved copies of the grader files (KAN-542)")
     runp = sub.add_parser("run", help="run the tasks through Operon and write trajectories (paid: agent model)")
     runp.add_argument("--tasks-file", default=str(TASKS_FILE))
     runp.add_argument("--limit", type=int, default=0)
@@ -1373,6 +1388,8 @@ def main(argv: list[str] | None = None, *,
     args = parser.parse_args(argv)
     if args.cmd == "freeze":
         return cmd_freeze(args, parser)
+    if args.cmd == "fetch-grader":
+        return cmd_fetch_grader(args)
     if args.cmd == "run":
         return cmd_run(args, parser, run or subprocess.run)
     if args.cmd == "grade":

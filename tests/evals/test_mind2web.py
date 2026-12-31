@@ -815,6 +815,23 @@ def test_a_saved_folder_that_cannot_be_written_only_warns(tmp_path: Path, monkey
     assert "were not saved" in capsys.readouterr().err
 
 
+def test_fetch_grader_needs_no_key_and_uses_the_saved_copy_while_github_is_busy(tmp_path: Path, monkeypatch,
+                                                                               capsys) -> None:
+    one_grader_file(monkeypatch)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def busy(url: str, timeout: float):
+        raise http_error(503)
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", busy)
+    argv = ["fetch-grader", "--grader-dir", str(tmp_path / "g"), "--saved-dir", str(saved_copy(tmp_path))]
+    assert m.main(argv) == 0
+    assert (tmp_path / "g" / "src" / "run.py").read_bytes() == b"grader"
+    assert capsys.readouterr().out.startswith("grader files ok:")
+    assert m.main(["fetch-grader", "--grader-dir", str(tmp_path / "none"), "--saved-dir", str(tmp_path / "empty")]) == 2
+    assert "error: " in capsys.readouterr().err
+
+
 def test_the_pinned_table_names_the_expected_files() -> None:
     assert m.GRADER_COMMIT == "1a8db93168d5d7870402b7f453160e1c557153c8"
     assert {"src/run.py", "src/utils.py", "src/methods/webjudge_online_mind2web.py", "requirements.txt", "LICENSE"} <= set(m.GRADER_SHA256)

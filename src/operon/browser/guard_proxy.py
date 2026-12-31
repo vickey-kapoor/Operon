@@ -6,8 +6,10 @@ websockets. All of them reach the network through this proxy, which resolves the
 request goes. ``CONNECT`` is tunnelled; plain HTTP is forwarded one request at a time, each one checked.
 
 Only a client that gives the proxy's random password is served (anyone else gets 407), so another process on
-this machine cannot use it, or the upstream proxy credentials behind it. The browser gets the password from
-Playwright, never on its command line.
+this machine cannot use it, or the upstream proxy credentials behind it. The password is never on the browser's
+command line: ``sign_in`` answers the proxy's challenge once for each browser context, and Chromium then sends it
+by itself. Playwright is not given it, because it would then intercept every request: the HTTP cache goes off,
+and a request Chromium starts again (as for google.com's client hints) is never continued.
 
 The machine's own HTTP(S) proxy (environment or system settings; PAC files and SOCKS are not read) is used
 for public hosts. It gets the name, not the checked address, because such proxies commonly refuse bare
@@ -25,6 +27,7 @@ import secrets
 import ssl
 import urllib.request
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 import h11
@@ -37,9 +40,21 @@ from operon.core.addresses import (
 )
 from operon.core.urls import parse_web_url
 
+if TYPE_CHECKING:
+    from playwright.async_api import BrowserContext, Page
+
 logger = logging.getLogger(__name__)
 
 USERNAME = "operon"
+_SIGN_IN_HOST = "operon-proxy.invalid"  # a name only the proxy answers; it is never looked up
+SIGN_IN_URL = f"http://{_SIGN_IN_HOST}/"
+_SIGN_IN_TIMEOUT_S = 15.0
+_LOAD_PICTURE = """url => new Promise(done => {
+    const picture = new Image();
+    picture.onload = () => done(true);
+    picture.onerror = () => done(false);
+    picture.src = url;
+})"""
 _CONNECT_TIMEOUT_S = 15.0
 _NEXT_ADDRESS_S = 0.25  # an address that has not answered by then gets company (RFC 8305's delay)
 _SLOW_DIAL_S = 2.0  # a connection this slow is logged with what each address did
@@ -221,6 +236,20 @@ async def _reply(
     await _send(client, writer, h11.EndOfMessage())
 
 
+# A 1x1 GIF. The sign-in is a picture load: unlike a fetch it is never preceded by a CORS preflight, which
+# OPERON_BROWSER_EXTRA_HEADERS would cause and which cannot sign in.
+_PIXEL = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+
+
+async def _send_sign_in_picture(client: h11.Connection, writer: asyncio.StreamWriter) -> None:
+    # no-store: a kept profile's cache must never answer this, or a new browser would not sign in at all.
+    headers = [("Content-Type", "image/gif"), ("Content-Length", str(len(_PIXEL))), ("Cache-Control", "no-store"),
+               ("Connection", "close")]
+    await _send(client, writer, h11.Response(status_code=200, headers=headers))
+    await _send(client, writer, h11.Data(data=_PIXEL))
+    await _send(client, writer, h11.EndOfMessage())
+
+
 def _forward_headers(request: h11.Request | h11.Response | h11.InformationalResponse) -> list[tuple[bytes, bytes]]:
     named = {
         token.strip().lower()
@@ -231,6 +260,36 @@ def _forward_headers(request: h11.Request | h11.Response | h11.InformationalResp
         (name, value) for name, value in request.headers.raw_items()
         if name.lower() not in _HOP_HEADERS and name.lower() not in named
     ]
+
+
+async def sign_in(context: BrowserContext, page: Page, password: str) -> None:
+    """Sign ``context`` in to the proxy from its new, blank ``page``. Only the sign-in request is intercepted, and
+    only until it is answered."""
+    cdp = await context.new_cdp_session(page)
+    replies: set[asyncio.Task] = set()
+
+    def reply(method: str, params: dict) -> None:
+        task = asyncio.ensure_future(cdp.send(method, params))
+        replies.add(task)
+
+    def on_auth(event: dict) -> None:
+        answer = {"response": "Default"}
+        if event["authChallenge"].get("source") == "Proxy":
+            answer = {"response": "ProvideCredentials", "username": USERNAME, "password": password}
+        reply("Fetch.continueWithAuth", {"requestId": event["requestId"], "authChallengeResponse": answer})
+
+    try:
+        cdp.on("Fetch.authRequired", on_auth)
+        cdp.on("Fetch.requestPaused", lambda event: reply("Fetch.continueRequest", {"requestId": event["requestId"]}))
+        async with asyncio.timeout(_SIGN_IN_TIMEOUT_S):
+            await cdp.send("Fetch.enable", {"handleAuthRequests": True, "patterns": [{"urlPattern": SIGN_IN_URL}]})
+            signed_in = await page.evaluate(_LOAD_PICTURE, SIGN_IN_URL)
+        if signed_in is not True:
+            raise RuntimeError("the browser could not sign in to Operon's proxy")
+    finally:
+        # Disables Fetch with it. Replies still on their way are for a request that is over.
+        await cdp.detach()
+        await asyncio.gather(*replies, return_exceptions=True)
 
 
 class GuardProxy:
@@ -300,6 +359,9 @@ class GuardProxy:
             await _reply(client, writer, 400, "not a proxy request")
             return False
         host, port = where
+        if host == _SIGN_IN_HOST and not connect:
+            await _send_sign_in_picture(client, writer)
+            return False
         try:
             if connect:
                 await self._connect(client, reader, writer, host, port)

@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -38,8 +39,7 @@ from operon.agent.perception.screen_diff import (
 from operon.agent.perception.settle import frame_signature
 from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure.backend import StructureBackend
-from operon.browser.guard_proxy import USERNAME as PROXY_USERNAME
-from operon.browser.guard_proxy import GuardProxy
+from operon.browser.guard_proxy import SIGN_IN_URL, GuardProxy, sign_in
 from operon.browser.keys import normalize_key
 from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
 from operon.core.addresses import browser_url_refusal
@@ -365,9 +365,12 @@ class NativeBrowserExecutor(Executor):
         otherwise connect to it directly)."""
         if self._guard_proxy is None:
             self._guard_proxy = GuardProxy()
-        server = await self._guard_proxy.start()
-        return {"server": server, "bypass": "<-loopback>", "username": PROXY_USERNAME,
-                "password": self._guard_proxy.password}
+        return {"server": await self._guard_proxy.start(), "bypass": "<-loopback>"}
+
+    async def _sign_in_to_proxy(self, context: BrowserContext, page: Page) -> None:
+        """Every new context signs in before it is used (``guard_proxy.sign_in`` says why not Playwright)."""
+        if self._guard_proxy is not None:
+            await sign_in(context, page, self._guard_proxy.password)
 
     @property
     def viewport_size(self) -> tuple[int, int]:
@@ -1765,6 +1768,7 @@ class NativeBrowserExecutor(Executor):
                 **context_kwargs,
             )
             page = context.pages[0] if context.pages else await context.new_page()
+            await self._sign_in_to_proxy(context, page)
             self._attach_page_listeners(page, run_id)
             if foreground and hasattr(page, "bring_to_front"):
                 await page.bring_to_front()
@@ -1841,6 +1845,7 @@ class NativeBrowserExecutor(Executor):
         try:
             context = await obs_browser.new_context(**context_kwargs)
             page = await context.new_page()
+            await self._sign_in_to_proxy(context, page)
             self._attach_page_listeners(page, run_id)
 
             if foreground and hasattr(page, "bring_to_front"):
@@ -1922,6 +1927,7 @@ class NativeBrowserExecutor(Executor):
                 page = await context.new_page()
             else:
                 page = context.pages[0] if context.pages else await context.new_page()
+            await self._sign_in_to_proxy(context, page)
             self._attach_page_listeners(page, run_id)
 
             if foreground and hasattr(page, "bring_to_front"):
@@ -2397,6 +2403,8 @@ class NativeBrowserExecutor(Executor):
             context_kwargs["record_har_path"] = str(har_path)
             # "embed" and not "omit": "omit" also leaves out the text of what a request posted (KAN-496).
             context_kwargs["record_har_content"] = "embed"
+            # Every request but the proxy sign-in, which is Operon's own and no part of the run.
+            context_kwargs["record_har_url_filter"] = re.compile(f"^(?!{re.escape(SIGN_IN_URL)})")
         return context_kwargs, video_dir
 
     def _har_path(self, run_id: str) -> Path | None:

@@ -265,3 +265,51 @@ async def test_a_service_worker_gives_the_proxy_its_password(chromium, tmp_path,
         httpd.shutdown()
         httpd.server_close()
     assert {"/sw.js", "/from-service-worker"} <= set(httpd.hits)
+
+
+class _Cacheable(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.hits.append(self.path)
+        body = b"<title>cached</title>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "max-age=600")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.mark.parametrize(("mode", "profile"), [("batch", "off"), ("batch", "on"), ("observable", "off"), ("observable", "on")])
+async def test_the_proxy_sign_in_leaves_no_request_interception_on(chromium, tmp_path, monkeypatch, mode, profile):
+    """With interception on, a request Chromium starts again is never continued (every app task hung on
+    google.com) and the HTTP cache is off. The cache is what a local page can see: the second fetch of a cacheable
+    address must not reach the server. A websocket as the first request shows the sign-in happened before it."""
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", profile)
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    # Headers of the run's own change how the sign-in request is made (a CORS preflight comes first).
+    monkeypatch.setenv("OPERON_BROWSER_EXTRA_HEADERS", '{"Authorization": "Bearer fake", "X-Mine": "value-1"}')
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Cacheable)
+    httpd.hits = []
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.configure_run("run-cache", headless=True, mode=mode)
+    executor.set_current_run_id("run-cache")
+    origin = f"127.0.0.1:{httpd.server_address[1]}"
+    try:
+        page = await executor._current_page()
+        await page.evaluate(f"new Promise(done => {{ const s = new WebSocket('ws://{origin}/first'); "
+                            "s.onopen = s.onerror = s.onclose = done })")
+        await page.goto(f"http://{origin}/page")
+        for _ in range(2):
+            await page.evaluate("fetch('/kept').then(r => r.text())")
+    finally:
+        await executor.aclose_run("run-cache")
+        await executor.aclose()
+        httpd.shutdown()
+        httpd.server_close()
+    assert httpd.hits.count("/kept") == 1
+    assert "/first" in httpd.hits

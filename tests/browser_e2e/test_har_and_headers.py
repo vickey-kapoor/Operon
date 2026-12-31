@@ -38,6 +38,7 @@ def test_a_finished_operon_run_leaves_a_har_with_the_header(site, tmp_path: Path
     assert done.returncode == 0, done.stdout + done.stderr
     (har,) = list(har_dir.glob("*.har"))
     entries = json.loads(har.read_text(encoding="utf-8"))["log"]["entries"]
+    assert not [e for e in entries if "operon-proxy.invalid" in e["request"]["url"]]  # KAN-356: the sign-in
     page = next(e for e in entries if e["request"]["url"].endswith("/t/buttons"))
     sent = {h["name"].lower(): h["value"] for h in page["request"]["headers"]}
     assert sent["x-operon-test"] == "fake-header-496"

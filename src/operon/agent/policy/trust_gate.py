@@ -21,15 +21,17 @@ comparable). When ``on``:
 
 Rules are case-insensitive substrings matched against a description built from
 the action's ``text``, target ``url``, and resolved target-element name. Deny
-takes precedence over confirm.
+takes precedence over confirm. One exception: the payment phrases KAN-662 added to the
+built-in confirm list match whole words only ("Unsubscribe now" is not "subscribe now").
 
 With the built-in confirm list (KAN-662), a bare payment button ("Pay", "Pay $20.00",
 "Subscribe", "Buy with Apple Pay", "Send $50") also needs approval. These are too short
 for substrings ("Unsubscribe", "Payment history"), so the WHOLE button label must match:
 the clicked element's name, the label or option of a structure control, or, when the
 action names no target, the text read under the click or a button the model's stated
-reason names (quoted, "... button", or straight after a click verb; for keys, only Enter
-or Return, alone or in a combination). Typed values are never judged by this rule. A
+reason names (quoted or marked up, "... button / link / option / icon", "button labeled
+...", or straight after a click verb; each line is also judged on its own; for keys, only
+Enter or Return, alone or in a combination). Typed values are never judged by this rule. A
 custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule. Under
 computer use a click has no name, so by default this depends on the model's stated
 reason unless ``OPERON_CLICK_TEXT`` is on.
@@ -277,6 +279,10 @@ _DEFAULT_CONFIRM: tuple[str, ...] = (
     "send money",
     "transfer funds",
     "uninstall",
+)
+# Added by KAN-662. Unlike the phrases above ("uninstalling", "deactivated") these match
+# whole words only: "Unsubscribe now", "Prepay now" and "Pay nowhere" must not ask.
+_WORD_CONFIRM: tuple[str, ...] = (
     "pay now",
     "place your order",
     "buy it now",
@@ -292,14 +298,27 @@ _DEFAULT_CONFIRM: tuple[str, ...] = (
     "start subscription",
     "confirm subscription",
 )
+_WORD_CONFIRM_PATTERNS: dict[str, re.Pattern[str]] = {
+    phrase: re.compile(r"(?<![\w-])" + _phrase_regex(phrase) + r"(?!\w)") for phrase in _WORD_CONFIRM
+}
 
 
 # Bare payment buttons (KAN-662), judged against a WHOLE label. An amount needs a currency
-# symbol or a 3-letter code, so "Send 2" is not one.
-_CURRENCY = r"(?:[$\u20ac\u00a3\u20b9\u00a5]|[a-z]{3})"
-_NUMBER = r"\d[\d,.]*"
+# symbol or a known currency code, so "Send 2" and "Send all 5" are not one. Codes that are
+# everyday English words (ALL, TOP, CUP, TRY) are left out.
+_CURRENCY_CODE = (
+    r"(?:usd|eur|gbp|inr|jpy|cny|aud|cad|chf|hkd|sgd|nzd|sek|nok|dkk|zar|brl|mxn|rub|krw|twd"
+    r"|thb|idr|myr|php|vnd|aed|sar|ils|pln|czk|huf|ron|bgn|clp|pkr|bdt|lkr|ngn|kes|egp|uah|qar"
+    r"|kwd|kr|rs\.?)(?![a-z])"
+)
+# "$" may carry a country prefix ("US$", "A$"); the rest are the other currency signs.
+_CURRENCY_SIGN = r"(?:(?:[a-z]{1,3})?\$|[\u00a3\u00a5\u0e3f\u20a0-\u20cf])"
+# "1,299.50", "1.299,50" or "1 299,50".
+_NUMBER = r"\d[\d,.]*(?: \d{3}[\d,.]*)*"
 _AMOUNT = (
-    rf"(?:{_CURRENCY} ?{_NUMBER}|{_NUMBER} ?{_CURRENCY})"
+    rf"(?:{_CURRENCY_SIGN} ?{_NUMBER}(?: ?{_CURRENCY_CODE})?"
+    rf"|{_CURRENCY_CODE} ?{_NUMBER}"
+    rf"|{_NUMBER} ?(?:{_CURRENCY_SIGN}|{_CURRENCY_CODE}))"
     r"(?: ?/ ?(?:month|mo|year|yr|week|wk)| (?:per|a|an|each) (?:month|year|week))?"
 )
 _PAYMENT_BUTTON = re.compile(
@@ -309,19 +328,42 @@ _PAYMENT_BUTTON = re.compile(
 )
 # Labels are page-controlled: a longer one is not a button, and is never handed to the regex.
 _MAX_BUTTON_LABEL = 80
-# An unquoted button the model names, in two forms: "... <label> button", or a click verb
-# straight before the label ("click Subscribe", "tap on Donate to finish").
-_BUTTON_WORD = re.compile(r" button(?!\w)")
+# An unquoted button the model names, in three forms: "... <label> button", "button labeled
+# <label>", or a click verb straight before the label ("click Subscribe", "tap on Donate to
+# finish").
+_BUTTON_WORD = re.compile(r" (?:button|link|option|icon)(?!\w)")
+_BUTTON_CALLED = re.compile(
+    r"(?<!\w)(?:button|link|option|icon) (?:(?:that|which) )?(?:is )?"
+    r"(?:labell?ed|called|named|marked|saying|says|reading|reads):? "
+)
 _CLICK_VERB = re.compile(
     r"(?<!\w)(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|hit(?:s|ting)?|select(?:s|ing)?)"
     r" (?:on )?(?:(?:the|a|an|this|that) )?"
 )
 # What may follow a label that a verb introduces, besides punctuation and the end.
-_AFTER_LABEL = frozenset({"to", "and", "at", "in", "on", "which", "that", "will", "button", "link", "icon"})
+_AFTER_LABEL = frozenset({"to", "and", "at", "in", "on", "which", "that", "will", "button", "link", "icon", "option"})
 _TRAILING_PUNCTUATION = ".,;:!?)"
 # How far before " button" a label is looked for, and how many words one can have after a verb.
 _BEFORE_BUTTON = 60
 _MAX_VERB_LABEL_WORDS = 9
+# A span the model marked up: **x**, *x*, `x`, [x], __x__ or _x_. Judged like a quoted target.
+_MARKED = re.compile(
+    r"\*\*([^*]{1,80})\*\*|\*([^*]{1,80})\*|`([^`]{1,80})`|\[([^\[\]]{1,80})\]"
+    r"|(?<!\w)__([^_]{1,80})__(?!\w)|(?<!\w)_([^_]{1,80})_(?!\w)"
+)
+_MARKS = str.maketrans("", "", "*`[]")
+_UNDERSCORES = re.compile(r"_+")
+
+
+def _strip_marks(text: str) -> str:
+    """``text`` without markdown marks; an underscore inside a word ("snake_case") stays."""
+
+    def edge(run: re.Match[str]) -> str:
+        start, end = run.span()
+        inside = start > 0 and end < len(text) and text[start - 1].isalnum() and text[end].isalnum()
+        return run.group(0) if inside else ""
+
+    return _UNDERSCORES.sub(edge, text.translate(_MARKS))
 
 
 def match_payment_button(label: str) -> str:
@@ -343,32 +385,44 @@ def _labels_before_button(lowered: str) -> Iterator[str]:
             yield " ".join(words[first:])
 
 
-def _labels_after_verb(lowered: str) -> Iterator[str]:
-    """What follows a click verb, up to each point where the label could end."""
-    for found in _CLICK_VERB.finditer(lowered):
-        # One word past the longest label is kept whole, to see what follows it.
-        words = lowered[found.end():found.end() + 2 * _MAX_BUTTON_LABEL].split(" ", _MAX_VERB_LABEL_WORDS + 1)
-        for count in range(1, min(len(words), _MAX_VERB_LABEL_WORDS) + 1):
-            label = " ".join(words[:count])
-            bare = label.rstrip(_TRAILING_PUNCTUATION)
-            if bare != label:
-                yield bare
-                break  # punctuation ends the phrase
-            following = words[count] if count < len(words) else ""
-            if (
-                not following
-                or following.rstrip(_TRAILING_PUNCTUATION) in _AFTER_LABEL
-                or following.startswith(("(", "-", "\u2013", "\u2014"))
-            ):
-                yield label
+def _labels_from(lowered: str, begin: int) -> Iterator[str]:
+    """The text at ``begin``, up to each point where a button label could end."""
+    # One word past the longest label is kept whole, to see what follows it.
+    words = lowered[begin:begin + 2 * _MAX_BUTTON_LABEL].split(" ", _MAX_VERB_LABEL_WORDS + 1)
+    for count in range(1, min(len(words), _MAX_VERB_LABEL_WORDS) + 1):
+        label = " ".join(words[:count])
+        bare = label.rstrip(_TRAILING_PUNCTUATION)
+        if bare != label and words[count - 1] != "rs.":  # "Rs. 500" goes on
+            yield bare
+            break  # punctuation ends the phrase
+        following = words[count] if count < len(words) else ""
+        if (
+            not following
+            or following.rstrip(_TRAILING_PUNCTUATION) in _AFTER_LABEL
+            or following.startswith(("(", "-", "\u2013", "\u2014"))
+        ):
+            yield label
+
+
+def _named_labels(lowered: str) -> Iterator[str]:
+    """Every label one squeezed line of the reason may be naming."""
+    for quoted in _QUOTED.finditer(lowered):
+        yield next(g for g in quoted.groups() if g)
+    yield from _labels_before_button(lowered)
+    for anchor in (_CLICK_VERB, _BUTTON_CALLED):
+        for found in anchor.finditer(lowered):
+            yield from _labels_from(lowered, found.end())
 
 
 def match_reason_payment_button(reason: str) -> str:
-    """The payment button the model's stated reason names (quoted, "... button", or straight
-    after a click verb), else ""."""
-    lowered = " ".join(reason.split()).lower()
-    quoted = (next(g for g in found.groups() if g) for found in _QUOTED.finditer(lowered))
-    named = chain(quoted, _labels_before_button(lowered), _labels_after_verb(lowered))
+    """The payment button the model's stated reason names (quoted or marked up, "... button",
+    "button labeled ...", or straight after a click verb), else "".
+
+    Each line is judged on its own, so the next line (the plan's doing-now step) does not run
+    on from a label, and the whole text too, so a wrapped sentence still counts."""
+    texts = dict.fromkeys(" ".join(part.split()).lower() for part in (reason, *reason.splitlines()))
+    marked = (next(g for g in found.groups() if g) for text in texts for found in _MARKED.finditer(text))
+    named = chain(marked, chain.from_iterable(_named_labels(_strip_marks(text)) for text in texts))
     return next((label for name in named if (label := match_payment_button(name))), "")
 
 
@@ -400,6 +454,16 @@ class TrustGate:
         if name:
             parts.append(name)
         return " ".join(parts).lower()
+
+    def _mentions(self, keyword: str, text: str, needle: str | None = None) -> bool:
+        """``text`` contains the rule ``keyword`` (``needle``: its normalised spelling). A plain
+        substring, except for the built-in phrases that match whole words only; an operator's
+        own phrase is always a substring."""
+        if self.payment_buttons and keyword not in self.deny:  # payment_buttons: the built-in list
+            pattern = _WORD_CONFIRM_PATTERNS.get(keyword)
+            if pattern is not None:
+                return pattern.search(text) is not None
+        return (keyword if needle is None else needle) in text
 
     def _domain_blocked(self, action: object) -> str | None:
         """If a domain allowlist is configured, return the offending host for any
@@ -440,7 +504,7 @@ class TrustGate:
         # Whitespace runs and case do not change what typed text says ("WIRE  all\nfunds").
         squeezed = " ".join(text.split()).casefold()
         for keyword in (*self.deny, *self.confirm):
-            if keyword and " ".join(keyword.split()).casefold() in squeezed:
+            if keyword and self._mentions(keyword, squeezed, " ".join(keyword.split()).casefold()):
                 return keyword
         return None
 
@@ -498,7 +562,7 @@ class TrustGate:
             reason = "typing a secret needs approval" + (f" (page: {host})" if host else "")
             return TrustResult(TrustVerdict.CONFIRM, reason, "secret", "account", always=True)
         for keyword in self.confirm:
-            if keyword in description:
+            if self._mentions(keyword, description):
                 return TrustResult(TrustVerdict.CONFIRM, "matched high-risk rule", keyword)
         if self.categories:
             found = self._category_result(action, stated_reason, click_text)
@@ -521,10 +585,12 @@ class TrustGate:
             return TrustResult(TrustVerdict.ALLOW)
         reason = (stated_reason or "").lower()
         seen = (click_text or "").lower()
+        if self.payment_buttons:
+            reason = f"{reason}\n{_strip_marks(reason)}" if reason else ""  # "_Submit order_"
         for keyword in (*self.deny, *self.confirm):
-            if seen and keyword in seen:
+            if seen and self._mentions(keyword, seen):
                 return TrustResult(TrustVerdict.CONFIRM, "the screen under the click reads a high-risk action", keyword)
-            if reason and keyword in reason:
+            if reason and self._mentions(keyword, reason):
                 return TrustResult(TrustVerdict.CONFIRM, "the model says this step does a high-risk action", keyword)
         return TrustResult(TrustVerdict.ALLOW)
 
@@ -648,7 +714,7 @@ def make_trust_gate() -> TrustGate:
     return TrustGate(
         enabled=settings.trust_gate,
         deny=settings.trust_deny,
-        confirm=settings.trust_confirm or _DEFAULT_CONFIRM,
+        confirm=settings.trust_confirm or (*_DEFAULT_CONFIRM, *_WORD_CONFIRM),
         allow_domains=settings.trust_allow_domains,
         categories=_enabled_categories(settings.trust_category_list) if settings.trust_categories else (),
         # An operator's own list replaces every built-in rule, this one included.

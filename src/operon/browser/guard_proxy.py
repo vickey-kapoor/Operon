@@ -57,6 +57,7 @@ _LOAD_PICTURE = """url => new Promise(done => {
 })"""
 _CONNECT_TIMEOUT_S = 15.0
 _NEXT_ADDRESS_S = 0.25  # an address that has not answered by then gets company (RFC 8305's delay)
+_REFUSED_UPLOAD_S = 5.0  # how long the rest of an upload is taken after the server has already answered
 _SLOW_DIAL_S = 2.0  # a connection this slow is logged with what each address did
 _CHUNK = 65536
 _MAX_HEAD = 256 * 1024  # a request or response head; bodies are streamed, never held
@@ -221,6 +222,36 @@ async def _send(connection: h11.Connection, writer: asyncio.StreamWriter, event)
     if data:
         writer.write(data)
         await writer.drain()
+
+
+async def _upload(
+    client: h11.Connection, reader: asyncio.StreamReader, outgoing: h11.Connection, writer: asyncio.StreamWriter
+) -> None:
+    """Send the browser's request body on. Once the server stops taking it, the rest is read and dropped."""
+    taken = True
+    while True:
+        event = await _next_event(client, reader)
+        if not isinstance(event, h11.Data | h11.EndOfMessage):
+            raise EOFError("the browser went away during its request")
+        if taken:
+            try:
+                await _send(outgoing, writer, event)
+            except OSError:
+                taken = False  # its answer may still be there to read
+        if isinstance(event, h11.EndOfMessage):
+            return
+
+
+async def _answer_event(outgoing: h11.Connection, reader: asyncio.StreamReader, upload: asyncio.Task[None]):
+    """The next event of the server's answer; a browser that goes away during its upload ends the wait."""
+    answer = asyncio.create_task(_next_event(outgoing, reader))
+    try:
+        await asyncio.wait([answer, upload], return_when=asyncio.FIRST_COMPLETED)
+        if not answer.done():
+            await upload
+        return await answer
+    finally:
+        answer.cancel()
 
 
 async def _reply(
@@ -403,6 +434,7 @@ class GuardProxy:
         server = await (
             _open(upstream.host, upstream.port, tls=upstream.tls) if upstream else _dial(addresses, port)
         )
+        upload: asyncio.Task[None] | None = None
         try:
             headers = _forward_headers(request)
             netloc = f"[{host}]" if ":" in host else host
@@ -427,13 +459,10 @@ class GuardProxy:
             await _send(outgoing, server[1], h11.Request(method=request.method, target=path, headers=headers))
             if client.they_are_waiting_for_100_continue:
                 await _send(client, writer, h11.InformationalResponse(status_code=100, headers=[]))
+            # Side by side with the answer: a server may refuse a large upload before it has read it all.
+            upload = asyncio.create_task(_upload(client, reader, outgoing, server[1]))
             while True:
-                event = await _next_event(client, reader)
-                await _send(outgoing, server[1], event)
-                if isinstance(event, h11.EndOfMessage):
-                    break
-            while True:
-                event = await _next_event(outgoing, server[0])
+                event = await _answer_event(outgoing, server[0], upload)
                 if isinstance(event, h11.InformationalResponse):
                     kept = _forward_headers(event)
                     if event.status_code == 101 and upgrade is not None:
@@ -441,6 +470,7 @@ class GuardProxy:
                     await _send(client, writer, h11.InformationalResponse(
                         status_code=event.status_code, headers=kept, reason=event.reason))
                     if event.status_code == 101:
+                        await upload
                         writer.write(outgoing.trailing_data[0])
                         server[1].write(client.trailing_data[0])
                         await _splice((reader, writer), server)
@@ -455,9 +485,16 @@ class GuardProxy:
                     await _send(client, writer, h11.Data(data=event.data))
                 elif isinstance(event, h11.EndOfMessage):
                     await _send(client, writer, h11.EndOfMessage(headers=event.headers))
+                    # Take the rest of a refused upload: closing on unread data would lose the answer.
+                    if not upload.done():
+                        server[1].transport.abort()  # an upload waiting for the server goes on, and is dropped
+                        await asyncio.wait([upload], timeout=_REFUSED_UPLOAD_S)
                     break
                 else:  # the server closed without an answer
                     raise _Unreachable("the server closed the connection without a response")
             return client.our_state is h11.DONE and client.their_state is h11.DONE
         finally:
+            if upload is not None:
+                upload.cancel()
+                await asyncio.gather(upload, return_exceptions=True)
             server[1].close()

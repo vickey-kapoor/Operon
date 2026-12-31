@@ -201,6 +201,41 @@ async def test_a_request_body_is_forwarded(world) -> None:
     assert head.startswith(b"HTTP/1.1 200") and world.site.requests[0].endswith(b"\r\n\r\nabc")
 
 
+@pytest.mark.parametrize("ends", [False, True])
+async def test_an_answer_before_the_upload_ends_reaches_the_browser(world, monkeypatch, ends) -> None:
+    done = asyncio.Event()
+
+    async def refuse(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")  # and never the body
+        writer.write(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 3\r\n\r\nbig")
+        await writer.drain()
+        if ends:
+            writer.write_eof()
+        await done.wait()
+        writer.close()
+
+    site = await asyncio.start_server(refuse, "127.0.0.1", 0)
+
+    async def dial(host, port, *, tls=False):
+        return await asyncio.open_connection("127.0.0.1", site.sockets[0].getsockname()[1])
+
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    size = 50_000_000  # more than the socket buffers hold
+    reader, writer = await asyncio.open_connection("127.0.0.1", int(world.url.rsplit(":", 1)[1]))
+    writer.write(b"POST http://public.example/f HTTP/1.1\r\nHost: x\r\n" + world.auth
+                 + f"Content-Length: {size}\r\n\r\n".encode() + bytes(size))
+    try:
+        async with asyncio.timeout(4):
+            await writer.drain()  # the whole upload is taken, so nothing resets the answer
+        head, body = await _response(reader)
+    finally:
+        done.set()
+        writer.close()
+        site.close()
+    assert head.startswith(b"HTTP/1.1 413") and body == b"big"
+
+
 async def test_a_redirect_to_a_private_address_is_refused_when_followed(world) -> None:
     world.names = {"public.example": [[PUBLIC_IP]]}
     head, _ = await _ask(world, _get("http://public.example/redirect"))

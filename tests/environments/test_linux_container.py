@@ -415,6 +415,17 @@ def test_no_internet_is_refused_off_linux_before_any_docker_call(monkeypatch, re
     assert docker.calls == [] and p.container is None
 
 
+def test_no_internet_without_a_network_never_publishes_a_port(repo):
+    docker = InternalDocker()
+    p = _isolated(docker, repo)
+    p.container = "operon-desktop-x"
+    with pytest.raises(RuntimeError, match="no internal network"):
+        p.run_args()
+    assert docker.calls == []
+    p.network = "operon-desktop-x-net"
+    assert "-p" not in p.run_args()
+
+
 def test_without_the_option_the_docker_calls_are_unchanged(monkeypatch, repo):
     docker = FakeDocker()
     _healthy(monkeypatch)

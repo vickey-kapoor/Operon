@@ -136,11 +136,16 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     def run_args(self) -> list[str]:
         """``docker run`` arguments (the token comes from the client's environment)."""
         assert self.container is not None
+        if not self.no_internet:
+            network = ["-p", f"{LOOPBACK}::{DEFAULT_GUEST_PORT}"]
+        elif self.network is not None:
+            network = ["--network", self.network]
+        else:  # never fall back to a container with internet
+            raise RuntimeError("linux-container: no internal network to run on")
         args = [
             "run", "-d", "--rm",
             "--name", self.container,
-            *(["--network", self.network] if self.network is not None
-              else ["-p", f"{LOOPBACK}::{DEFAULT_GUEST_PORT}"]),
+            *network,
             "--shm-size", "1g",
             "-e", "OPERON_GUEST_TOKEN",
         ]

@@ -51,7 +51,8 @@ const state = {
   multiModel: new Set(),
   reports: {},
   osworldList: null, // data-files/osworld-list.json: tasks per app of the OSWorld full list
-  reviews: null,     // data-files/run-reviews.json: why the tasks of a reviewed pass failed
+  reviews: null,     // /api/reviews: why the tasks of a reviewed pass failed; null until it answers
+  reviewsFailed: false,
   tasks: null,
   tasksFailed: false,
   bill: null,      // /api/bill; null until it answers
@@ -763,6 +764,10 @@ function fold(id, title, build, count) {
   if (node.open) pending.push(fill);
   return node;
 }
+// Fills the open sections once the view is on the page. A filled section may hold open ones of its own.
+function fillPending() {
+  while (pending.length) pending.shift()();
+}
 
 function head(title, sub) {
   return [el("h1", {}, title), sub ? el("p", { class: "soft" }, sub) : null];
@@ -1106,22 +1111,44 @@ const failedOf = (apps) => apps.reduce((n, a) => n + a.failed.length, 0);
 function joinAnd(items) {
   return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items.join("");
 }
+// The failed tasks of a run that "Tasks that failed" lists.
+const failedTasks = (run, rows) =>
+  rows.filter((t) => !t.cut_off && (!["success", "error"].includes(t.outcome) || (!run.parts && t.outcome === "error")));
+// Failed tasks by the review's reason: the most common first, on a tie "can't tell" last, then by name. Tasks the
+// review does not name are the last group, with why null.
+function byReason(failed, review) {
+  const told = new Map((review ? review.tasks : []).map((t) => [t.task, t]));
+  const groups = new Map();
+  for (const row of failed) {
+    const found = told.get(row.task);
+    const why = found ? found.why : null;
+    if (!groups.has(why)) groups.set(why, { why, cantTell: true, tasks: [] });
+    const group = groups.get(why);
+    if (found && found.kind !== "can't tell") group.cantTell = false;
+    group.tasks.push({ row, found });
+  }
+  return [...groups.values()].sort((a, b) => (a.why === null) - (b.why === null) || b.tasks.length - a.tasks.length ||
+    a.cantTell - b.cantTell || String(a.why).localeCompare(String(b.why)));
+}
+const partialNote = (review) => (review && review.partial ? `From the review of the first ${plural(review.parts, "part")}.` : "");
 function fixFirst(pass) {
   const { apps } = byApp(pass);
   const failed = failedOf(apps);
   if (!failed) return [];
   const review = reviewFor(pass);
   const lines = [];
-  if (review) {
-    const reviewed = review.reasons.reduce((n, r) => n + r.tasks, 0);
-    const top = [...review.reasons].sort((a, b) => b.tasks - a.tasks)[0];
-    const first = review.partial ? ` From the review of the first ${plural(review.parts, "part")}.` : "";
-    lines.push([`${top.tasks} of ${reviewed}`, top.why, `${top.detail || ""}${first}`.trim()]);
+  const bad = failedTasks(pass, pass.rows);
+  const groups = byReason(bad, review);
+  const top = groups.find((g) => g.why !== null && !g.cantTell);
+  if (top) {
+    const rest = groups.find((g) => g.why === null);
+    lines.push([`${top.tasks.length} of ${bad.length}`, top.why,
+      [partialNote(review), rest ? `${rest.tasks.length} not reviewed yet.` : ""].filter(Boolean).join(" ")]);
   }
   const sorted = [...apps].sort((a, b) => b.failed.length - a.failed.length);
   if (sorted[0].name === "multi_apps" && (sorted.length < 2 || sorted[0].failed.length > sorted[1].failed.length)) {
     lines.push([`${sorted[0].failed.length} of ${failed}`, "The task used several apps",
-      `More failures than any other group.${review ? " Some are also counted in the line above." : ""}`]);
+      `More failures than any other group.${top ? " Some are also counted in the line above." : ""}`]);
   }
   if (!lines.length) return [];
   return [el("h3", { class: "ruled" }, "What to fix first"), ...lines.map(([count, why, detail]) => el("div", { class: "fix" },
@@ -1151,15 +1178,27 @@ function failedByApp(rows) {
     [...apps].sort((a, b) => b[1].length - a[1].length || appName(a[0]).localeCompare(appName(b[0])))
       .map(([name, ids]) => [appName(name), String(ids.length), el("span", { class: "soft small" }, ids.join(", "))]), null, "ids");
 }
+// One failed task under its reason.
+function reasonTask({ row, found }) {
+  return el("div", { class: "task" },
+    el("span", { class: "name" }, `${shortId(row.task)} · ${appName(row.category)}`, found ? under(found.note) : null),
+    found ? el("span", { class: "pill" }, [found.step ? `Step ${found.step}` : null, found.sure ? "Sure" : "Not sure"]
+      .filter(Boolean).join(" · ")) : null);
+}
+// A pass's failed tasks by why they failed, each reason a closed section.
+function reasons(pass, failed) {
+  if (state.reviewsFailed) return [soft("The reasons could not be loaded.")];
+  if (state.reviews === null) return [soft("Loading…")];
+  const review = reviewFor(pass);
+  const folds = byReason(failed, review).map((g) => fold(`why-${pass.key}:${g.why || ""}`, g.why || "Not reviewed yet",
+    (body) => body.append(...g.tasks.map(reasonTask)), String(g.tasks.length)));
+  return partialNote(review) ? [...folds, note(partialNote(review))] : folds;
+}
 function failedFold(run, rows) {
-  const failed = rows.filter((t) => !t.cut_off && (!["success", "error"].includes(t.outcome) || (!run.parts && t.outcome === "error")));
+  const failed = failedTasks(run, rows);
   if (isUngraded(run) || hasNoScore(run) || !failed.length || scoreOf(run).broke) return null;
   return fold("failed", "Tasks that failed", (body) => {
-    const review = run.parts && reviewFor(run);
-    if (review) {
-      body.append(table("Why tasks failed", ["Why", "Tasks"], review.reasons.map((r) => [r.why, String(r.tasks)]), null, "why"));
-      if (review.partial) body.append(note(`From the review of the first ${plural(review.parts, "part")}.`));
-    }
+    if (run.parts) body.append(...reasons(run, failed));
     body.append(failedByApp(failed));
   }, String(failed.length));
 }
@@ -1766,7 +1805,7 @@ function render() {
   pending.length = 0;
   const view = tab === "cost" ? costView(page) : suite ? detailView(suite) : resultsView();
   document.getElementById("main").replaceChildren(...view.filter(Boolean));
-  for (const fill of pending.splice(0)) fill();
+  fillPending();
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
   window.scrollTo(0, y);
   document.getElementById("updated").textContent = footerText(tab);
@@ -1844,7 +1883,8 @@ async function main() {
       .catch((err) => { state.runCosts = new Map(); state.runCostsError = err.message; }).then(render),
     getJson("api/bill").catch((err) => ({ error: err.message })).then((d) => { state.bill = d; render(); }),
     getJson("data-files/osworld-list.json").then((d) => { state.osworldList = d; }).catch(() => {}).then(render),
-    getJson("data-files/run-reviews.json").then((d) => { state.reviews = d; }).catch(() => {}).then(render),
+    getJson("api/reviews").then((d) => { state.reviews = d.reviews || null; state.reviewsFailed = !state.reviews; })
+      .catch(() => { state.reviewsFailed = true; }).then(render),
     getJson("api/tasks").then((d) => { state.tasks = d.tasks || []; }).catch(() => { state.tasks = []; state.tasksFailed = true; }).then(render),
   ]);
 }

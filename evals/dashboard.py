@@ -1376,7 +1376,7 @@ def blob_uploader(token: str) -> Uploader:
 
 # The log of this command is public: only a task name of this shape is printed, and no stored text.
 _LOGGED_TASK_RE = re.compile(r"[A-Za-z0-9_]+/[A-Za-z0-9-]+")
-_MAY_SHOW_SECRET = "left out: may show a secret"
+_LEFT_OUT = "left out: may show a secret"
 
 
 def wrong_step_screens(run_dir: Path, step: int) -> tuple[list[tuple[str, Path]], str | None]:
@@ -1385,7 +1385,7 @@ def wrong_step_screens(run_dir: Path, step: int) -> tuple[list[tuple[str, Path]]
     Fails closed: without Operon, with an unreadable stored secret or without a step log nothing is shown."""
     export = _run_export()
     if export is None:
-        return [], _MAY_SHOW_SECRET
+        return [], _LEFT_OUT
     log = run_dir / "run.jsonl"
     try:
         if log.is_symlink() or not export.log_rows(run_dir):
@@ -1394,7 +1394,7 @@ def wrong_step_screens(run_dir: Path, step: int) -> tuple[list[tuple[str, Path]]
     except OSError:
         return [], "no step log"
     if hidden is None:
-        return [], _MAY_SHOW_SECRET
+        return [], _LEFT_OUT
     folder = run_dir / f"step_{step}"
     shots, why = [], f"no picture of step {step}"
     for when in ("before", "after"):
@@ -1403,7 +1403,7 @@ def wrong_step_screens(run_dir: Path, step: int) -> tuple[list[tuple[str, Path]]
         if folder.is_symlink() or path.is_symlink() or not path.is_file() or not _inside(path, run_dir):
             continue
         if export.screenshot_is_secret(step, when == "before", hidden):
-            why = _MAY_SHOW_SECRET
+            why = _LEFT_OUT
             continue
         shots.append((when, path))
     return shots, None if shots else why

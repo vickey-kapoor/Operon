@@ -259,8 +259,7 @@ Approve), `~/.operon` and a local `.env`.
   in `docs/`. The long lesson lists are in `docs/lessons/` and are searched, not loaded.
 - Vickey can make her own cloud sessions summarise themselves sooner by typing `/autocompact 250k` once in one of them; it is
   saved to her account. Project threads on claude.ai set their own, larger limit. No settings file is committed for this.
-- The `lookalike` agent runs on Sonnet; `triage` runs on Haiku; `scanner`, `lookalike`, `triage`,
-  `researcher` and `performance` start without `CLAUDE.md` (`omitClaudeMd`).
+- The `lookalike` agent runs on Sonnet; `scanner` and `lookalike` start without `CLAUDE.md` (`omitClaudeMd`).
 - One story per session; a finished session is not woken again, and CI or a review is checked once later rather than
   followed notice by notice (Vickey, 2026-12-26). Once a thread's PR is merged, the thread stops; a paid run or a follow-up
   gets a fresh thread with the facts it needs (Vickey, 2026-12-27). A docs-only PR skips the look-alike agent. The other habits are in
@@ -271,14 +270,13 @@ Approve), `~/.operon` and a local `.env`.
 not on her PC, mainly in the claude.ai project's threads (2026-12-27).
 The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (read when building a story) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
 and the broken-main rules; `docs/local-setup.md` is her install checklist for
-when she works in her own checkout on the PC. The pipeline agents are `scanner`, `coder`,
+when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 `verifier`, `lookalike` (finds other places doing the same thing as a change) and `reviewer` (Fable 5.2) under `.claude/agents/`. Project memory and
 `/mnt/project-files/` exist only in project threads; her own sessions do not have them.
 
 Names and roles (KAN-653). Helpers are started only when needed; none runs on standby.
 - Vickey: the Boss (no file). Max: the project chat, the manager (no file).
 - Finn (`scanner`), Cody (`coder`), Mira (`lookalike`), Vera (`verifier`), Rhea (`reviewer`).
-- Tara (`triage`, backlog sorter), Ravi (`researcher`), Sofia (`specwriter`), Penny (`performance`), Lana (`lander`, says if a PR is ready).
 - Project threads with `db_write` light each helper on the page "Operon agents at work" while it runs (pipeline skill, "Record who did what").
 
 ## Infrastructure

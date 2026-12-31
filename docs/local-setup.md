@@ -25,7 +25,7 @@ No secrets go in the repo: keys stay in `.env`, the Windows Credential Manager (
 ## 2. Claude Code in VS Code
 - [ ] Open `C:\Users\vicke\GitHub\Operon` and run `git pull` yourself (cloud sessions never touch it). Claude Code then
       reads `CLAUDE.md`, which points to the rules reference and this playbook (`docs/local-playbook.md`).
-- [ ] Check these load: the `pipeline` skill (`/pipeline <task>`), and the pipeline agents `scanner` (Haiku), `coder` (Sonnet),
+- [ ] Check these load: the `pipeline` skill (`/pipeline <task>`), and the agents `scanner` (Haiku), `coder` (Sonnet),
       `verifier` (Opus), `lookalike` (finds other places doing the same thing), `reviewer` (Fable 5.2). Ask Claude to list them if unsure.
 - [ ] Use the repo venv in every command: `.venv\Scripts\python.exe`. Set the fake key per terminal:
       `$env:GEMINI_API_KEY = "fake-test-key"` (any real key makes a run paid).

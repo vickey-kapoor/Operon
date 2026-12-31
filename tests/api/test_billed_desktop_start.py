@@ -363,8 +363,6 @@ async def test_a_stop_after_a_restart_loads_the_saved_run_into_the_driving_loops
     loop = SimpleNamespace(run_store=fresh, _cleanup_completed_run=cleaned, executor=None)
     monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: loop)
     monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop)
-    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", AsyncMock())
-    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", AsyncMock())
 
     assert (await routes.desktop_stop_run(StopRunRequest(run_id=run_id))).status is RunStatus.CANCELLED
     saved = await FileBackedRunStore(tmp_path / "runs", environment="desktop").get_run(run_id)
@@ -372,6 +370,8 @@ async def test_a_stop_after_a_restart_loads_the_saved_run_into_the_driving_loops
     cleaned.assert_awaited_once_with(run_id)
 
     # and the same through the front door, with another fresh driving store
+    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", AsyncMock())
+    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", AsyncMock())
     second = FileBackedRunStore(tmp_path / "runs", environment="desktop")
     await creator.set_status(run_id, RunStatus.RUNNING)  # (the creator's cached copy is already cancelled: no-op)
     other = FileBackedRunStore(tmp_path / "runs2", environment="desktop")
@@ -702,7 +702,8 @@ def _stub_driving_loop(monkeypatch, store):
     loop = SimpleNamespace(run_store=store, _cleanup_completed_run=cleaned, executor=None)
     monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: loop)
     monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop)
-    cancel_auto, cleanup = AsyncMock(), AsyncMock()
+    # The cleanup stub runs the real one: the desktop route shares it now (KAN-489).
+    cancel_auto, cleanup = AsyncMock(), AsyncMock(wraps=frontdoor._tasks.cleanup_cancelled_run)
     monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", cancel_auto)
     monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", cleanup)
     monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)

@@ -32,6 +32,7 @@ from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.screens import png, screen
 
 SAVE = RawControl("h-save", "button", "Save")
 DELETE = RawControl("h-del", "button", "Delete account")
@@ -79,6 +80,8 @@ def _loop(monkeypatch: pytest.MonkeyPatch, actions: list[AgentAction], backend: 
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.0)
 
     run_root = unique_artifact_dir("test-structure-loop")
+    shot = run_root / "f.png"  # a real picture: an approved action is compared with it (KAN-538)
+    shot.write_bytes(png(screen()))
     state = AgentState(run_id="run-1", intent="Tidy my profile", status=RunStatus.RUNNING)
     state.permission_mode = mode
 
@@ -104,7 +107,7 @@ def _loop(monkeypatch: pytest.MonkeyPatch, actions: list[AgentAction], backend: 
     executor = ToolExecutor(inner, (), structure_tools=True)
     loop = AgentLoop(
         capture_service=SimpleNamespace(
-            capture=AsyncMock(return_value=CaptureFrame(artifact_path="f.png", width=10, height=10, mime_type="image/png"))
+            capture=AsyncMock(return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png"))
         ),
         perception_service=SimpleNamespace(
             perceive=AsyncMock(

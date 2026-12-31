@@ -78,7 +78,7 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | 3b | `_planner_stage` | With `OPERON_SUBTASK_PLANNER` on, asks the planner model when due and queues the current subtask as a note |
 | 4 | `_perceive_stage` | `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation. Computer-use backends make the model call here and cache the decision |
 | 5 | `_decide_stage` | `policy_service.choose_action` (computer-use backends return the decision cached in perceive); `_apply_monitor_origin` (monitor origin) |
-| 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207). With `watch` the look is only recorded and the action runs (KAN-537) |
+| 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. An approved action on a changed screen is asked about again (KAN-538). With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207). With `watch` the look is only recorded and the action runs (KAN-537) |
 | 7 | `_execute_and_verify_stage` | `_execute_action` once (no retry), then `verifier_service.verify` and the change note |
 | 8 | `_recover_stage` | `recovery_manager.recover`, then `validate_benchmark_integrity`; progress tracking and `progress_trace.json` |
 | 9 | `_record_step_stage`, `_finish_step_stage` | Writes the `StepLog` to `run.jsonl`; sets SUCCEEDED, FAILED, RUNNING, CANCELLED or WAITING_FOR_USER; if a recovery decision names CONTEXT_RESET or SESSION_RESET, applies those side effects (ThinRecovery never chooses them; tests inject them); writes `step_timing.json`; on a terminal status writes `efficiency.json` |
@@ -173,6 +173,17 @@ in `api/runtime/loops.py:_loop_layers` for every backend (Gemini `computer_use` 
 The trust gate, file guard, coordinate-thrash pause, step budget, word-only stop and the pause after repeated cut-off replies stay. Advisory text (task
 note, secret names, change note) is allowed because it changes what the model sees, not its
 action.
+
+**A yes is tied to the screen (KAN-538).** A trust or confidence question, the model's own confirmation while its
+backend holds calls, or a page dialog (not one a tool call raised, which is never replayed), about an action on the screen (pointer and keyboard actions, uploads, `act_on_controls`) keeps the
+screenshot, a digest of the page address and, on Windows, the window in front. After a yes and just before the action
+runs, the loop takes one extra screenshot and compares all of them (`agent/perception/approved_screen.py`). One text
+caret does not count. A clock counts as unchanged only when both pictures read as a time (`perception/digits.py`) that
+moved on by the time that passed between them; a jump between two multiples of five minutes counts as a booked slot. An
+animation counts as unchanged only when it does not look like text (a ring, or solid blobs), so a count-up counts. A
+change, or a screen that cannot be compared (also: no saved screen, or an address or window known on one side only),
+asks again with the new picture; after two repeats the run pauses with nothing to approve. The loop never moves or
+retries the action.
 
 **Page dialogs (KAN-172).** A JavaScript `alert` is accepted and its text kept. A `confirm`,
 `prompt` or `beforeunload` dialog is a question for the person, so the browser executor cancels

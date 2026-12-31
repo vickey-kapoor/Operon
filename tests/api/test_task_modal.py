@@ -59,7 +59,7 @@ async def test_schedule_auto_run_deduplicates_active_task(monkeypatch: pytest.Mo
     tasks.current_runtime().forget_run("run-dedupe")
     release = asyncio.Event()
 
-    async def fake_auto_run(_loop, _run_id: str, _max_steps: int) -> None:
+    async def fake_auto_run(_loop, _run_id: str) -> None:
         await release.wait()
 
     monkeypatch.setattr(tasks, "auto_run_loop", fake_auto_run)
@@ -81,7 +81,7 @@ async def test_schedule_auto_run_removes_completed_task(monkeypatch: pytest.Monk
 
     tasks.current_runtime().forget_run("run-complete")
 
-    async def fake_auto_run(_loop, _run_id: str, _max_steps: int) -> None:
+    async def fake_auto_run(_loop, _run_id: str) -> None:
         return None
 
     monkeypatch.setattr(tasks, "auto_run_loop", fake_auto_run)
@@ -159,7 +159,7 @@ def test_stop_current_run_before_new_task(client: TestClient) -> None:
 
     with (
         patch("operon.api.routes.browser.get_agent_loop") as mock_loop,
-        patch("operon.api.routes.browser.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
+        patch("operon.api.runtime.tasks.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
     ):
         store = mock_loop.return_value.run_store
         store.get_run = AsyncMock(return_value=running)
@@ -190,7 +190,7 @@ def test_stop_run_by_path_cleanup_failure_still_returns_cancelled(client: TestCl
 
     with (
         patch("operon.api.routes.browser.get_agent_loop") as mock_loop,
-        patch("operon.api.routes.browser.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
+        patch("operon.api.runtime.tasks.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
     ):
         store = mock_loop.return_value.run_store
         store.get_run = AsyncMock(return_value=running)
@@ -219,7 +219,7 @@ def test_stop_run_by_body_cleans_up_cancelled_run(client: TestClient) -> None:
 
     with (
         patch("operon.api.routes.browser.get_agent_loop") as mock_loop,
-        patch("operon.api.routes.browser.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
+        patch("operon.api.runtime.tasks.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
     ):
         store = mock_loop.return_value.run_store
         store.get_run = AsyncMock(return_value=running)
@@ -254,7 +254,7 @@ def test_stop_run_by_path_already_done_is_noop(client: TestClient) -> None:
 
     with (
         patch("operon.api.routes.browser.get_agent_loop") as mock_loop,
-        patch("operon.api.routes.browser.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
+        patch("operon.api.runtime.tasks.cancel_auto_run", new_callable=AsyncMock) as mock_cancel,
     ):
         store = mock_loop.return_value.run_store
         store.get_run = AsyncMock(return_value=done)

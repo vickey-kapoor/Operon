@@ -222,7 +222,8 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse, start: St
 
     ``start`` is the run before this step. A step that ended early (a perception failure, a stop, the step limit)
     leaves the count as it was: its event is bare, never the earlier step's action again. A call that found the run
-    already paused or ended sends no pause or completion event."""
+    already paused or ended sends no pause or completion event. A cancelled run is never announced here: a step
+    never cancels a run, the stop that did announces it (``tasks.stop_run``)."""
     saved = await _saved_step(loop, response) if response.step_count > start.steps else (None, None)
     step_event = _build_step_event(response, *saved)
     _ws_stream.publish_event(step_event)
@@ -240,7 +241,7 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse, start: St
             "rationale": step_event.get("rationale"),
         })
 
-    if start.live and response.status in _TERMINAL:
+    if start.live and response.status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
         publish_run_completed(response.run_id, response.status)
 
 

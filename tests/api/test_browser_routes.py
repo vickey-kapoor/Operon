@@ -164,8 +164,8 @@ def test_stop_by_id_cancels_an_active_run(client: TestClient) -> None:
     loop = _loop_with_run(RunStatus.RUNNING)
     with (
         patch(f"{ROUTES}.get_agent_loop", return_value=loop),
-        patch(f"{ROUTES}.cancel_auto_run", new=AsyncMock()) as cancel,
-        patch(f"{ROUTES}.cleanup_cancelled_run", new=AsyncMock()) as cleanup,
+        patch("operon.api.runtime.tasks.cancel_auto_run", new=AsyncMock()) as cancel,
+        patch("operon.api.runtime.tasks.cleanup_cancelled_run", new=AsyncMock()) as cleanup,
     ):
         resp = client.post("/run/run-1/stop")
 
@@ -178,8 +178,8 @@ def test_stop_by_id_is_idempotent_on_a_finished_run(client: TestClient) -> None:
     loop = _loop_with_run(RunStatus.SUCCEEDED)
     with (
         patch(f"{ROUTES}.get_agent_loop", return_value=loop),
-        patch(f"{ROUTES}.cancel_auto_run", new=AsyncMock()) as cancel,
-        patch(f"{ROUTES}.cleanup_cancelled_run", new=AsyncMock()),
+        patch("operon.api.runtime.tasks.cancel_auto_run", new=AsyncMock()) as cancel,
+        patch("operon.api.runtime.tasks.cleanup_cancelled_run", new=AsyncMock()),
     ):
         resp = client.post("/run/run-1/stop")
 

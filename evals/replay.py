@@ -846,12 +846,14 @@ class ReplayExecutor:
         self._outcomes = list(outcomes or [])
         self._gate_urls = list(gate_urls or [])
         self._n = 0
+        # The shade of the last captured screen while nothing has run since; None after an action.
+        self._seen: int | None = None
 
-    def _frame(self) -> str:
+    def _frame(self, shade: int | None = None) -> str:
         self._n += 1
         path = self.frames_dir / f"frame_{self._n}.png"
         # A different shade each time, so screen-diff checks see a change.
-        Image.new("RGB", (self.width, self.height), (self._n * 37 % 256, 90, 120)).save(path)
+        Image.new("RGB", (self.width, self.height), ((shade or self._n) * 37 % 256, 90, 120)).save(path)
         return str(path)
 
     async def capture(self):
@@ -859,13 +861,18 @@ class ReplayExecutor:
 
         # The monitor the real run captured for the step about to run.
         left, top = (self._outcomes[0].get("monitor_origin") or [0, 0]) if self._outcomes else (0, 0)
-        return CaptureFrame(artifact_path=self._frame(), width=self.width, height=self.height,
+        # A step that only paused ran nothing, so the next one sees the same screen: the recording holds no pixels,
+        # and an approved action must not read them as changed (KAN-538).
+        if self._seen is None:
+            self._seen = self._n + 1
+        return CaptureFrame(artifact_path=self._frame(self._seen), width=self.width, height=self.height,
                             monitor_left=int(left), monitor_top=int(top))
 
     async def execute(self, action):
         from operon.models.execution import ExecutedAction, ToolOutput
 
         self.actions.append(action)
+        self._seen = None
         outcome = self._outcomes.pop(0) if self._outcomes else {}
         progress = {name: outcome.get(name) for name in _PROGRESS_FIELDS}  # None in older recordings
         # Which tools worked, as the done check reads them (KAN-448); None in older recordings.
@@ -888,6 +895,9 @@ class ReplayExecutor:
 
     async def get_current_url(self) -> str | None:
         return None
+
+    async def screen_address(self, run_id: str) -> str | None:
+        return None  # the loop's own read (KAN-538): it must not use up the gate's recorded pages
 
     async def current_url_for_run(self, run_id: str) -> str | None:
         return self._gate_urls.pop(0) if self._gate_urls else None

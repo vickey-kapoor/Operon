@@ -7,6 +7,7 @@ import logging
 
 from operon.agent.loop import AgentLoop
 from operon.api import ws_stream as _ws_stream
+from operon.api.runtime import loops as _loops
 from operon.api.runtime.events import (
     StepStart,
     fail_saved_run,
@@ -18,9 +19,11 @@ from operon.api.runtime.loops import release_parallel_run
 from operon.core.run_logging import run_log_scope, run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus, StepRequest
+from operon.models.state import AgentState
 
 logger = logging.getLogger(__name__)
 
+_ENDED = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
 
 
 def auto_run_task(run_id: str) -> asyncio.Task | None:
@@ -48,6 +51,27 @@ async def cleanup_cancelled_run(loop: AgentLoop, run_id: str) -> None:
         logger.warning("cleanup after cancellation failed for %s: %s", run_id, exc)
 
 
+async def stop_run(loop: AgentLoop | _loops._StoredDesktopRuns, run_id: str) -> AgentState:
+    """Cancel a run and tell the live view once. Every stop path goes through here (KAN-489).
+
+    A run that already ended, also while the caller waited, is returned untouched with no event."""
+    with run_scope_for_store(loop.run_store, run_id):  # KAN-257
+        record = await loop.run_store.get_run(run_id)
+        if record is None:
+            raise ValueError(f"Run {run_id!r} not found")
+        if record.status in _ENDED:
+            return record
+        if isinstance(loop, _loops._StoredDesktopRuns):
+            # Saved by an earlier process and nothing started here: stop it from the saved run alone.
+            record = await _loops.stop_saved_run(loop.run_store, record)
+        else:
+            record = await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
+            await cancel_auto_run(run_id)
+            await cleanup_cancelled_run(loop, run_id)
+    publish_run_completed(run_id, record.status)
+    return record
+
+
 def _auto_run_done_callback(run_id: str, loop: AgentLoop | None = None):
     def _callback(task: asyncio.Task) -> None:
         _clear_auto_run_task(run_id, task)
@@ -72,7 +96,7 @@ def schedule_auto_run(loop: AgentLoop, run_id: str, max_steps: int) -> asyncio.T
             return existing
         context.auto_run_task = None
 
-    task = asyncio.create_task(auto_run_loop(loop, run_id, max_steps))
+    task = asyncio.create_task(auto_run_loop(loop, run_id))
     context.auto_run_task = task
     task.add_done_callback(_auto_run_done_callback(run_id, loop))
     logger.info("[loop] run %s auto-run scheduled (max_steps=%d)", run_id, max_steps)
@@ -142,14 +166,14 @@ async def cancel_auto_run(run_id: str) -> None:
         logger.warning("[loop] run %s auto-run cancellation surfaced error: %s", run_id, exc)
 
 
-async def auto_run_loop(loop: AgentLoop, run_id: str, max_steps: int) -> None:
-    """Fire-and-forget step loop: runs until terminal state or max_steps."""
+async def auto_run_loop(loop: AgentLoop, run_id: str) -> None:
+    """Fire-and-forget step loop: runs until a terminal state or a pause (a step ends a run at its limit)."""
     # KAN-257: this task's log lines (and the ones it makes below it) carry the run id.
     with run_log_scope(run_id, getattr(loop, "_run_dir", lambda _id: None)(run_id)):
-        await _auto_run_steps(loop, run_id, max_steps)
+        await _auto_run_steps(loop, run_id)
 
 
-async def _auto_run_steps(loop: AgentLoop, run_id: str, max_steps: int) -> None:
+async def _auto_run_steps(loop: AgentLoop, run_id: str) -> None:
     logger.info("[loop] starting run %s", run_id)
     while True:
         state = await loop.run_store.get_run(run_id)
@@ -166,16 +190,6 @@ async def _auto_run_steps(loop: AgentLoop, run_id: str, max_steps: int) -> None:
             logger.info("[loop] run %s terminal: %s", run_id, state.status.value)
             if state.status is not RunStatus.WAITING_FOR_USER:  # a pause resumes later
                 current_runtime().finish_run(run_id)
-            break
-        if state.step_count >= max_steps:
-            logger.warning("[loop] run %s hit max_steps=%d; stopping", run_id, max_steps)
-            await loop.fail_for_max_steps(state)
-            publish_run_completed(run_id, RunStatus.FAILED)
-            try:
-                await loop._cleanup_completed_run(run_id)
-            except Exception as exc:
-                logger.warning("[loop] cleanup after max_steps failed: %s", exc)
-            current_runtime().finish_run(run_id)
             break
         logger.info("[loop] run %s entering step %d", run_id, state.step_count + 1)
         start = StepStart()

@@ -22,6 +22,7 @@ from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.screens import png, screen
 
 PURCHASE = AgentAction(action_type=ActionType.TYPE, text="purchase now", target_element_id="buy")
 
@@ -39,6 +40,8 @@ def _loop(monkeypatch: pytest.MonkeyPatch, actions: list[AgentAction]) -> tuple[
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.0)
 
     run_root = unique_artifact_dir("test-gate-resume")
+    shot = run_root / "f.png"  # a real picture: an approved action is compared with it (KAN-538)
+    shot.write_bytes(png(screen()))
     state = AgentState(run_id="run-1", intent="Buy the item", status=RunStatus.RUNNING)
 
     async def set_status(_run_id: str, status: RunStatus) -> AgentState:
@@ -62,7 +65,7 @@ def _loop(monkeypatch: pytest.MonkeyPatch, actions: list[AgentAction]) -> tuple[
     execute = AsyncMock(side_effect=lambda action: ExecutedAction(action=action, success=True, detail="ok"))
     loop = AgentLoop(
         capture_service=SimpleNamespace(
-            capture=AsyncMock(return_value=CaptureFrame(artifact_path="f.png", width=10, height=10, mime_type="image/png"))
+            capture=AsyncMock(return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png"))
         ),
         perception_service=SimpleNamespace(
             perceive=AsyncMock(

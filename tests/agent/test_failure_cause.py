@@ -391,9 +391,9 @@ async def test_the_auto_run_step_budget_records_max_steps(tmp_path, monkeypatch)
     monkeypatch.setattr(tasks, "publish_step_outcome", AsyncMock())
     monkeypatch.setattr(tasks, "release_parallel_run", AsyncMock())
     loop, run_store = _model_loop(tmp_path, [chat_reply(tool_calls=[tool_call("wait", seconds=1)])])
-    run = await loop.start_run(RunTaskRequest(intent="Open the Products page", max_steps=10))
+    run = await loop.start_run(RunTaskRequest(intent="Open the Products page", max_steps=1))
 
-    await tasks.auto_run_loop(loop, run.run_id, max_steps=1)
+    await tasks.auto_run_loop(loop, run.run_id)
 
     state = await run_store.get_run(run.run_id)
     assert state is not None

@@ -55,7 +55,6 @@ from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.answer_text import plain_answer, safe_to_unmark
 from operon.core.paths import safe_run_dir
-from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import (
     clean_text,
@@ -1193,21 +1192,11 @@ async def stop(run_id: str, *, by_person: bool = False) -> dict[str, Any]:
     loop, record = await _require_run(
         run_id, drive_if=lambda r: r.status not in TERMINAL and not _loops.nothing_started_here(),
         check_environment=False, wait_for_start=True)
-    was_live = record.status not in TERMINAL
-    if was_live:
-        record.stopped_by_person = by_person  # saved by the write below
-    if was_live and isinstance(loop, _loops._StoredDesktopRuns):
-        # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
-        with run_scope_for_store(loop.run_store, run_id):  # KAN-257
-            await _loops.stop_saved_run(loop.run_store, record)
-        await bg_writer.flush()  # run_status reads the saved file: let the write land first
-    elif was_live:
-        with run_scope_for_store(loop.run_store, run_id):  # KAN-257
-            await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
-            await _tasks.cancel_auto_run(run_id)
-            await _tasks.cleanup_cancelled_run(loop, run_id)
-    if was_live:
-        _ws_stream.publish_event({"type": "run_completed", "run_id": run_id, "status": "cancelled"})
+    if record.status not in TERMINAL:
+        record.stopped_by_person = by_person  # saved by the stop's write
+        await _tasks.stop_run(loop, run_id)
+        if isinstance(loop, _loops._StoredDesktopRuns):
+            await bg_writer.flush()  # run_status reads the saved file: let the write land first
     return await run_status(run_id)
 
 

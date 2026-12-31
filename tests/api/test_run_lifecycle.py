@@ -77,7 +77,7 @@ async def test_auto_run_publishes_step_and_completion_events(tmp_path, events) -
     loop = _FakeLoop(_FakeStore(tmp_path), [RunStatus.RUNNING, RunStatus.SUCCEEDED])
     ws_stream.set_active_run("run-1")
 
-    await tasks.auto_run_loop(loop, "run-1", max_steps=10)
+    await tasks.auto_run_loop(loop, "run-1")
 
     assert [e["type"] for e in events] == ["step", "step", "run_completed"]
     assert events[-1]["status"] == "succeeded"
@@ -87,7 +87,7 @@ async def test_auto_run_publishes_step_and_completion_events(tmp_path, events) -
 async def test_auto_run_publishes_hitl_required_when_run_pauses(tmp_path, events) -> None:
     loop = _FakeLoop(_FakeStore(tmp_path), [RunStatus.WAITING_FOR_USER])
 
-    await tasks.auto_run_loop(loop, "run-1", max_steps=10)
+    await tasks.auto_run_loop(loop, "run-1")
 
     hitl = [e for e in events if e["type"] == "hitl_required"]
     assert len(hitl) == 1
@@ -98,7 +98,7 @@ async def test_auto_run_marks_run_failed_when_step_crashes(tmp_path, events) -> 
     store = _FakeStore(tmp_path)
     loop = _FakeLoop(store, [RuntimeError("model exploded")])
 
-    await tasks.auto_run_loop(loop, "run-1", max_steps=10)  # must not raise
+    await tasks.auto_run_loop(loop, "run-1")  # must not raise
 
     assert store.state.status is RunStatus.FAILED
     assert events[-1] == {"type": "run_completed", "run_id": "run-1", "status": "failed"}

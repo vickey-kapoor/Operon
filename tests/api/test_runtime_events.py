@@ -340,7 +340,7 @@ async def test_a_real_step_that_fails_early_does_not_repeat_the_last_action(monk
     perceive = loop.perception_service.perceive
     perceive.side_effect = [perceive.return_value, RuntimeError("no screen")]
 
-    await tasks.auto_run_loop(loop, run_id, 5)
+    await tasks.auto_run_loop(loop, run_id)
 
     assert [e["type"] for e in published] == ["action_intent", "step", "step", "run_completed"]
     assert published[2] == {"type": "step", "run_id": run_id, "step": 1, "status": "failed"}

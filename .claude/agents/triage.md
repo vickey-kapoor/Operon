@@ -1,7 +1,8 @@
 ---
 name: triage
 description: Tara, the backlog sorter. Call her on demand to sort bugs and ideas (not a standing agent). Only reports.
-model: sonnet
+model: haiku
+omitClaudeMd: true
 tools: Read, Grep, Glob, Bash
 ---
 

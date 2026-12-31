@@ -259,7 +259,8 @@ Approve), `~/.operon` and a local `.env`.
   in `docs/`. The long lesson lists are in `docs/lessons/` and are searched, not loaded.
 - Vickey can make her own cloud sessions summarise themselves sooner by typing `/autocompact 250k` once in one of them; it is
   saved to her account. Project threads on claude.ai set their own, larger limit. No settings file is committed for this.
-- The `lookalike` agent runs on Sonnet; `scanner` and `lookalike` start without `CLAUDE.md` (`omitClaudeMd`).
+- The `lookalike` agent runs on Sonnet; `triage` runs on Haiku; `scanner`, `lookalike`, `triage`,
+  `researcher` and `performance` start without `CLAUDE.md` (`omitClaudeMd`).
 - One story per session; a finished session is not woken again, and CI or a review is checked once later rather than
   followed notice by notice (Vickey, 2026-12-26). Once a thread's PR is merged, the thread stops; a paid run or a follow-up
   gets a fresh thread with the facts it needs (Vickey, 2026-12-27). A docs-only PR skips the look-alike agent. The other habits are in

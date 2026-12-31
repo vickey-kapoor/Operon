@@ -2,6 +2,7 @@
 name: researcher
 description: Ravi, the researcher. Call him on demand to look things up and compare options (not a standing agent).
 model: sonnet
+omitClaudeMd: true
 tools: Read, Grep, Glob, WebSearch, WebFetch
 ---
 

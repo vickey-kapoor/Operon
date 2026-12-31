@@ -41,6 +41,22 @@ def test_new_helper_has_its_name_and_tools(name: str) -> None:
     assert not tools & {"Edit", "Write", "NotebookEdit"}
 
 
+@pytest.mark.parametrize(
+    ("name", "model", "omits"),
+    [
+        ("triage", "haiku", "true"),
+        ("researcher", "sonnet", "true"),
+        ("performance", "sonnet", "true"),
+        ("specwriter", "opus", None),
+        ("lander", "sonnet", None),
+    ],
+)
+def test_new_helper_has_its_cost_settings(name: str, model: str, omits: str | None) -> None:
+    fm, _ = _read(name)
+    assert fm["model"] == model
+    assert fm.get("omitClaudeMd") == omits
+
+
 def test_lander_never_merges() -> None:
     assert "You never merge" in _read("lander")[1]
 

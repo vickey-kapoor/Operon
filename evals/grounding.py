@@ -66,6 +66,7 @@ from evals.bench_runner import (
     call_usage,
     checkout_version,
     current_gemini_model,
+    error_text,
     known_cost_text,
     lost_stop,
     lost_words,
@@ -530,7 +531,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         detail = f"{decision.action.action_type.value}: {(decision.rationale or '')[:160]}"
         outcome, distance = score_sample(sample, decision)
     except Exception as exc:  # one broken sample must not end the run
-        outcome, distance, detail = "error", None, f"{type(exc).__name__}: {exc}"[:300]
+        outcome, distance, detail = "error", None, error_text(exc)
         if usage is None and backend is not None:  # a failed call may still have spent (KAN-543)
             failed = getattr(backend.latest_debug_artifacts(), "usage", None)
             usage = failed if getattr(failed, "lost_calls", None) is not None else None

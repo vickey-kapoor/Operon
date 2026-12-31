@@ -44,7 +44,7 @@ async def test_pause_message_pauses_the_active_run(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(current_runtime().stream, "active_loop", None)
     monkeypatch.setattr(ws_stream, "publish_event", events.append)
 
-    await ws_stream._handle_control({"type": "pause"})
+    await ws_stream._handle_control({"type": "pause", "run_id": "run-1"})
 
     loop.pause_run.assert_awaited_once_with("run-1")
-    assert events == [{"type": "control_ack", "action": "pause", "status": "waiting_for_user"}]
+    assert events == [{"type": "control_ack", "action": "pause", "run_id": "run-1", "status": "waiting_for_user"}]

@@ -1831,7 +1831,7 @@
   }
 
   // ---- run page ----
-  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null,
+  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null, takes: 0,
     frame: null, frameAt: 0, shownFrame: false, stepNo: 0, stepAt: 0 };
   // KAN-582: the step the person picked (its key), and where they last clicked while in control.
   var view = { picked: null, you: null };
@@ -1893,8 +1893,11 @@
   }
 
   function poll(id, token) {
+    var takes = live.takes; // how often another run had taken the screen when this was asked
     api("/app/api/runs/" + encodeURIComponent(id)).then(function (run) {
       if (runPoll !== token) return;
+      // KAN-490: the run is on screen again. An answer older than the last take does not count.
+      if (run.live_view && live.takes === takes) live.taken = null;
       renderRun(run);
       if (!run.done) scheduleNextPoll(id, token, 1500);
     }).catch(function (e) {
@@ -4141,15 +4144,16 @@
       live.ws = ws;
       ws.onmessage = function (ev) {
         if (typeof ev.data === "string") {
-          // The stream carries one run's frames at a time. Once another run starts, stop showing this
+          // The stream carries one run's frames at a time. Once another run takes the screen, stop showing this
           // socket and fall back to the selected run's own screenshots (the status poll sets that up).
           var msg = null;
           try { msg = JSON.parse(ev.data); } catch (e) { /* not JSON: a step event the log shows */ }
-          if (msg && msg.type === "run_started" && msg.run_id) {
+          if (msg && (msg.type === "run_started" || msg.type === "run_on_screen") && msg.run_id) {
             if (msg.run_id === runId) {
               live.taken = null;
             } else {
               live.taken = runId;
+              live.takes = (live.takes || 0) + 1;
               closeLive();
               clearImage();
               if (lastRun && currentRunId === runId) updateLiveView(Object.assign({}, lastRun, { live_view: false }));

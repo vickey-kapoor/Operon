@@ -27,7 +27,7 @@ const timers = new Map();
 let nextTimer = 1;
 const pending = [];
 const ctx = {
-  currentRunId: "r1", pollTimer: null, runPoll: {}, renders: 0, fetches: 0,
+  currentRunId: "r1", pollTimer: null, runPoll: {}, renders: 0, fetches: 0, live: {},
   api() { ctx.fetches++; return new Promise((res) => pending.push(res)); },
   renderRun() { ctx.renders++; },
   setPill() {}, showLiveNote() {},

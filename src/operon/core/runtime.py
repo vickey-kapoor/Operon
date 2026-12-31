@@ -101,6 +101,8 @@ class StreamState:
     # The run on screen now, and the loop (browser or desktop) that owns it.
     active_run_id: str | None = None
     active_loop: Any = None
+    # Each run that has been on screen and has not ended, with its loop (KAN-490).
+    loops: dict[str, Any] = field(default_factory=dict)
     # The CDP-attached browser manager (command-center path), if one is connected.
     browser_manager: Any = None
 

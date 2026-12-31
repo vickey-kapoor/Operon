@@ -40,6 +40,7 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    cut_text,
     desktop_env,
     pick_tasks,
     read_model_id,
@@ -382,7 +383,7 @@ def _execute(url: str, command: list[str], transport: Any = None) -> dict[str, A
     response.raise_for_status()
     reply = response.json()
     if not isinstance(reply, dict) or reply.get("status") == "error" or reply.get("returncode", 0) != 0:
-        raise RuntimeError(f"a command failed on the VM: {str(reply)[:200]}")
+        raise RuntimeError(f"a command failed on the VM: {cut_text(str(reply), 200)}")
     return reply
 
 

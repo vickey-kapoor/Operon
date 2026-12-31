@@ -135,6 +135,86 @@ _KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_RO
                                              "browser": {"OPERON_BROWSER_ALLOW_PRIVATE": "true"}}
 
 
+# Saved and printed error texts (KAN-504): the masker matches whole values, so the text is masked before it is cut.
+_WITHHELD = "(withheld: the secrets could not be read to mask this text)"  # secret_text.WITHHELD; a test checks it
+# Operon's secret settings (core.settings.SECRET_VARIABLES; a test checks it), for a runner without Operon.
+_MASKED_SETTINGS = (
+    "ANTHROPIC_API_KEY", "API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "OPENAI_API_KEY",
+    "OPENWEIGHT_API_KEY", "OPERON_BROWSER_EXTRA_HEADERS", "OPERON_PHONE_NOTIFY_URL",
+)
+
+
+def _secret_text() -> Any:
+    """``operon.core.secret_text``, or None. The dashboard import job has no Operon install (only the database driver),
+    but that module imports only the standard library at load time, so it is loaded by file path when the package is
+    not importable."""
+    try:
+        from operon.core import secret_text
+    except ImportError:
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "src" / "operon" / "core" / "secret_text.py"
+        spec = importlib.util.spec_from_file_location("_operon_secret_text", path)
+        if spec is None or spec.loader is None:
+            return None
+        try:
+            secret_text = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(secret_text)
+        except (OSError, ImportError, SyntaxError):
+            return None
+    return secret_text
+
+
+def _environ_values() -> list[str]:
+    """The masked settings' values in this process, also stripped and as comma-separated parts, and each extra
+    browser header's value on its own."""
+    values: list[str] = []
+    for name in _MASKED_SETTINGS:
+        if raw := os.environ.get(name, ""):
+            values.append(raw)
+            parts = (raw.strip(), *(part.strip() for part in raw.split(",")))
+            values += [part for part in parts if part != raw and len(part) >= 6]  # a short part masks ordinary text
+    # The headers are a JSON object; as core.secret_text does, mask each value, decoded (KAN-496).
+    headers: Any = None
+    with contextlib.suppress(ValueError, RecursionError):  # not JSON: only the raw value and its parts
+        headers = json.loads(os.environ.get("OPERON_BROWSER_EXTRA_HEADERS", ""))
+    if isinstance(headers, dict):
+        for value in headers.values():
+            if isinstance(value, str):
+                values += [form for form in (value, value.strip()) if len(form) >= 6]
+    return values
+
+
+def _masked(text: str) -> str:
+    try:
+        from operon.core.secret_text import saved_text
+    except ImportError:
+        module = _secret_text()
+        if module is None:
+            return _WITHHELD
+        return str(module.clean_text(text, module.build_needles(_environ_values())))
+    return saved_text(text)
+
+
+def cut_text(text: str, limit: int, *, tail: bool = False) -> str:
+    """The first ``limit`` characters (the last, with ``tail``) of ``text`` after ALL of it is masked: stored and
+    configured secrets and secret shapes. Never raises; if it cannot be masked, it is withheld."""
+    try:
+        masked = _masked(text)
+    except Exception:  # fail closed: callers are except handlers, and the raw text must not get out
+        masked = _WITHHELD
+    return masked[-limit:] if tail else masked[:limit]
+
+
+def error_text(exc: BaseException, limit: int = 300) -> str:
+    """``"TypeName: message"`` masked and cut to ``limit``. The type name stays when the message is withheld."""
+    try:
+        message = cut_text(str(exc), limit)
+    except Exception:  # an exception whose str() raises
+        message = _WITHHELD
+    return f"{type(exc).__name__}: {message}"[:limit]
+
+
 def current_gemini_model(name: str) -> str:
     """The model a run asking for ``name`` really gets (KAN-510). Every runner applies it where it reads its model
     argument, so the environment, the report's model id and label, and the default-model checks name that model."""
@@ -1373,7 +1453,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             operon_s = spent_s
         elif phase == "evaluate":
             grade_s = spent_s
-        error = f"{type(exc).__name__}: {exc}"[:300]
+        error = error_text(exc)
         note = f"{phase} error: {error}"
         score = 0.0
         if ran and not log:
@@ -1603,7 +1683,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                 try:
                     result = run_task(env, task, runs_root=runs_root, logs_dir=str(out / f"{spec.prog}-logs"))
                 except Exception as exc:  # keep going with the next task
-                    error = f"{type(exc).__name__}: {exc}"[:300]
+                    error = error_text(exc)
                     result = error_result(task, f"setup error: {error}", error,
                                           seconds=round(time.monotonic() - started))
                     result["timing"] = task_timing(None, [], started=wall, setup_s=time.monotonic() - started,

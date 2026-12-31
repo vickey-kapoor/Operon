@@ -1,0 +1,131 @@
+"""KAN-356 in a real Chromium: a page on 127.0.0.1, and every way to reach it from a public page, is refused
+unless OPERON_BROWSER_ALLOW_PRIVATE is on. The "public" site is a local server: its name resolves to a public
+address by patch, and the guard proxy's dial to that address is pointed back at it."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from operon.browser import guard_proxy
+from operon.core import addresses
+from operon.executor.browser_native import NativeBrowserExecutor
+from operon.models.policy import ActionType, AgentAction
+
+PUBLIC_IP = "93.184.216.34"
+
+
+@pytest.fixture
+def server(chromium):
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            port = self.server.server_address[1]
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port}/secret")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"<title>secret</title>SECRET"
+            if self.path == "/public":
+                body = (f'<title>public</title><img src="http://127.0.0.1:{port}/from-img">'
+                        f'<script>fetch("http://localhost:{port}/from-fetch").catch(()=>{{}});'
+                        f'new WebSocket("ws://127.0.0.1:{port}/from-socket")</script>').encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield httpd.server_address[1], hits
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.fixture
+def public_name(monkeypatch):
+    real_resolve, real_open = addresses.resolve, guard_proxy._open
+
+    async def resolve(host, port):
+        return [PUBLIC_IP] if host == "public.test" else await real_resolve(host, port)
+
+    async def dial(host, port, *, tls=False):
+        return await real_open("127.0.0.1" if host == PUBLIC_IP else host, port, tls=tls)
+
+    monkeypatch.setattr(addresses, "resolve", resolve)
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {})
+
+
+async def _open(tmp_path, url: str) -> tuple[str, str]:
+    """Load ``url`` the way a redirect or a link does (no NAVIGATE check); returns (final url, page text)."""
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-private")
+    try:
+        page = await executor._current_page()
+        try:
+            await page.goto(url)
+            await asyncio.sleep(1.0)  # the page's own image, fetch and socket
+            return page.url, await page.content()
+        except Exception as exc:
+            return "", str(exc)
+    finally:
+        await executor.aclose_run("run-private")
+        await executor.aclose()
+
+
+@pytest.mark.parametrize("path", ["/secret", "/redirect"])
+async def test_a_loopback_page_and_a_redirect_to_it_load_only_with_the_setting(
+    server, public_name, tmp_path, monkeypatch, path
+):
+    port, hits = server
+    url = f"http://127.0.0.1:{port}{path}" if path == "/secret" else f"http://public.test:{port}{path}"
+
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    _, text = await _open(tmp_path, url)
+    assert "OPERON_BROWSER_ALLOW_PRIVATE" in text and "SECRET" not in text
+    assert "/secret" not in hits
+
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    final, text = await _open(tmp_path, url)
+    assert final.endswith("/secret") and "SECRET" in text
+
+
+async def test_a_public_pages_own_requests_cannot_reach_loopback(server, public_name, tmp_path, monkeypatch):
+    port, hits = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    _, text = await _open(tmp_path, f"http://public.test:{port}/public")
+    assert "<title>public</title>" in text
+    assert [h for h in hits if h.startswith("/from-")] == []
+
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    await _open(tmp_path, f"http://public.test:{port}/public")
+    assert {"/from-img", "/from-fetch", "/from-socket"} <= set(hits)
+
+
+async def test_navigate_says_why(server, tmp_path, monkeypatch):
+    port, hits = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-private")
+    try:
+        result = await executor.execute(
+            AgentAction(action_type=ActionType.NAVIGATE, url=f"http://127.0.0.1:{port}/secret")
+        )
+    finally:
+        await executor.aclose_run("run-private")
+        await executor.aclose()
+    assert not result.success and "OPERON_BROWSER_ALLOW_PRIVATE" in result.detail and hits == []

@@ -6,10 +6,11 @@ arriving, do they keep arriving during a takeover (``/takeover``, ``/input``,
 ``/handback``), and does the run end with a report (``/report``). A ``result.json``
 lands in ``--out``.
 
-Needs a running API with a real GEMINI_API_KEY and ``OPERON_BROWSER_PROFILE=off`` (KAN-573) and no
+Needs a running API with a real GEMINI_API_KEY and ``OPERON_BROWSER_PROFILE=off`` (KAN-573),
+``OPERON_BROWSER_ALLOW_PRIVATE=true`` (the site is on 127.0.0.1, KAN-356) and no
 ``OPERON_STUCK_MODEL`` (KAN-574); it spends a few cents of model calls::
 
-    API_KEYS=check-key OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --port 8080 &
+    API_KEYS=check-key OPERON_BROWSER_PROFILE=off OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --port 8080 &
     .venv/bin/python -m evals.live_view_check --key check-key
 """
 

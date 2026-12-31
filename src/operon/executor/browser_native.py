@@ -38,8 +38,10 @@ from operon.agent.perception.screen_diff import (
 from operon.agent.perception.settle import frame_signature
 from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure.backend import StructureBackend
+from operon.browser.guard_proxy import GuardProxy
 from operon.browser.keys import normalize_key
 from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
+from operon.core.addresses import browser_url_refusal
 from operon.core.held_keys import (
     held_key_playwright,
     held_key_refusal,
@@ -83,9 +85,18 @@ from operon.models.execution import (
 from operon.models.policy import ActionType, AgentAction
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, BrowserContext, Page, Playwright
+    from playwright.async_api import (
+        Browser,
+        BrowserContext,
+        Page,
+        Playwright,
+        ProxySettings,
+    )
 
 logger = logging.getLogger(__name__)
+
+# KAN-356: WebRTC would otherwise send UDP around the guard proxy.
+_WEBRTC_ARG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 
 # Windows-only: pass to subprocess.run/Popen so the spawned process does NOT
 # allocate a conhost.exe console window — that flash steals focus from the
@@ -256,6 +267,7 @@ class NativeBrowserExecutor(Executor):
     _acting = 0  # actions running now (a batch's children count too)
     _viewer_shot: asyncio.Future[bytes] | None = None  # the live view's screenshot in flight
     _live_view_page: object | None = None  # the run's page the live view was last put on
+    _guard_proxy: GuardProxy | None = None  # every launched browser's requests go through it (KAN-356)
     _focus_retry_s = 0.2
 
     def __init__(
@@ -346,6 +358,13 @@ class NativeBrowserExecutor(Executor):
         # Batch-mode runs always launch and close their own isolated instances.
         self._obs_playwright: Playwright | None = None
         self._obs_browser: Browser | None = None
+
+    async def _browser_proxy(self) -> ProxySettings:
+        """Playwright's ``proxy`` for a launch: the guard proxy, loopback included (Chromium would
+        otherwise connect to it directly)."""
+        if self._guard_proxy is None:
+            self._guard_proxy = GuardProxy()
+        return {"server": await self._guard_proxy.start(), "bypass": "<-loopback>"}
 
     @property
     def viewport_size(self) -> tuple[int, int]:
@@ -667,6 +686,8 @@ class NativeBrowserExecutor(Executor):
                     return self._fail(action, "navigate requires url", FailureCategory.EXECUTION_ERROR)
                 if not is_web_url(action.url):
                     return self._fail(action, web_url_refusal(action.url), FailureCategory.EXECUTION_ERROR)
+                if refusal := await browser_url_refusal(action.url):
+                    return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
                 page = await self._current_page(foreground=False)
                 await page.goto(action.url)
                 input_sent = True
@@ -1554,6 +1575,9 @@ class NativeBrowserExecutor(Executor):
                 # KAN-191: never open a non-web start URL; behave as if there were none.
                 self.last_reset_actions.append("start URL is not an http or https link: did not navigate to it")
                 start_url = None
+            if start_url and (refusal := await browser_url_refusal(start_url, "start URL")):
+                self.last_reset_actions.append(f"did not navigate: {refusal}")
+                start_url = None
             if start_url:
                 await page.goto(start_url, wait_until="domcontentloaded", timeout=15000)
                 self.last_reset_actions.append(f"navigated to the start URL {start_url}")
@@ -1685,6 +1709,7 @@ class NativeBrowserExecutor(Executor):
             "--remote-debugging-port=9222",
             "--no-first-run",
             "--no-default-browser-check",
+            _WEBRTC_ARG,
         ]
 
     def _take_profile(self, run_id: str) -> tuple[Path, ProfileLock] | None:
@@ -1733,6 +1758,7 @@ class NativeBrowserExecutor(Executor):
                 user_data_dir=str(profile_dir),
                 headless=False,  # as for the shared browser: --headless=new is in the args
                 args=self._observable_launch_args(),
+                proxy=await self._browser_proxy(),
                 **context_kwargs,
             )
             page = context.pages[0] if context.pages else await context.new_page()
@@ -1789,6 +1815,7 @@ class NativeBrowserExecutor(Executor):
                 obs_browser = await obs_playwright.chromium.launch(
                     headless=False,  # Playwright must not inject --headless; we own it
                     args=self._observable_launch_args(),
+                    proxy=await self._browser_proxy(),
                 )
             except Exception:
                 await obs_playwright.stop()
@@ -1867,6 +1894,7 @@ class NativeBrowserExecutor(Executor):
             launch_args = [
                 f"--window-size={self._viewport_width},{self._viewport_height}",
                 "--window-position=0,0",
+                _WEBRTC_ARG,
             ]
             context_kwargs, video_dir = self._context_kwargs(run_id)
             profile = self._take_profile(run_id)
@@ -1878,12 +1906,14 @@ class NativeBrowserExecutor(Executor):
                     user_data_dir=str(profile_dir),
                     headless=launch_headless,
                     args=launch_args,
+                    proxy=await self._browser_proxy(),
                     **context_kwargs,
                 )
             if context is None:
                 browser = await playwright.chromium.launch(
                     headless=launch_headless,
                     args=launch_args,
+                    proxy=await self._browser_proxy(),
                 )
                 context = await browser.new_context(**context_kwargs)
                 page = await context.new_page()
@@ -2504,6 +2534,8 @@ class NativeBrowserExecutor(Executor):
             self.close_persistent_browser(), "the persistent browser",
             max(deadline - loop.time(), _SHUTDOWN_STEP_LIMIT_S),
         )
+        if self._guard_proxy is not None:
+            await self._guard_proxy.aclose()
 
     async def _close_sessions(self) -> None:
         """Close every session side by side, so one stuck browser does not cost the others their HAR and video."""

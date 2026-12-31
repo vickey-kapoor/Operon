@@ -4,9 +4,10 @@ The offline eval (``python -m evals``) scripts the model. This runs the
 real agent on real pages and grades each run the same way: a run's own claim
 ("succeeded") is compared with what a judge model sees on the final screenshot.
 It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks, with
-``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573)::
+``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573), and, for the suites served by
+this command on 127.0.0.1, ``OPERON_BROWSER_ALLOW_PRIVATE=true`` (KAN-356)::
 
-    OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BROWSER_PROFILE=off OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:

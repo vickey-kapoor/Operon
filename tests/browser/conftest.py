@@ -16,6 +16,12 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _the_browser_may_open_local_sites(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-356: these tests serve their pages on 127.0.0.1, which the browser refuses by default."""
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+
+
 @pytest.fixture
 def serve_dir(tmp_path: Path) -> Iterator[str]:
     """Serve ``tmp_path`` over local http (the executor refuses file: links, KAN-191).

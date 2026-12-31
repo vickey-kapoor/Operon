@@ -10,6 +10,10 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Changed
+- The browser refuses local and private addresses (also through redirects, links and page scripts) unless
+  `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
+
 ### Added
 - The API compares two ended runs side by side (answer, steps, time, cost, what was changed and where the steps
   differ) and downloads the comparison with both runs' cleaned files. An ended task in the Run room has a

@@ -269,6 +269,12 @@ def _ipv4_to_int(text: str) -> int | None:
     return value
 
 
+def ipv4_literal(host: str) -> int | None:
+    """The IPv4 address a host spells out, as a browser reads it (decimal, hex, octal, fewer than four
+    parts), or None for a name."""
+    return _ipv4_to_int(host) if _ends_in_a_number(host.lower()) else None
+
+
 def _serialize_ipv4(value: int) -> str:
     return ".".join(str((value >> shift) & 0xFF) for shift in (24, 16, 8, 0))
 

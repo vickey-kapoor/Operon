@@ -140,6 +140,9 @@ keeps a profile of its own, never your everyday Chrome profile. A kept sign-in a
 tricked by a web page could act as you there, so sign in only where you accept that, or set
 `OPERON_BROWSER_PROFILE=off` ([configuration](docs/configuration.md)).
 
+Operon's browser does not open local or private addresses (localhost, your home or office network) unless you set
+`OPERON_BROWSER_ALLOW_PRIVATE=true`; cloud-metadata addresses never open.
+
 Or, with `operon serve` running, give it a task over HTTP:
 
 ```bash

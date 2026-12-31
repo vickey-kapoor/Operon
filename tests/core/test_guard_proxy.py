@@ -1,0 +1,235 @@
+"""The browser's guard proxy (KAN-356), driven over loopback sockets. Name resolution is patched and the
+dial to a "public" address is redirected to a local test server, so nothing leaves the machine."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+
+import pytest
+
+from operon.browser import guard_proxy
+from operon.core import addresses
+
+PUBLIC_IP = "93.184.216.34"
+
+
+class Site:
+    """A keep-alive HTTP server that records each request head and body."""
+
+    def __init__(self) -> None:
+        self.requests: list[bytes] = []
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
+            first = await reader.readexactly(4)
+            if first == b"ping":  # raw bytes through a tunnel
+                writer.write(b"echo:ping")
+                await writer.drain()
+                writer.close()
+                return
+            head = first + await reader.readuntil(b"\r\n\r\n")
+            if head.startswith(b"CONNECT "):
+                self.requests.append(head)
+                writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+                head = b""
+            lower = head.lower()
+            if not head or b"upgrade: websocket" in lower:
+                if head:
+                    self.requests.append(head)
+                    writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                while data := await reader.read(100):  # echo
+                    writer.write(b"echo:" + data)
+                    await writer.drain()
+                return
+            body = b""
+            if b"content-length:" in lower:
+                body = await reader.readexactly(int(lower.split(b"content-length:")[1].split()[0]))
+            self.requests.append(head + body)
+            if b" /redirect " in head.split(b"\r\n")[0]:
+                writer.write(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/secret\r\nContent-Length: 0\r\n\r\n")
+            else:
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+            await writer.drain()
+        writer.close()
+
+
+class World:
+    def __init__(self) -> None:
+        self.names: dict[str, list[list[str]]] = {}
+        self.dialed: list[tuple[str, int]] = []
+        self.lookups: list[str] = []
+        self.site = Site()
+        self.port = 0
+
+
+@pytest.fixture
+async def world(monkeypatch):
+    world = World()
+    server = await asyncio.start_server(world.site.serve, "127.0.0.1", 0)
+    world.port = server.sockets[0].getsockname()[1]
+
+    async def resolve(host: str, port: int) -> list[str]:
+        world.lookups.append(host)
+        answers = world.names.get(host)
+        if not answers:
+            raise OSError("no such name")
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    async def dial(host: str, port: int, *, tls: bool = False):
+        world.dialed.append((host, port))
+        return await asyncio.open_connection("127.0.0.1", world.port)
+
+    monkeypatch.setattr(addresses, "resolve", resolve)
+    monkeypatch.setattr(guard_proxy, "_open", dial)
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {})
+    monkeypatch.delenv("OPERON_BROWSER_ALLOW_PRIVATE", raising=False)
+    proxy = guard_proxy.GuardProxy()
+    world.url = await proxy.start()
+    try:
+        yield world
+    finally:
+        await proxy.aclose()
+        server.close()
+
+
+async def _client(world: World):
+    return await asyncio.open_connection("127.0.0.1", int(world.url.rsplit(":", 1)[1]))
+
+
+async def _response(reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
+    async with asyncio.timeout(5):
+        head = await reader.readuntil(b"\r\n\r\n")
+        lower = head.lower()
+        length = int(lower.split(b"content-length:")[1].split()[0]) if b"content-length:" in lower else 0
+        return head, await reader.readexactly(length)
+
+
+async def _ask(world: World, request: bytes) -> tuple[bytes, bytes]:
+    reader, writer = await _client(world)
+    writer.write(request)
+    try:
+        return await _response(reader)
+    finally:
+        writer.close()
+
+
+def _get(url: str, extra: str = "") -> bytes:
+    return f"GET {url} HTTP/1.1\r\nHost: ignored.example\r\n{extra}\r\n".encode()
+
+
+async def test_every_request_on_a_kept_connection_is_checked(world) -> None:
+    world.names = {"public.example": [[PUBLIC_IP]], "intranet.example": [["10.0.0.5"]]}
+    reader, writer = await _client(world)
+    writer.write(_get("http://public.example/a?q=%20"))
+    head, body = await _response(reader)
+    assert head.startswith(b"HTTP/1.1 200") and body == b"hello"
+    writer.write(_get("http://public.example/b"))
+    assert (await _response(reader))[1] == b"hello"
+    writer.write(_get("http://intranet.example/"))
+    head, body = await _response(reader)
+    writer.close()
+
+    assert head.startswith(b"HTTP/1.1 403") and b"OPERON_BROWSER_ALLOW_PRIVATE" in body
+    assert world.dialed == [(PUBLIC_IP, 80), (PUBLIC_IP, 80)]
+    first = world.site.requests[0]
+    assert first.startswith(b"GET /a?q=%20 HTTP/1.1") and b"Host: public.example\r\n" in first
+    assert b"ignored.example" not in first
+
+
+async def test_a_request_body_is_forwarded(world) -> None:
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    head, _ = await _ask(world, b"POST http://public.example/f HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
+    assert head.startswith(b"HTTP/1.1 200") and world.site.requests[0].endswith(b"\r\n\r\nabc")
+
+
+async def test_a_redirect_to_a_private_address_is_refused_when_followed(world) -> None:
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    head, _ = await _ask(world, _get("http://public.example/redirect"))
+    assert head.startswith(b"HTTP/1.1 302")
+    location = head.split(b"Location: ")[1].split(b"\r\n")[0].decode()
+    head, _ = await _ask(world, _get(location))
+    assert head.startswith(b"HTTP/1.1 403")
+    assert world.dialed == [(PUBLIC_IP, 80)]
+
+
+@pytest.mark.parametrize("target", ["127.0.0.1:443", "[::1]:443", "localhost:80", "intranet.example:443"])
+async def test_connect_to_a_private_address_is_refused_unless_allowed(world, monkeypatch, target) -> None:
+    world.names = {"intranet.example": [["192.168.0.2"]]}
+    request = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode()
+    head, _ = await _ask(world, request)
+    assert head.startswith(b"HTTP/1.1 403") and world.dialed == []
+
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    head, _ = await _ask(world, request)
+    assert head.startswith(b"HTTP/1.1 200") and len(world.dialed) == 1
+
+
+@pytest.mark.parametrize("request_line", [
+    "GET http://169.254.169.254/latest/ HTTP/1.1", "CONNECT metadata.google.internal:443 HTTP/1.1",
+    "GET http://rebound.example/ HTTP/1.1",
+])
+async def test_metadata_is_refused_with_the_setting_on(world, monkeypatch, request_line) -> None:
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    world.names = {"rebound.example": [["169.254.169.254"]]}
+    head, _ = await _ask(world, f"{request_line}\r\nHost: x\r\n\r\n".encode())
+    assert head.startswith(b"HTTP/1.1 403") and world.dialed == []
+
+
+async def test_the_checked_address_is_dialed_so_a_second_dns_answer_changes_nothing(world) -> None:
+    world.names = {"rebind.example": [[PUBLIC_IP], ["127.0.0.1"]]}
+    head, _ = await _ask(world, _get("http://rebind.example/"))
+    assert head.startswith(b"HTTP/1.1 200")
+    assert world.lookups == ["rebind.example"] and world.dialed == [(PUBLIC_IP, 80)]
+    head, _ = await _ask(world, _get("http://rebind.example/"))
+    assert head.startswith(b"HTTP/1.1 403") and len(world.dialed) == 1
+
+
+async def test_an_unreachable_server_is_a_failed_load_not_a_page(world, monkeypatch) -> None:
+    async def refuse(host, port, *, tls=False):
+        raise ConnectionRefusedError
+
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    monkeypatch.setattr(guard_proxy, "_open", refuse)
+    for url in ("http://public.example/", "http://unknown.example/"):
+        reader, writer = await _client(world)
+        writer.write(_get(url))
+        async with asyncio.timeout(5):
+            assert await reader.read() == b""
+        writer.close()
+    head, _ = await _ask(world, b"CONNECT public.example:443 HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 502")
+
+
+async def test_a_tunnel_and_a_websocket_upgrade_carry_bytes_both_ways(world) -> None:
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    for request, status in (
+        (b"CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\n\r\n", b"200"),
+        (_get("http://public.example/ws", "Upgrade: websocket\r\nConnection: Upgrade\r\n"), b"101"),
+    ):
+        reader, writer = await _client(world)
+        writer.write(request)
+        head, _ = await _response(reader)
+        assert status in head.split(b"\r\n")[0]
+        writer.write(b"ping")
+        async with asyncio.timeout(5):
+            assert await reader.readexactly(9) == b"echo:ping"
+        writer.close()
+
+
+async def test_public_requests_go_through_the_machines_proxy_after_the_check(world, monkeypatch) -> None:
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies",
+                        lambda: {"http": "http://u:p@corp.example:3128", "https": "http://corp.example:3128"})
+    monkeypatch.setattr(guard_proxy.urllib.request, "proxy_bypass", lambda host: False)
+    world.names = {"public.example": [[PUBLIC_IP]], "intranet.example": [["10.0.0.5"]]}
+
+    head, _ = await _ask(world, _get("http://public.example/x"))
+    assert head.startswith(b"HTTP/1.1 200")
+    assert world.site.requests[-1].startswith(b"GET http://public.example/x HTTP/1.1")
+    assert b"Proxy-Authorization: Basic " in world.site.requests[-1]
+    head, _ = await _ask(world, b"CONNECT only-the-proxy-knows.example:443 HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200")
+    assert world.site.requests[-1].startswith(b"CONNECT only-the-proxy-knows.example:443 ")
+    assert set(world.dialed) == {("corp.example", 3128)}
+    head, _ = await _ask(world, _get("http://intranet.example/"))
+    assert head.startswith(b"HTTP/1.1 403")

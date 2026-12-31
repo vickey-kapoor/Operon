@@ -60,6 +60,12 @@ def app(_site_server, site):
 
 
 @pytest.fixture(autouse=True)
+def _the_browser_may_open_local_sites(monkeypatch):
+    """KAN-356: these tests serve their pages on 127.0.0.1, which the browser refuses by default."""
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+
+
+@pytest.fixture(autouse=True)
 def _save_e2e_evidence(request):
     """Opt-in (KAN-213): copy this test's screenshots and run files when OPERON_E2E_ARTIFACTS_DIR is set.
 

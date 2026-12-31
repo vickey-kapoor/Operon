@@ -145,6 +145,8 @@ class Settings(BaseModel):
     browser_har_dir: Path | None = _env_field("OPERON_BROWSER_HAR_DIR")
     # Headers added to every request to every site; empty is off (KAN-496). The values are secrets.
     browser_extra_headers: dict[str, str] = _env_field("OPERON_BROWSER_EXTRA_HEADERS", {})
+    # KAN-356: whether the browser may open local and private addresses. Cloud-metadata ones never open.
+    browser_allow_private: bool = _env_field("OPERON_BROWSER_ALLOW_PRIVATE", False)
     # Look at the screen again just before a pointer action (KAN-207): "on" skips it if the spot changed,
     # "watch" lets it run and records what "on" would have done (KAN-537), "off" does not look.
     fresh_look: str = _env_field("OPERON_FRESH_LOOK", "off")
@@ -577,6 +579,7 @@ class _Parser:
             browser_profile=self.flag_or_default("OPERON_BROWSER_PROFILE", True),
             browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
             browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
+            browser_allow_private=self.flag_or_default("OPERON_BROWSER_ALLOW_PRIVATE", False),
             fresh_look=fresh_look,
             gemini_safety=gemini_safety,
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),

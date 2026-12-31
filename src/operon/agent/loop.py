@@ -144,6 +144,7 @@ from operon.agent.subtask_planner import (
 from operon.agent.task_note import build_task_note
 from operon.agent.tools import FILE_TOOLS, RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
+from operon.core.addresses import browser_url_refusal
 from operon.core.answer_text import safe_cut
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
@@ -1253,6 +1254,10 @@ class AgentLoop:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
             if not is_web_url(request.start_url):
                 raise StartUrlBlockedError(web_url_refusal(request.start_url, "start_url"))
+            # KAN-356: the browser refuses private and cloud-metadata addresses; say so before a run exists.
+            if self.environment is UnifiedEnvironment.BROWSER:
+                if refusal := await browser_url_refusal(request.start_url, "start_url"):
+                    raise StartUrlBlockedError(refusal)
             # The start URL is opened before any step, so the trust gate's per-action
             # check never sees it: judge it here, before the run exists, with the run's
             # permission mode. A DENY refuses the run; a CONFIRM (KAN-197) creates it

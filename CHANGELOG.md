@@ -10,6 +10,10 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Changed
+- The browser refuses local and private addresses (also through redirects, links and page scripts) unless
+  `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
+
 ### Added
 - `OPERON_FRESH_LOOK=watch` takes the look before each click but never skips it: the run report says how many actions
   would have been skipped and how much time the look added. Benchmarks now run this way (KAN-537).

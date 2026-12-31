@@ -27,7 +27,7 @@ def test_a_missing_browser_fails_and_the_results_are_kept_on_failure() -> None:
     assert run["env"]["OPERON_E2E_REQUIRE_BROWSER"] == "true"
     assert run["env"]["GEMINI_API_KEY"] == "fake-test-key"
     upload = TASKS["steps"][-1]
-    assert upload["if"] == "always()" and upload["with"]["path"] == run["env"]["OPERON_RUN_ROOM_REPORT"] + "/"
+    assert upload["if"] == "always() && steps.docs.outputs.only != 'true'" and upload["with"]["path"] == run["env"]["OPERON_RUN_ROOM_REPORT"] + "/"
 
 
 def test_the_report_is_made_when_a_system_failed() -> None:

@@ -16,8 +16,10 @@ links the head (one exception: a carried review, below). When the link names a j
 (a cancelled run can contain a failed job). A comment that only describes a replay, with no run or job URL in it,
 does not count. If the run, the job or the mergeable state cannot be read, the gate does not merge. The verifier
 still opens the link and checks that the run really shows the change. A branch that conflicts with main
-(`mergeable_state` dirty) is not merged either. A branch that is behind main (`mergeable_state` behind)
-is not merged either; the sweep asks GitHub to update it with the expected head SHA and leaves one note
+(`mergeable_state` dirty) is not merged either. A branch that is only behind main can merge:
+the setting "Require branches to be up to date before merging" is off (KAN-655, 2026-12-30). If GitHub still says
+`mergeable_state` behind, as it did while that setting was on, the gate does not merge: the sweep asks GitHub to
+update the branch with the expected head SHA and leaves one note
 per head. The pull_request runs of that token's update stop at `action_required`, so the sweep starts
 the free required workflows on the new head (`ci.yml` only unless a full run already covers that commit).
 It starts none of the three (`ci.yml`, `security.yml`, `red-test.yml`) when the head's own pull request run of

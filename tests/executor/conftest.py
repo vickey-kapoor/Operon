@@ -42,3 +42,19 @@ def fake_playwright():
     pw.start = AsyncMock(return_value=pw)
     pw.stop = AsyncMock()
     return pw
+
+
+@pytest.fixture
+def fake_proxy_sign_in(monkeypatch):
+    """A fake browser cannot sign in to the guard proxy (KAN-356): record each sign-in instead. The real one is
+    tested in ``tests/browser_e2e/test_private_addresses.py``."""
+    from operon.executor.browser_native import NativeBrowserExecutor
+
+    signed_in = []
+
+    async def sign_in(self, context, page):
+        signed_in.append((context, page))
+
+    monkeypatch.setattr(NativeBrowserExecutor, "_sign_in_to_proxy", sign_in)
+    return signed_in
+

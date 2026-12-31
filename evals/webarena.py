@@ -439,8 +439,9 @@ def operon_command(task: dict[str, Any], max_steps: int, python: str | None = No
 
 def task_env(runs_root: str, har_dir: Path, model: str = "", gemini_model: str = "",
              gemini_base_url: str = "") -> dict[str, str]:
-    """Mind2Web's browser benchmark environment, plus the network log and the signed-in header."""
-    return {**m.operon_env(runs_root, model, gemini_model, gemini_base_url),
+    """Mind2Web's browser benchmark environment, plus the network log and the signed-in header. The shop is on
+    localhost, so the browser may open local addresses (KAN-356)."""
+    return {**m.operon_env(runs_root, model, gemini_model, gemini_base_url), "OPERON_BROWSER_ALLOW_PRIVATE": "true",
             "OPERON_BROWSER_HAR_DIR": str(har_dir), "OPERON_BROWSER_EXTRA_HEADERS": EXTRA_HEADERS}
 
 

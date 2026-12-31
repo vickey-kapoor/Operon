@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("fake_proxy_sign_in")
+
 
 @pytest.fixture()
 def executor(tmp_path, monkeypatch):

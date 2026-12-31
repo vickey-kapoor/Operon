@@ -4,9 +4,10 @@ The offline eval (``python -m evals``) scripts the model. This runs the
 real agent on real pages and grades each run the same way: a run's own claim
 ("succeeded") is compared with what a judge model sees on the final screenshot.
 It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks, with
-``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573)::
+``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573), and, for the suites served by
+this command on 127.0.0.1, ``OPERON_BROWSER_ALLOW_PRIVATE=true`` (KAN-356)::
 
-    OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BROWSER_PROFILE=off OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:
@@ -482,6 +483,19 @@ async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
     if value != "off":
         found = "keeps sign-ins between tasks" if value == "on" else "did not say whether it keeps sign-ins between tasks"
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_PROFILE=off for benchmarks.")
+
+
+async def require_browser_allow_private(client: httpx.AsyncClient) -> None:
+    """Tasks on a site served on 127.0.0.1 need a server whose browser may open it (KAN-356). As with the
+    browser profile, only the running server's own "on" lets such a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("browser_allow_private") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "on":
+        found = "refuses local addresses" if value == "off" else "did not say whether it opens local addresses"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_ALLOW_PRIVATE=true for this suite.")
 
 
 async def require_no_stuck_model(client: httpx.AsyncClient) -> None:
@@ -1446,6 +1460,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
             (await client.get("/health")).raise_for_status()
             if args.mode == "browser":
                 await require_no_browser_profile(client)
+                if any(isinstance(t, LOCAL_TASKS) for t in tasks):
+                    await require_browser_allow_private(client)
             await require_no_lessons(client)
             await require_no_stuck_model(client)
             await require_no_give_up_wait(client)

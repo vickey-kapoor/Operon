@@ -114,9 +114,10 @@ def test_a_gemini_run_sets_every_model_setting_whatever_the_parent_has(monkeypat
     for name, value in (("OPERON_BROWSER_BACKEND", "model"), ("OPERON_MODEL_PROFILE", "claude-opus-5-5"),
                         ("OPERON_BROWSER_MODEL", "other"), ("GEMINI_MODEL", "other"), ("OPERON_DONE_CHECK", "on"),
                         ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_INTENT_CHECK", "on"),
-                        ("OPERON_SUBTASK_PLANNER", "on")):
+                        ("OPERON_SUBTASK_PLANNER", "on"), ("OPERON_BROWSER_ALLOW_PRIVATE", "true")):
         monkeypatch.setenv(name, value)
     env = m.operon_env("/runs", "", "gemini-3.8-flash")
+    assert env["OPERON_BROWSER_ALLOW_PRIVATE"] == "false"
     assert env["OPERON_BROWSER_BACKEND"] == "computer_use" and env["OPERON_MODEL_PROFILE"] == ""
     assert env["OPERON_BROWSER_MODEL"] == env["GEMINI_MODEL"] == "gemini-3.8-flash"
     assert (env["OPERON_DONE_CHECK"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 3

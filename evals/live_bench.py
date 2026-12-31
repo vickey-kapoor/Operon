@@ -485,6 +485,19 @@ async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_PROFILE=off for benchmarks.")
 
 
+async def require_browser_allow_private(client: httpx.AsyncClient) -> None:
+    """Tasks on a site served on 127.0.0.1 need a server whose browser may open it (KAN-356). As with the
+    browser profile, only the running server's own "on" lets such a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("browser_allow_private") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "on":
+        found = "refuses local addresses" if value == "off" else "did not say whether it opens local addresses"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_ALLOW_PRIVATE=true for this suite.")
+
+
 async def require_no_stuck_model(client: httpx.AsyncClient) -> None:
     """The report names one model, so no step may go to another (``OPERON_STUCK_MODEL``, KAN-574). As with the
     browser profile, only the running server's own "off" lets a run start."""
@@ -1447,6 +1460,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
             (await client.get("/health")).raise_for_status()
             if args.mode == "browser":
                 await require_no_browser_profile(client)
+                if any(isinstance(t, LOCAL_TASKS) for t in tasks):
+                    await require_browser_allow_private(client)
             await require_no_lessons(client)
             await require_no_stuck_model(client)
             await require_no_give_up_wait(client)

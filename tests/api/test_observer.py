@@ -799,14 +799,16 @@ def test_observer_settings_reports_the_trust_gate(monkeypatch) -> None:
     monkeypatch.delenv("OPERON_TOOLS", raising=False)
     monkeypatch.delenv("OPERON_BROWSER_PROFILE", raising=False)
     monkeypatch.delenv("OPERON_STUCK_MODEL", raising=False)
+    monkeypatch.delenv("OPERON_BROWSER_ALLOW_PRIVATE", raising=False)
     assert client.get("/observer/api/settings").json() == {
         "trust_gate": "on", "tools": "read_file,list_dir,write_file,http_get", "browser_profile": "on",
-        "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}
+        "browser_allow_private": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}
     monkeypatch.setenv("OPERON_TRUST_GATE", "off")
     monkeypatch.setenv("OPERON_TOOLS", "read_file,list_dir")
     monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
     assert client.get("/observer/api/settings").json() == {
-        "trust_gate": "off", "tools": "read_file,list_dir", "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}
+        "trust_gate": "off", "tools": "read_file,list_dir", "browser_profile": "off", "browser_allow_private": "on", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off"}
     monkeypatch.setenv("OPERON_STUCK_MODEL", "gemini-3.8-flash")
     assert client.get("/observer/api/settings").json()["stuck_model"] == "on"
 

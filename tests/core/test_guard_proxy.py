@@ -4,6 +4,7 @@ dial to a "public" address is redirected to a local test server, so nothing leav
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 
 import pytest
@@ -86,6 +87,7 @@ async def world(monkeypatch):
     monkeypatch.delenv("OPERON_BROWSER_ALLOW_PRIVATE", raising=False)
     proxy = guard_proxy.GuardProxy()
     world.url = await proxy.start()
+    world.auth = b"Proxy-Authorization: Basic " + base64.b64encode(f"operon:{proxy.password}".encode()) + b"\r\n"
     try:
         yield world
     finally:
@@ -93,8 +95,24 @@ async def world(monkeypatch):
         server.close()
 
 
-async def _client(world: World):
-    return await asyncio.open_connection("127.0.0.1", int(world.url.rsplit(":", 1)[1]))
+class _Signed:
+    """A writer that adds the proxy's password to each request head, as the browser does."""
+
+    def __init__(self, writer: asyncio.StreamWriter, auth: bytes) -> None:
+        self._writer, self._auth = writer, auth
+
+    def write(self, data: bytes) -> None:
+        if b" HTTP/1.1\r\n" in data:
+            data = data.replace(b" HTTP/1.1\r\n", b" HTTP/1.1\r\n" + self._auth, 1)
+        self._writer.write(data)
+
+    def close(self) -> None:
+        self._writer.close()
+
+
+async def _client(world: World, *, signed: bool = True):
+    reader, writer = await asyncio.open_connection("127.0.0.1", int(world.url.rsplit(":", 1)[1]))
+    return reader, _Signed(writer, world.auth) if signed else writer
 
 
 async def _response(reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
@@ -135,6 +153,28 @@ async def test_every_request_on_a_kept_connection_is_checked(world) -> None:
     first = world.site.requests[0]
     assert first.startswith(b"GET /a?q=%20 HTTP/1.1") and b"Host: public.example\r\n" in first
     assert b"ignored.example" not in first
+
+
+@pytest.mark.parametrize("request_head", [
+    b"GET http://public.example/ HTTP/1.1\r\nHost: x\r\n",
+    b"CONNECT public.example:443 HTTP/1.1\r\nHost: x\r\n",
+])
+@pytest.mark.parametrize("authorization", [b"", b"Proxy-Authorization: Basic b3Blcm9uOndyb25n\r\n"])
+async def test_a_client_without_the_password_gets_407(world, request_head, authorization) -> None:
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    reader, writer = await _client(world, signed=False)
+    writer.write(request_head + authorization + b"\r\n")
+    head, _ = await _response(reader)
+    writer.close()
+    assert head.startswith(b"HTTP/1.1 407") and b'Proxy-Authenticate: Basic realm="Operon"' in head
+    assert world.dialed == [] and world.lookups == []
+
+
+async def test_the_password_is_new_for_each_proxy_and_never_sent_on(world) -> None:
+    assert guard_proxy.GuardProxy().password != guard_proxy.GuardProxy().password
+    world.names = {"public.example": [[PUBLIC_IP]]}
+    await _ask(world, _get("http://public.example/"))
+    assert b"proxy-authorization" not in world.site.requests[0].lower()
 
 
 async def test_a_request_body_is_forwarded(world) -> None:

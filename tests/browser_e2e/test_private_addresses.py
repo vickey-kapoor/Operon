@@ -5,6 +5,10 @@ address by patch, and the guard proxy's dial to that address is pointed back at 
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import ssl
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -140,3 +144,123 @@ async def test_navigate_says_why(server, tmp_path, monkeypatch):
         await executor.aclose_run("run-private")
         await executor.aclose()
     assert not result.success and "OPERON_BROWSER_ALLOW_PRIVATE" in result.detail and hits == []
+
+
+def _frame(handler: BaseHTTPRequestHandler) -> None:
+    """Accept a websocket and send the text ``hi``."""
+    key = handler.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    handler.send_response(101)
+    handler.send_header("Upgrade", "websocket")
+    handler.send_header("Connection", "Upgrade")
+    handler.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+    handler.end_headers()
+    handler.wfile.write(b"\x81\x02hi")
+    handler.wfile.flush()
+
+
+_EVERY_KIND = """<title>kinds</title><script>
+const done = []; const say = (what) => { done.push(what); document.title = done.sort().join(' '); };
+const ws = new WebSocket(location.origin.replace('http', 'ws') + '/socket'); ws.onmessage = () => say('socket');
+fetch('/fetch').then(() => say('fetch'));
+new Worker(URL.createObjectURL(new Blob([`fetch('${location.origin}/worker').then(() => postMessage(1))`])))
+  .onmessage = () => say('worker');
+window.open('/popup'); addEventListener('message', () => say('popup'));
+if (navigator.serviceWorker) navigator.serviceWorker.register('/sw.js')
+  .then(() => navigator.serviceWorker.ready).then(() => say('service-worker'));
+</script>"""
+
+
+class _Kinds(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/socket":
+            _frame(self)
+            return
+        body, kind = b"ok", "text/plain"
+        if self.path == "/":
+            body, kind = _EVERY_KIND.encode(), "text/html"
+        elif self.path == "/popup":
+            body, kind = b"<script>opener.postMessage(1, '*')</script>", "text/html"
+        elif self.path == "/sw.js":
+            body, kind = b"self.oninstall = (e) => e.waitUntil(fetch('/from-service-worker'))", "text/javascript"
+        self.server.hits.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture(params=["http", "https"])
+def kinds(request, chromium, tmp_path, monkeypatch):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Kinds)
+    httpd.hits = []
+    if request.param == "https":
+        cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj",
+                        "/CN=localhost", "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+        # The certificate is self-signed; only this test's contexts and Chromium accept it.
+        real = NativeBrowserExecutor._context_kwargs
+
+        def kwargs(self, run_id):
+            made, video = real(self, run_id)
+            return {**made, "ignore_https_errors": True}, video
+
+        monkeypatch.setattr(NativeBrowserExecutor, "_context_kwargs", kwargs)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield request.param, httpd.server_address[1], httpd.hits
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize(("mode", "profile"), [("batch", "off"), ("batch", "on"), ("observable", "off")])
+async def test_every_kind_of_request_gives_the_proxy_its_password(
+    kinds, public_name, tmp_path, monkeypatch, mode, profile
+):
+    """Plain and TLS pages, their websockets, fetches, workers and popups all pass the proxy's password."""
+    scheme, port, hits = kinds
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", profile)
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    expected = {"socket", "fetch", "worker", "popup"}
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.configure_run("run-kinds", headless=True, mode=mode)
+    executor.set_current_run_id("run-kinds")
+    try:
+        page = await executor._current_page()
+        await page.goto(f"{scheme}://public.test:{port}/")
+        await page.wait_for_function(
+            "want => want.every(w => document.title.split(' ').includes(w))", arg=sorted(expected), timeout=10_000
+        )
+    finally:
+        await executor.aclose_run("run-kinds")
+        await executor.aclose()
+    assert {"/fetch", "/worker", "/popup"} <= set(hits)
+
+
+async def test_a_service_worker_gives_the_proxy_its_password(chromium, tmp_path, monkeypatch):
+    """A service worker needs a secure context, so this page is on localhost, with the setting on."""
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Kinds)
+    httpd.hits = []
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-sw")
+    try:
+        page = await executor._current_page()
+        await page.goto(f"http://localhost:{httpd.server_address[1]}/")
+        await page.wait_for_function("document.title.includes('service-worker')", timeout=10_000)
+    finally:
+        await executor.aclose_run("run-sw")
+        await executor.aclose()
+        httpd.shutdown()
+        httpd.server_close()
+    assert {"/sw.js", "/from-service-worker"} <= set(httpd.hits)

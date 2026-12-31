@@ -973,3 +973,31 @@ async def test_kan_535_a_run_that_ended_by_the_time_limit_adds_no_reserve(tmp_pa
         result = await run_task(client, TASKS[0], judge, timeout_s=0, approve_pauses=0)
 
     assert (result.lost_calls, result.lost_call_max_usd) == (None, None)
+
+
+@pytest.mark.parametrize(("value", "allowed"), [("on", True), ("off", False), (None, False)])
+async def test_a_local_site_suite_starts_only_on_a_server_that_opens_local_addresses(
+    tmp_path, monkeypatch, value, allowed
+) -> None:
+    """KAN-356: otherwise every task of the suite is refused at its start page."""
+
+    class Started(Exception):
+        pass
+
+    async def fake_run_task(client, task, judge, **kwargs):
+        raise Started
+
+    settings = {"trust_gate": "off", "browser_profile": "off", "lessons": "off", "stuck_model": "off",
+                "wait_before_giving_up": "off"} | ({"browser_allow_private": value} if value else {})
+
+    def server(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=settings if request.url.path == "/observer/api/settings" else {"ok": True})
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(live_bench, "run_task", fake_run_task)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
+    args = live_bench.build_parser(default_suite="apps").parse_args(["--out-dir", str(tmp_path), "--json"])
+    expected = pytest.raises(Started) if allowed else pytest.raises(SystemExit, match="OPERON_BROWSER_ALLOW_PRIVATE=true")
+    with expected:
+        await live_bench.run_bench(args, judge=None)

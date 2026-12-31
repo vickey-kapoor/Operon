@@ -5,6 +5,10 @@ websockets. All of them reach the network through this proxy, which resolves the
 (``operon.core.addresses``) and connects to a checked one, so a second DNS answer cannot change where a
 request goes. ``CONNECT`` is tunnelled; plain HTTP is forwarded one request at a time, each one checked.
 
+Only a client that gives the proxy's random password is served (anyone else gets 407), so another process on
+this machine cannot use it, or the upstream proxy credentials behind it. The browser gets the password from
+Playwright, never on its command line.
+
 The machine's own HTTP(S) proxy (environment or system settings; PAC files and SOCKS are not read) is used
 for public hosts. It gets the name, not the checked address, because such proxies commonly refuse bare
 addresses; a name that does not resolve here is left to it.
@@ -14,8 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import ipaddress
 import logging
+import secrets
 import ssl
 import urllib.request
 from dataclasses import dataclass
@@ -33,6 +39,7 @@ from operon.core.urls import parse_web_url
 
 logger = logging.getLogger(__name__)
 
+USERNAME = "operon"
 _CONNECT_TIMEOUT_S = 15.0
 _CHUNK = 65536
 _MAX_HEAD = 256 * 1024  # a request or response head; bodies are streamed, never held
@@ -163,10 +170,13 @@ async def _send(connection: h11.Connection, writer: asyncio.StreamWriter, event)
         await writer.drain()
 
 
-async def _reply(client: h11.Connection, writer: asyncio.StreamWriter, status: int, text: str) -> None:
+async def _reply(
+    client: h11.Connection, writer: asyncio.StreamWriter, status: int, text: str,
+    extra: tuple[tuple[str, str], ...] = (),
+) -> None:
     """Answer in the proxy's own name and close."""
     body = f"Operon proxy: {text}\n".encode()
-    headers = [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))), ("Connection", "close")]
+    headers = [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))), ("Connection", "close"), *extra]
     await _send(client, writer, h11.Response(status_code=status, headers=headers))
     await _send(client, writer, h11.Data(data=body))
     await _send(client, writer, h11.EndOfMessage())
@@ -191,6 +201,9 @@ class GuardProxy:
         self._server: asyncio.Server | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: set[asyncio.Task] = set()
+        self.password = secrets.token_urlsafe(32)
+        pair = f"{USERNAME}:{self.password}".encode()
+        self._authorization = b"Basic " + base64.b64encode(pair)
 
     async def start(self) -> str:
         """Start it if it is not running on this loop; returns its URL."""
@@ -233,6 +246,11 @@ class GuardProxy:
         """Serve one request; True when the client connection may carry another."""
         request = await _next_event(client, reader)
         if not isinstance(request, h11.Request):
+            return False
+        given = [value for name, value in request.headers if name == b"proxy-authorization"]
+        if len(given) != 1 or not hmac.compare_digest(given[0], self._authorization):
+            await _reply(client, writer, 407, "this proxy serves only Operon's own browser",
+                         (("Proxy-Authenticate", 'Basic realm="Operon"'),))
             return False
         target = request.target.decode("latin-1")
         connect = request.method == b"CONNECT"

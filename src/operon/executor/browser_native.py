@@ -38,6 +38,7 @@ from operon.agent.perception.screen_diff import (
 from operon.agent.perception.settle import frame_signature
 from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure.backend import StructureBackend
+from operon.browser.guard_proxy import USERNAME as PROXY_USERNAME
 from operon.browser.guard_proxy import GuardProxy
 from operon.browser.keys import normalize_key
 from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
@@ -364,7 +365,9 @@ class NativeBrowserExecutor(Executor):
         otherwise connect to it directly)."""
         if self._guard_proxy is None:
             self._guard_proxy = GuardProxy()
-        return {"server": await self._guard_proxy.start(), "bypass": "<-loopback>"}
+        server = await self._guard_proxy.start()
+        return {"server": server, "bypass": "<-loopback>", "username": PROXY_USERNAME,
+                "password": self._guard_proxy.password}
 
     @property
     def viewport_size(self) -> tuple[int, int]:

@@ -102,7 +102,7 @@ async def test_ensure_session_enables_recording_for_all_runs(tmp_path: Path, mon
     playwright.chromium.launch.assert_awaited_once_with(
         headless=False,
         args=["--window-size=1920,1080", "--window-position=0,0", _WEBRTC],
-        proxy={"server": ANY, "bypass": "<-loopback>"},
+        proxy={"server": ANY, "bypass": "<-loopback>", "username": "operon", "password": ANY},
     )
     session.page.bring_to_front.assert_awaited_once()
     session.page.keyboard.press.assert_awaited_once_with("Control+0")
@@ -121,7 +121,7 @@ async def test_ensure_session_uses_per_run_headless_override(tmp_path: Path, mon
     playwright.chromium.launch.assert_awaited_once_with(
         headless=True,
         args=["--window-size=1440,900", "--window-position=0,0", _WEBRTC],
-        proxy={"server": ANY, "bypass": "<-loopback>"},
+        proxy={"server": ANY, "bypass": "<-loopback>", "username": "operon", "password": ANY},
     )
 
 
@@ -171,7 +171,7 @@ async def test_ensure_session_forces_headless_in_test_safe_mode(
     playwright.chromium.launch.assert_awaited_once_with(
         headless=True,
         args=["--window-size=1440,900", "--window-position=0,0", _WEBRTC],
-        proxy={"server": ANY, "bypass": "<-loopback>"},
+        proxy={"server": ANY, "bypass": "<-loopback>", "username": "operon", "password": ANY},
     )
 
 

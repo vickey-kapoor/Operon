@@ -12,6 +12,8 @@ from operon.models.selector import OriginalTargetSignature, SelectorTrace, Targe
 # after its click, and the done check reads them.
 UPLOAD_CLICKED = "the upload control was clicked"
 POINT_CLICKED = "the point was clicked"
+# KAN-469: a desktop or browser drag that broke off once the button was pressed says this.
+DRAG_BUTTON_WENT_DOWN = "the mouse button went down, so something may have been dragged or dropped"
 
 
 class ExecutionTargetSnapshot(StrictModel):

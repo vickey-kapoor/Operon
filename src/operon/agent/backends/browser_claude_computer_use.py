@@ -34,7 +34,12 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.cut_off import CUT_OFF_NOTE, cut_off_payload
+from operon.agent.cut_off import (
+    CUT_OFF_NOTE,
+    FORMAT_TRIES,
+    bad_format_pause,
+    cut_off_payload,
+)
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
@@ -49,7 +54,7 @@ from operon.agent.running_plan import (
 from operon.agent.screenshot_trim import claude_messages_for_model
 from operon.agent.short_context import claude_messages_short, dialog_stop_text
 from operon.agent.task_suffix import task_suffix
-from operon.clients.anthropic import AnthropicClientError
+from operon.clients.anthropic import AnthropicClientError, history_is_append_only
 from operon.clients.anthropic_computer_use import (
     COMPUTER_TOOLSET,
     COMPUTER_TOOLSET_WITH_ZOOM,
@@ -303,6 +308,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         turns: list[dict] = []
         turns_path = step_dir / "computer_use_turns.json"
         zooms = 0
+        bad_replies = 0  # in a row, for the turn being asked
         try:
             user_message = await self._next_user_message(
                 conversation, state=state, image=image, media_type=media_type
@@ -333,6 +339,17 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                     details = response.get("stop_details") or {}
                     category = details.get("category") or "refusal"
                     raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
+
+                if response.get("stop_reason") == "schema_enforcement_failed":
+                    # KAN-539: nothing in it is stored or run; the same request can succeed when sent again.
+                    bad_replies += 1
+                    record_call()
+                    await bg_writer.flush()  # a process killed during the next try keeps what this one cost
+                    if bad_replies < FORMAT_TRIES:
+                        continue
+                    content, calls, cut_off = [], [], False
+                    break
+                bad_replies = 0
 
                 content = response["content"]
                 cut_off = response.get("stop_reason") in _CUT_OFF_STOPS
@@ -401,7 +418,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             confidence=0.5,
             elements_reported=False,
         )
-        if cut_off:
+        if bad_replies:
+            conversation.pending_pointers = {}
+            decision_payload = bad_format_pause()
+        elif cut_off:
             conversation.pending_pointers = {}
             decision_payload = cut_off_payload(state, text or "")
         elif asked is not None:
@@ -481,7 +501,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
         """The stored conversation as it is sent: older screenshots dropped (OPERON_KEEP_SCREENSHOTS), then
         older turns condensed (OPERON_SHORT_CONTEXT). With both off, ``messages`` itself."""
-        if self.full_history:
+        if self.full_history or history_is_append_only(self.model_label or ""):
             return messages
         settings = get_settings()
         sent = claude_messages_for_model(messages, settings.keep_screenshots)
@@ -495,7 +515,11 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         )
 
     def step_images_for(self, run_id: str, screenshot_path: str) -> list[ExtraImage]:
-        return [] if self.full_history else super().step_images_for(run_id, screenshot_path)
+        # The pictures are sent but not stored, so the next request would rewrite this turn (KAN-539). A task
+        # can turn smart capture on after the start-up check.
+        if self.full_history or history_is_append_only(self.model_label or ""):
+            return []
+        return super().step_images_for(run_id, screenshot_path)
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:
         if self._cached_decision is None:

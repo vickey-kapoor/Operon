@@ -73,6 +73,7 @@ from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import (
+    DRAG_BUTTON_WENT_DOWN,
     POINT_CLICKED,
     UPLOAD_CLICKED,
     ExecutedAction,
@@ -655,6 +656,7 @@ class NativeBrowserExecutor(Executor):
         # failure from there until the text is in is "Type failed:", as on the desktop; "type failed:" means
         # it was refused or its focus click failed, and the done check then counts no focus click.
         type_began = False
+        drag_began = False  # KAN-469: mouse.down() was attempted
         # KAN-458: what already ran, set once an upload's control or a key press's point was clicked. A
         # failure after that says so: the done check counts that click, and the model must not click again
         # as if nothing happened.
@@ -830,6 +832,7 @@ class NativeBrowserExecutor(Executor):
                     try:
                         # down() is inside the try: a stop that cancels it after the button went
                         # down must still release it (up() on a button that is up is harmless).
+                        drag_began = True
                         await page.mouse.down()
                         await page.mouse.move(action.x_end, action.y_end)
                     finally:
@@ -1004,6 +1007,8 @@ class NativeBrowserExecutor(Executor):
                 why = f"Type failed: it broke off part-way, so the field may hold part of the text: {exc}"
             elif clicked_first:
                 why = f"{at.value} failed: {clicked_first}: {exc}"
+            elif drag_began:
+                why = f"{at.value} failed: {DRAG_BUTTON_WENT_DOWN}: {exc}"
             return self._fail(action, redact(why, secret_values), FailureCategory.EXECUTION_ERROR)
         finally:
             if pending_tabs is not None:

@@ -27,7 +27,8 @@ the plain Gemini client (planner, checks); browser and desktop runs need `GEMINI
 
 Off by default. `OPERON_BROWSER_BACKEND=model` (or `OPERON_DESKTOP_BACKEND=model`) runs the
 profile named by `OPERON_MODEL_PROFILE`, a key of `src/operon/agent/backends/model_adapter/models.yaml`: `claude-sonnet-5-5`,
-`claude-opus-5-5`, `claude-fable-5-2` or `claude-haiku-5-5` (need `ANTHROPIC_API_KEY`), or `openai-computer-use` (gpt-6.1-sol, kept so old reports keep their meaning),
+`claude-sonnet-5-6`, `claude-opus-5-6` (needs 30-day data retention), `claude-opus-5-5`, `claude-fable-5-2` or `claude-haiku-5-5` (need `ANTHROPIC_API_KEY`;
+the two 5.6 models do not start with `OPERON_KEEP_SCREENSHOTS`, `OPERON_SHORT_CONTEXT` or `OPERON_SMART_CAPTURE` on, which change turns already sent), or `openai-computer-use` (gpt-6.1-sol, kept so old reports keep their meaning),
 `gpt-6.2-sol`, `gpt-6.3-astra` or `gpt-6-luna` (need `OPENAI_API_KEY`). OSWorld paid runs also take `gemini_model` (`gemini-3.5-flash-lite` default, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-4-carbon`; sets `OPERON_DESKTOP_MODEL`, only when no profile is chosen); an `openai_compat` profile reads `OPENWEIGHT_BASE_URL` and `OPENWEIGHT_API_KEY` (the key is masked in `settings.json`). A model run is
 always thin and the model's own "done" ends it, the same as Gemini's thin runs, so scores compare.
 An osworld batch cell takes `model=<profile or non-default Gemini model>` and a grounding cell refuses it (`evals/bench_batch.py`); the workflows give a

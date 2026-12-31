@@ -516,6 +516,14 @@ class OSWorldProvider(EnvironmentProvider):
         )
 
 
+# How the guards inside a snippet start their message; both exit before any key goes down.
+_GUARD_REFUSALS = (UNKNOWN_KEY_MESSAGE.split("{")[0], "cannot hold key ")
+
+
+def _guard_refused(reply: dict[str, Any]) -> bool:
+    return any(line.startswith(_GUARD_REFUSALS) for line in str(reply.get("error") or "").splitlines())
+
+
 class _StoppedBeforeLaunch(Exception):
     """A batch's stop check blocked a launch after the launch's own screenshot; the batch loop reports it."""
 
@@ -717,8 +725,8 @@ class OSWorldExecutor:
     async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
         A failed single action counts as input when its command may have reached the VM (no answer in time,
-        a dropped or unreadable reply, a server error), when a TYPE was refused (it may have clicked or
-        selected the field first) and when a TYPE failed after its first command. One that never reached the VM (a
+        a dropped or unreadable reply, a server error), when the VM refused its command (it did run and may
+        have got part way, KAN-469; not when the command's own key guard stopped it first) and when a TYPE failed after its first command. One that never reached the VM (a
         connect error or timeout, no free connection, a 4xx) sent none; a part-failed batch reports its
         earlier children's input."""
         if action.action_type is ActionType.BATCH:
@@ -786,7 +794,7 @@ class OSWorldExecutor:
                 if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
                                                         or launch_reply.get("returncode", 0) not in (0, None)):
                     shown = shown_text(json.dumps(launch_reply))
-                    return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
+                    return _failed(action, f"VM refused launch_app: the launch may have run: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
@@ -868,13 +876,21 @@ class OSWorldExecutor:
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
                     shown = shown_text(json.dumps(redact(reply, masks)))  # any stored value, not only the typed ones
-                    # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
+                    # KAN-469: a refused command did run and may have got part way, so it counts as input.
                     # KAN-457: the done check reads the prefix "VM refused type: ", so the note goes after it.
-                    half = "the field may hold part of the text: " if t is ActionType.TYPE and not index else ""
+                    # The snippet's own guard raised before any input: that command did not get part way.
+                    guarded = t is not ActionType.TYPE and _guard_refused(reply)
+                    if t is ActionType.TYPE:
+                        half = "" if index else "the field may hold part of the text: "
+                    elif guarded:
+                        half = ""
+                    else:
+                        dropped = ", so something may have been dragged or dropped" if t is ActionType.DRAG else ""
+                        half = f"the {t.value.replace('_', ' ')} may have partly run{dropped}: "
                     refused = redact(f"VM refused {t.value}{so_far}: {half}{shown}", masks)
                     # KAN-432: a TYPE refused on its first command confirms none of its text (typed is 0).
                     return (_typed_failed(action, refused, typed, bool(secret_values)) if t is ActionType.TYPE
-                            else _failed(action, refused)), index > 0 or t is ActionType.TYPE
+                            else _failed(action, refused)), index > 0 or not guarded
                 if pieces is not None:
                     typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True

@@ -100,6 +100,7 @@ except Exception as exc:  # pragma: no cover - exercised on headless CI
 from operon.models.capture import CaptureFrame  # noqa: E402
 from operon.models.common import FailureCategory, LoopStage  # noqa: E402
 from operon.models.execution import (  # noqa: E402
+    DRAG_BUTTON_WENT_DOWN,
     ExecutedAction,
     ExecutionAttemptTrace,
     ExecutionTrace,
@@ -644,12 +645,13 @@ def _release_mouse() -> None:
     _unchecked(pyautogui.mouseUp)()
 
 
-def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
+def _drag_gesture(x: int, y: int, x_end: int, y_end: int, went_down: list[bool] | None = None) -> None:
     """Press at (x, y), move to the drop point, release. Explicit mouseDown/moveTo/mouseUp is
     reliable on Windows, where dragTo can fail under DPI scaling or focus issues. Runs in one
     worker thread so the keys held around it are released even if the run is stopped. The
     button is released without the fail-safe check, so a drop in a screen corner (0, 0) cannot
-    leave it down."""
+    leave it down. ``went_down`` gets an entry once mouseDown is attempted, so the caller can
+    say that something may have been dragged or dropped (KAN-469)."""
     x, y = _off_corner(x, y)
     x_end, y_end = _off_corner(x_end, y_end)
     pressed = False
@@ -657,6 +659,8 @@ def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
         pyautogui.moveTo(x, y)
         time.sleep(0.15)
         pressed = True
+        if went_down is not None:
+            went_down.append(True)
         pyautogui.mouseDown()
         time.sleep(0.1)
         pyautogui.moveTo(x_end, y_end, duration=0.6)
@@ -1840,10 +1844,13 @@ class DesktopExecutor(Executor):
         if gate is not None:
             return gate
         input_sent = False
+        went_down: list[bool] = []
         try:
             # One worker call: keys down, drag, keys up. A run stopped mid-drag cancels only the
             # await, never the worker thread, so its own finally still releases every key.
-            await asyncio.to_thread(_with_keys_held, keys, _drag_gesture, action.x, action.y, action.x_end, action.y_end)
+            await asyncio.to_thread(
+                _with_keys_held, keys, _drag_gesture, action.x, action.y, action.x_end, action.y_end, went_down
+            )
             input_sent = True  # only after the whole gesture: a drag that broke part-way is a failure
             after_path = await self._capture_after()
             return self._ok(
@@ -1854,7 +1861,8 @@ class DesktopExecutor(Executor):
         except Exception as exc:
             if input_sent:
                 return self._ran(action, exc).model_copy(update={"visual_variance": variance})
-            return self._fail(action, f"Drag failed: {exc}", FailureCategory.EXECUTION_ERROR)
+            why = f"{DRAG_BUTTON_WENT_DOWN}: {exc}" if went_down else str(exc)
+            return self._fail(action, f"Drag failed: {why}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_scroll(self, action: AgentAction) -> ExecutedAction:
         if action.scroll_amount is None:

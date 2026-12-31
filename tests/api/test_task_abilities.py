@@ -551,3 +551,22 @@ async def test_a_record_of_every_value_keeps_only_what_narrows(monkeypatch, tmp_
     assert seen["intent_check"] and seen["fresh_look"]
     record = await loop.run_store.get_run(run_id)
     assert abilities.own_choice(record)["write_file"] is False
+
+
+@pytest.mark.parametrize("environment", ["browser", "desktop"])
+@pytest.mark.parametrize("profile,why", [
+    ("claude-sonnet-5-6", "Not with a Claude 5.6 model."),
+    ("claude-opus-5-6", "Not with a Claude 5.6 model."),
+    ("claude-opus-5-5", None),
+    ("gpt-6.1-sol", None),
+    ("", None),
+])
+def test_a_server_on_claude_5_6_does_not_offer_watch_moving_screens(monkeypatch, environment, profile, why) -> None:
+    # KAN-539: that model is sent no extra pictures, so the switch would cost money for nothing.
+    monkeypatch.setenv(f"OPERON_{environment.upper()}_BACKEND", "model")
+    monkeypatch.setenv("OPERON_MODEL_PROFILE", profile)
+    where = {"environment": environment, "model": None, "mode": "risky", "on_host": True}
+    row = {row["id"]: row for row in abilities.options(**where)}["smart_capture"]
+    assert (row["available"], row["why_not"] or None) == (why is None, why)
+    assert abilities.refusal({"smart_capture": True}, **where) == (
+        why and f'"Watch moving screens" cannot be turned on for this task. {why}')

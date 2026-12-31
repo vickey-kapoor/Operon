@@ -37,7 +37,11 @@ from operon.agent.backends.routed import RoutedBackend
 from operon.agent.perception import PerceptionService
 from operon.agent.policy import PolicyService
 from operon.agent.tools import enabled_tools, function_declarations
-from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.api.runtime_config import (
+    browser_mode_config,
+    desktop_mode_config,
+    history_edit_problem,
+)
 from operon.clients.anthropic_computer_use import (
     AnthropicComputerUseHttpClient,
     launch_app_tool,
@@ -79,6 +83,8 @@ def build_model_backend(
     if environment not in profile.environments:
         raise ModelRegistryError(f"profile {profile.name} does not support {environment}")
     if profile.adapter == "claude_native":
+        if not chosen and (problem := history_edit_problem(profile.model, get_settings())):
+            raise ModelRegistryError(problem)
         backend_cls = BrowserClaudeComputerUseBackend if environment == "browser" else DesktopClaudeComputerUseBackend
         if not client:
             if environment == "desktop":

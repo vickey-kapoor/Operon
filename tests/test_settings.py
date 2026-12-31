@@ -187,6 +187,7 @@ _EXPERIMENTAL_OFF = [
     ("browser_extra_headers", {}),
     ("fresh_look", False),
     ("change_note", False),
+    ("unchanged_note", False),
     ("smart_capture", False),
     ("running_plan", False),
     ("loop_flag", False),

@@ -117,6 +117,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_MAX_STEP_SECONDS": "0",
     "OPERON_USE_VERTEX": "off",
     "OPERON_CHANGE_NOTE": "off",
+    "OPERON_UNCHANGED_NOTE": "off",
     "OPERON_BATCH_HINT": "off",
     "OPERON_LOOP_FLAG": "off",
     "OPERON_KEEP_SCREENSHOTS": "0",

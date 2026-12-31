@@ -18,10 +18,22 @@ Approve), `~/.operon` and a local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
-- **Stories are built in the claude.ai project's threads (Vickey, 2026-12-27: "It can happen here").** The project chat
-  runs the work and the threads do the building (Vickey, 2026-12-28). The project also
-  does research, planning, specs, Jira, Confluence, health checks and summaries. Vickey's own Claude Code sessions take
-  only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
+- **Three claude.ai projects (Vickey, 2026-12-30).** "Operon planning and research" plans: research, specs, approvals,
+  Jira, Confluence, health checks and summaries. "Operon coder" builds the stories. "Operon reviewer" checks and ships them.
+  The planning project finishes and ships the builds it already had running and starts no new ones, small bugs included;
+  the one exception is KAN-660 (hidden tests), built there after KAN-656 merges. Operon coder builds KAN-656 first; new
+  approved jobs go to it once KAN-656 has merged. This split wins wherever this file, `docs/merging.md`,
+  `docs/local-playbook.md`, `AGENTS.md` or the pipeline skill (`.claude/skills/pipeline/SKILL.md`) says that the project chat, the story
+  thread or "you" starts builds, marks a PR ready, reviews it, merges it or closes its story; every check, review and approval stays:
+  - **Operon coder stops at a draft PR** with its checks green, its description filled in and a short handover note on it, and
+    tells Operon reviewer the story, the PR link and the head commit. It never marks a PR ready, runs the verifier or Fable on
+    it, starts the gate for it, merges it or moves its story to Done. When the reviewer sends problems back (its own, Codex's,
+    the verifier's or Fable's), the coder fixes them on the same PR and tells the reviewer the new head commit.
+  - **Operon reviewer takes over from there**: it checks the draft, marks it ready, sees the Codex review through, runs the verifier
+    and Fable where they apply, starts the gate or merges by hand where `docs/merging.md` allows it, parks the PR when a
+    review limit is reached, and moves the story to Done after the merge.
+  - The builds the planning project already had running, and KAN-660, do not change hands: the planning project takes those all the way.
+- Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
   building it, with a link. Never take a story that is already In Progress.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
@@ -38,17 +50,19 @@ Approve), `~/.operon` and a local `.env`.
   If fixing its notes needs any other new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
   instead of starting another round. The Codex review after a Fable fix commit does not count toward
   the 3.
-- When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
-  or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
-  weekly summary, and she is told only if the try failed or stalled. A broken main has one owner, named by the
+- When main is broken, fix the real cause in a normal PR, or undo the whole merge that broke it in one (Vickey,
+  2026-12-30), never by skipping, disabling, ignoring or weakening a test or check; Codex, and on a needs-vickey PR the
+  verifier and Fable, fail any PR that does. One try per break, a fix or an undo; a flaky result waits for the weekly
+  summary. The 6 PM review says what broke and whether the try worked, failed or stalled (Vickey, 2026-12-30; before, she
+  was told only if it failed or stalled). A broken main has one owner, named by the
   project chat (Vickey, 2026-12-27); anyone else who sees it reports it and does not fix it. No new story starts while a try is running. The
   pickup never starts a `paid-run` story on its own. The weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
-  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in project threads.
+  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in the Operon coder project (Vickey, 2026-12-30).
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
 - **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
   what's next, and ask for missing approvals before it runs out. The approval limits do not change.
-- At most five builds at once, one story each (Vickey, 2026-12-28), from any approved epic (Vickey, 2026-12-30: "5,
+- At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
   from any epic"; there is no limit on how many epics are in development). A story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
@@ -147,6 +161,18 @@ Approve), `~/.operon` and a local `.env`.
   in Jira or on the Confluence page with a "(from Claude)" comment quoting her reply, so she never has to open Jira or date
   a page. An unanswered one is listed again the next day. Claude never assumes a yes. Paid runs do not change: her OK for that
   run and its cost, then her own Approve in GitHub.
+- **When a build hits something unexpected (Vickey, 2026-12-30: "yes" to the edge-case table).** If the next step is free
+  and can be undone, Claude decides and lists it in the 6 PM review. Otherwise it waits there for her yes. This changes
+  nothing she is always asked about (above).
+  - A story turns out much bigger than the spec said: pause it and ask in the review.
+  - The audit missed something and code would break: fix it if it is inside the spec, else ask in the review.
+  - A test or check keeps failing: retry, then park the PR and say why. Never weaken the check.
+  - Two builds touch the same code: run them one after the other.
+  - Something merged breaks main: its one owner, named by the project chat, undoes or fixes it right away, one try, then tells
+    her in the review ("When main is broken", under "Who does what" above). Anyone else only reports it.
+  - She says "stop" mid-build: stop, and keep the work unmerged.
+  - The spec is unclear: take the safest reading and say which one in the review.
+  - A leaked secret or an unexpected cost does not wait for the review: message her at once.
 - Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
   a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). When nothing else can start,
@@ -209,7 +235,7 @@ Approve), `~/.operon` and a local `.env`.
   [decision log](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20250855). Warn her when the month's costs
   pass $100. Review these rules with her after two weeks (about 2027-01-10), then monthly.
 - **"Only bug me for paid runs" (Vickey, 2026-12-21).** This wins over the list in the next bullet: right away, message her only
-  about a paid run or something that could cost money. Everything else waits for the scheduled reports. Always answer her own messages.
+  about a paid run, something that could cost money, or a leaked secret (added 2026-12-30). Everything else waits for the scheduled reports. Always answer her own messages.
 - Between weekly summaries (KAN-223), message her only when something needs her right away: main is broken and needs
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
@@ -267,7 +293,7 @@ Approve), `~/.operon` and a local `.env`.
 
 ## Coding in Claude Code in the cloud (Vickey, 2026-12-18)
 "All coding is happening in Claude Code Cloud not local." All coding runs in Claude Code in the cloud (claude.ai/code),
-not on her PC, mainly in the claude.ai project's threads (2026-12-27).
+not on her PC, mainly in the Operon coder project (Vickey, 2026-12-30; "Three claude.ai projects" above).
 The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (read when building a story) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
 and the broken-main rules; `docs/local-setup.md` is her install checklist for
 when she works in her own checkout on the PC. The agents are `scanner`, `coder`,

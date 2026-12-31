@@ -4,7 +4,7 @@ Document control: created 2026-12-11 · approver: Vickey · status: draft for he
 the PC).
 
 All coding happens in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). Stories are
-built in the claude.ai project's threads; her own sessions take only what she hands them (2026-12-27). This playbook is not loaded by itself (that cost tokens in every
+built in the Operon coder project (Vickey, 2026-12-30); her own sessions take only what she hands them (2026-12-27). This playbook is not loaded by itself (that cost tokens in every
 session and subagent): read it when you build a story. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
 `docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. `docs/local-setup.md` is only for when she works in her own checkout on the PC.
 
@@ -30,6 +30,8 @@ session and subagent): read it when you build a story. It adds what used to live
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
+**Who does which step:** Operon coder does steps 1 to 4, then fills in the PR description (step 5), leaves the PR a draft and hands it over; Operon reviewer marks it ready and does the rest, sending problems back to the coder (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
+
 1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
@@ -93,10 +95,12 @@ another story, and say so.
   merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
 
 ## Broken main
-Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
+The one owner named by the project chat fixes the real cause in a normal PR, or undoes the whole merge that broke main in one
+(Vickey, 2026-12-30); anyone else only reports it. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
-the failing workflow on main to check it is still red; never re-run the old run. One fix try per break. Give up when the
+the failing workflow on main to check it is still red; never re-run the old run. One try per break, a fix or an undo; the 6 PM
+review says how it went. Give up when the
 cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a line to the lesson file for that code.
 Open a `main-broken` issue only if one is not open already.
 

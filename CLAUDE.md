@@ -31,7 +31,7 @@ it whole.
 - Work only on Jira stories Vickey approved (her "Approved", or label `spec-approved` or `tech-debt`; her yes on an
   epic or spec covers all its stories, so never ask for each). Never type "Approved" for her. Start every Jira comment with "(from Claude)".
 - Every claim to Vickey names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).
-  Write to her in plain, short, everyday words. Right away, message her only about paid runs or cost.
+  Write to her in plain, short, everyday words. Right away, message her only about paid runs, cost or a leaked secret.
 - All coding runs in Claude Code in the cloud, not on Vickey's PC. Never touch her checkout there.
 
 ## Spend few tokens (Vickey, 2026-12-26: "We are burning tokens like anything")

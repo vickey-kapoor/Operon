@@ -538,7 +538,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         why = broke_off(None if hit else exit_code, timed_out, run_status)
         capped = bool(hit) and run_status not in ENDED_BY_ITSELF
         if why and not error:
-            error = f"{why}: {scrub(m.stderr_tail(err_text or out_text))}" if exit_code else why
+            error = f"{why}: {m.stderr_tail(err_text or out_text, hide=scrub)}" if exit_code else why
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)

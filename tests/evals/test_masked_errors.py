@@ -254,6 +254,12 @@ def test_a_web_benchmark_masks_the_exit_output_before_the_cut(run_one: Callable[
     _clean(error)
 
 
+def test_webarena_hides_the_demo_login_before_the_cut(tmp_path: Path) -> None:
+    demo = webarena.DEMO_PASSWORD
+    error = _webarena_exit(tmp_path, demo + "." * (300 - 5))  # five of its characters fall on the kept side
+    assert "....." in error and demo[-5:] not in error
+
+
 def test_the_exit_output_hides_one_extra_header_value(monkeypatch: pytest.MonkeyPatch) -> None:
     value = "header-" + "Only0value"
     monkeypatch.setenv("OPERON_BROWSER_EXTRA_HEADERS", json.dumps({"X-Token": value}))

@@ -100,6 +100,24 @@ def test_an_approved_gpt_step_names_the_answer_file_it_saved(tmp_path: Path) -> 
         saved = json.loads(Path(debug.parsed_artifact_path).read_text(encoding="utf-8"))
         assert saved["decision"]["action"]["action_type"] == "click"
         assert debug.diagnostics_artifact_path is None  # nothing writes one
+        # No model call, so there is no prompt or raw answer to name (KAN-493).
+        assert debug.prompt_artifact_path is None and debug.raw_response_artifact_path is None
+
+    for log in logs:
+        for debug in (log.perception_debug, log.policy_debug):
+            for name, path in debug.model_dump().items():
+                if name.endswith("_artifact_path") and path:
+                    assert Path(path).exists(), f"step {log.step_index}: {name} {path} does not exist"
+    state = json.loads((run.run_dir / "state.json").read_text(encoding="utf-8"))
+    model_files = [Path(path) for path in state["artifact_paths"] if Path(path).name.startswith("model_")]
+    assert model_files and all(path.exists() for path in model_files)
+
+    from operon.store.replay import render_run_replay
+
+    text = render_run_replay(approved.run_id, root_dir=run.run_dir.parent)
+    step = text.split(f"Step {approved.step_index}: ")[1].split("\n\n")[0]
+    assert "perception_prompt: none" in step and "policy_raw: none" in step
+    assert "None" not in step
 
 
 def test_a_failed_perceive_step_names_only_files_that_exist(tmp_path: Path, monkeypatch) -> None:

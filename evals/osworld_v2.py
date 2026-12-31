@@ -109,7 +109,7 @@ DEMO_LOG_LINES = 400
 EVALUATE_SETTLE_S = 20.0
 SPEC = BenchSpec(prog="osworld_v2", benchmark="osworld-v2.1-subset", title="OSWorld 2.0", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
-                 hybrid=False, none_reset_is_error=False)
+                 hybrid=False, none_reset_is_error=False, client_password=PASSWORD)
 
 # The only words the public report and the public lines may hold.
 STATUSES = ("passed", "failed", "timed_out", "error", "cost_capped")
@@ -928,6 +928,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "model_id": model_id, "done_check": done_check,
         "fresh_look": bench_runner.SHARED_SETTINGS["OPERON_FRESH_LOOK"],
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
+        "password_line": not args.demo and bool(SPEC.client_password),  # a demo asks no model
         "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
         "summary": summary, "results": rows,
         "prices": run_prices(rows, started_at),

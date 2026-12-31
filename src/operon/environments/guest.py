@@ -12,6 +12,7 @@ Every request needs ``Authorization: Bearer <token>``. Files the executor writes
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
 import inspect
@@ -49,6 +50,8 @@ CALLABLE_METHODS = frozenset(
 )
 # ExecutedAction fields that name a file on the guest; their bytes are sent back.
 FILE_FIELDS = ("artifact_path", "execution_trace_artifact_path")
+# Waits between tries to read /capture's screenshot, about a second in all; a locked file is often soon free (KAN-674).
+_READ_WAITS_S = (0.01, 0.03, 0.1, 0.3, 0.6)
 
 
 class ExecuteRequest(BaseModel):
@@ -96,6 +99,23 @@ def _read_b64(path: str | None) -> str | None:
     except OSError:
         logger.debug("guest: could not read %s", path, exc_info=True)
         return None
+
+
+async def _read_capture_b64(path: str | None) -> str | None:
+    """The step's screenshot as base64. A step cannot go on without it, so a failed read is tried
+    again, and after the last try the reply says why (KAN-674)."""
+    if not path:
+        return None
+    for wait in (*_READ_WAITS_S, None):
+        try:
+            return base64.b64encode(Path(path).read_bytes()).decode("ascii")
+        except OSError as exc:
+            logger.warning("guest: could not read the screenshot (%s: %s)", type(exc).__name__, exc.strerror or exc)
+            if wait is None:
+                why = f"{type(exc).__name__}: {exc.strerror or exc}"
+                raise HTTPException(status_code=500, detail=f"The screenshot could not be read: {why}") from exc
+            await asyncio.sleep(wait)
+    raise AssertionError("unreachable: the last try returns or raises")
 
 
 def build_guest_executor():
@@ -153,8 +173,10 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
     @app.post("/capture", dependencies=guarded)
     async def capture() -> dict[str, Any]:
         frame = await executor.capture()
-        png = _read_b64(frame.artifact_path)
-        _remove(frame.artifact_path)
+        try:
+            png = await _read_capture_b64(frame.artifact_path)
+        finally:
+            _remove(frame.artifact_path)
         return {"frame": frame.model_dump(mode="json"), "png": png}
 
     @app.post("/peek", dependencies=guarded, response_model=None)

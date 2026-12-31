@@ -1426,7 +1426,7 @@ def test_an_osworld_2_report_is_a_run_of_its_own_with_partial_scores(tmp_path) -
     assert [p.name for p in find_reports([tmp_path])] == ["osworld_v2-20261224T101500.json"]
     run, tasks = to_rows(prepare(_osworld_v2_report(), {}))
     assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("osworld2", "osworld2", "computer_use", "gemini-3.6-flash")
-    assert run["key"] == "osworld2-osworld2-computer_use-thin-20261224T101500Z"
+    assert run["key"] == "osworld2-osworld2-computer_use-thin-password-20261224T101500Z"
     assert run["flagged"] is None and run["summary"]["success"] == 1 and run["summary"]["mean_score"] == 0.8
     assert [(t["task"], t["outcome"], t["result"]["score"]) for t in tasks] == [
         ("osworld_v2/001", "success", 1.0), ("osworld_v2/002", "failure", 0.6)]
@@ -1565,8 +1565,8 @@ def test_a_backfilled_osworld_2_run_is_compared_with_its_own_task_list(monkeypat
 
 def test_osworld_2_runs_with_other_limits_are_other_cells() -> None:
     default = prepare(_osworld_v2_report(), {})["config"]
-    assert (default["harness_profile"], default["max_steps"], default["max_task_cost_usd"]) == ("thin", 150, 2.0)
-    for change, harness in (({"max_steps": 100}, "thin-100steps-2usd"), ({"max_task_cost_usd": 5.0}, "thin-150steps-5usd")):
+    assert (default["harness_profile"], default["max_steps"], default["max_task_cost_usd"]) == ("thin-password", 150, 2.0)
+    for change, harness in (({"max_steps": 100}, "thin-password-100steps-2usd"), ({"max_task_cost_usd": 5.0}, "thin-password-150steps-5usd")):
         run, _ = to_rows(prepare(_osworld_v2_report(**change), {}))
         assert run["harness_profile"] == harness and harness in run["key"]
 
@@ -1605,6 +1605,17 @@ def test_running_plan_and_planner_runs_are_their_own_cells() -> None:
     assert [r["config"]["done_proof"] for r in rows] == [False] * 5 + [True, True]
 
 
+def test_kan_540_a_password_line_run_is_its_own_cell_and_an_old_report_keeps_its_cell() -> None:
+    arms = [{}, {"password_line": True}, {"password_line": True, "hybrid": True, "done_check": True}]
+    rows = [to_rows(prepare(_full_osworld_report(**arm), {}))[0] for arm in arms]
+    assert [r["harness_profile"] for r in rows] == ["thin", "thin-password", "thin-password-hybrid-donecheck"]
+    assert len({r["key"] for r in rows}) == len(rows)
+    assert [r["config"]["password_line"] for r in rows] == [False, True, True]
+    v2 = _osworld_v2_report()
+    assert v2["password_line"] is True
+    assert to_rows(prepare(v2, {}))[0]["harness_profile"] == "thin-password"
+
+
 def test_the_page_names_every_osworld_switch() -> None:
     import shutil
     import subprocess
@@ -1631,6 +1642,10 @@ def test_the_page_names_every_osworld_switch() -> None:
         "thin-planner-claude-opus-5-5-doneproof": "G \u00b7 thin, planner Claude Opus 5.5, done proof",
         "thin-planner-claude-opus-5-5-100steps-5usd":
             "G \u00b7 thin, planner Claude Opus 5.5 \u00b7 100 steps, $5 a task",
+        "thin-password": "G \u00b7 thin, password line",
+        "thin-password-doneproof": "G \u00b7 thin, password line, done proof",
+        "thin-password-hybrid-donecheck": "G \u00b7 thin, password line, with tools and structure, done check",
+        "thin-password-100steps-5usd": "G \u00b7 thin, password line \u00b7 100 steps, $5 a task",
         "full": "G", "thin-other": "G",
     }
     names = (dashboard_dir / "models.js").read_text(encoding="utf-8")

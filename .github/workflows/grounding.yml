@@ -1,9 +1,9 @@
 name: Run click-accuracy test (engine)
 run-name: Gemini · Click accuracy (manual)
 
-# Runs the ScreenSpot grounding eval (evals/grounding.py): one model call per
-# sample through Operon's Gemini computer-use backend, scored hit or miss against the
-# target's box. No browser and no API server. Manual only: every run spends model
+# Runs the grounding eval (evals/grounding.py): one model call per sample through
+# Operon's Gemini computer-use backend, scored against the target. The three ScreenSpot
+# sets by default; OSWorld-G only when picked as `set`. No browser and no API server. Manual only: every run spends model
 # credits. Stops once it has spent max_cost_usd (MAX_RUN_COST_USD).
 
 on:
@@ -13,8 +13,13 @@ on:
         description: "Gemini model (empty: gemini-3.5-flash-lite)"
         default: ""
       per_set:
-        description: "Samples per set (v2-desktop, v2-web, pro)"
+        description: "Samples per set (of v2-desktop, v2-web, pro, or of the one set picked)"
         default: "100"
+      set:
+        description: "One set only (empty: the three ScreenSpot sets; OSWorld-G runs only when picked)"
+        type: choice
+        options: ["", "v2-desktop", "v2-web", "pro", "osworld-g"]
+        default: ""
       max_cost_usd:
         description: "Stop once the run has spent this many USD (above 0)"
         default: "5"
@@ -33,6 +38,7 @@ on:
     inputs:
       model: {type: string, default: ""}
       per_set: {type: string, default: "100"}
+      set: {type: string, default: ""}
       max_cost_usd: {type: string, default: "5"}
       zoom: {type: string, default: "off"}
       # "true": check the key and stop (KAN-282 gate check; gate-dryrun.yml).
@@ -137,11 +143,12 @@ jobs:
         env:
           MODEL: ${{ inputs.model }}
           PER_SET: ${{ inputs.per_set }}
+          SET: ${{ inputs.set }}
           ZOOM: ${{ inputs.zoom || 'off' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -o pipefail
-          uv run python -m evals.grounding --per-set "$PER_SET" --zoom "$ZOOM" ${MODEL:+--model "$MODEL"} | tee grounding.txt
+          uv run python -m evals.grounding --per-set "$PER_SET" --zoom "$ZOOM" ${SET:+--set "$SET"} ${MODEL:+--model "$MODEL"} | tee grounding.txt
 
       - name: Summary
         if: always()

@@ -12,7 +12,7 @@ run-name: Paid run · started by hand
 #
 #   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1; mind2web limit=5 cap=1; webarena limit=5 cap=1; webgames limit=5 cap=1
 #
-# grounding cells take zoom, per_set=<n>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
+# grounding cells take zoom, per_set=<n>, set=<v2-desktop|v2-web|pro|osworld-g>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
 # model=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|gpt-6-luna, or a Gemini
 # model gemini-3.5-flash-lite|gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.5-flash-lite; raise cap=, e.g. cap=6, for a
@@ -102,6 +102,7 @@ jobs:
       ref: ${{ matrix.ref }}
       zoom: ${{ matrix.zoom }}
       per_set: ${{ matrix.per_set }}
+      set: ${{ matrix.set }}
       max_cost_usd: ${{ matrix.cap }}
       artifact_suffix: ${{ matrix.suffix }}
     # Named, never inherited: the benchmarked code never sees the dashboard, Blob, Slack or Azure secrets. The key is

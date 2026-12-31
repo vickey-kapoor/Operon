@@ -25,7 +25,8 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
     webgames only=maze model=claude-sonnet-5-5 cap=1
 
 ``grounding`` words: ``zoom|zoom=dense|zoom=always`` (KAN-82: OPERON_ZOOM), ``per_set=<1..500>``
-(samples per set, default 100), ``pr=<number>`` (that PR's head) or ``ref=<branch, tag or commit>``
+(samples per set, default 100; up to 564 with ``set=osworld-g``),
+``set=<v2-desktop|v2-web|pro|osworld-g>`` (one set; none is the three ScreenSpot sets, without OSWorld-G), ``pr=<number>`` (that PR's head) or ``ref=<branch, tag or commit>``
 (default: the default branch), ``cap=<USD>`` (default 3).
 
 ``osworld`` words: ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
@@ -102,6 +103,9 @@ DEFAULT_CAP_USD = 3.0
 DEFAULT_MAX_TOTAL_USD = 10.0
 DEFAULT_PER_SET = 100
 MAX_PER_SET = 500
+# evals.grounding.ALL_SETS, written out: this module runs without Operon installed (a test keeps them equal).
+GROUNDING_SETS = ("v2-desktop", "v2-web", "pro", "osworld-g")
+OSWORLD_G_SAMPLES = 564  # the whole set, the most per_set= can be with set=osworld-g
 OSWORLD_TASKS = 25
 MIND2WEB_TASKS = 25
 WEBARENA_TASKS = 25
@@ -160,6 +164,7 @@ class Cell:
     kind: str  # "grounding", "osworld", "mind2web", "webarena" or "webgames"
     zoom: str = "off"  # grounding only
     per_set: int = DEFAULT_PER_SET  # grounding only
+    set_name: str = ""  # grounding only: one set; empty is the three ScreenSpot sets
     limit: int = OSWORLD_TASKS  # every kind but grounding; 0 is read as all
     only: str = ""  # every kind but grounding: a task id prefix (webarena: the whole number), overrides limit
     steps: int = DEFAULT_STEPS  # every kind but grounding (a mind2web, webarena or webgames cell starts at its own default)
@@ -198,6 +203,8 @@ class Cell:
                 label += f" · {self.steps} steps"
             return label
         label = "Gemini · Grounding"
+        if self.set_name:
+            label += " · OSWorld-G" if self.set_name == "osworld-g" else f" · {self.set_name}"
         if self.zoom != "off":
             label += f" · zoom {self.zoom}"
         if self.per_set != DEFAULT_PER_SET:
@@ -243,6 +250,9 @@ def parse_line(line: str, number: int) -> Cell | None:
         raise BatchError(f"{where}: give one model= per line (a second one would set both a registry model and a Gemini model).")
     if sum(1 for w in words if w.startswith("planner=")) > 1:
         raise BatchError(f"{where}: give one planner= per line.")
+    if sum(1 for w in words if w.startswith("set=")) > 1:
+        raise BatchError(f"{where}: give one set= per line.")
+    max_per_set = OSWORLD_G_SAMPLES if "set=osworld-g" in words else MAX_PER_SET  # whatever the word order
     for word in words:
         if word in KINDS:
             continue
@@ -280,10 +290,17 @@ def parse_line(line: str, number: int) -> Cell | None:
             if cell.planner not in PLANNER_MODELS:
                 raise BatchError(f"{where}: planner= must be one of {', '.join(PLANNER_MODELS)}.")
             continue
+        if word.startswith("set="):
+            if cell.kind != "grounding":
+                raise BatchError(f"{where}: set= is for grounding cells.")
+            cell.set_name = word.removeprefix("set=")
+            if cell.set_name not in GROUNDING_SETS:
+                raise BatchError(f"{where}: set= must be one of {', '.join(GROUNDING_SETS)}.")
+            continue
         if cell.kind == "grounding" and word in ("zoom", "zoom=dense", "zoom=always"):
             cell.zoom = "always" if word == "zoom=always" else "dense"
         elif cell.kind == "grounding" and word.startswith("per_set="):
-            cell.per_set = _number(word, "per_set", 1, MAX_PER_SET, where)
+            cell.per_set = _number(word, "per_set", 1, max_per_set, where)
         elif cell.kind != "grounding" and word.startswith("limit="):
             total = OSWORLD_TASKS if cell.kind == "osworld" else BROWSER_KINDS[cell.kind][0]
             cell.limit = _number(word, "limit", 0, total, where) or total
@@ -356,7 +373,7 @@ def parse_batch(text: str, max_total_usd: float = DEFAULT_MAX_TOTAL_USD) -> list
     seen: set[tuple] = set()
     for cell in cells:
         # only= overrides limit, so limit is not part of the cell's identity then.
-        key = (cell.kind, cell.zoom, cell.per_set, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.gemini_model, cell.done_check, cell.hybrid, cell.running_plan, cell.planner, cell.pr, cell.ref)
+        key = (cell.kind, cell.zoom, cell.per_set, cell.set_name, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.gemini_model, cell.done_check, cell.hybrid, cell.running_plan, cell.planner, cell.pr, cell.ref)
         if key in seen:
             raise BatchError(f"{cell.label} is in the batch twice.")
         seen.add(key)
@@ -406,7 +423,7 @@ def matrices(cells: list[Cell]) -> dict:
         cap, suffix = f"{cell.cap:g}", f"-cell{index}"
         if cell.kind == "grounding":
             grounding.append(
-                {"label": cell.label, "ref": cell.ref, "zoom": cell.zoom, "per_set": str(cell.per_set), "cap": cap, "suffix": suffix}
+                {"label": cell.label, "ref": cell.ref, "zoom": cell.zoom, "per_set": str(cell.per_set), "set": cell.set_name, "cap": cap, "suffix": suffix}
             )
         elif cell.kind in BROWSER_KINDS:
             browser[cell.kind].append(

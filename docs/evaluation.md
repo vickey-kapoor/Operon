@@ -104,7 +104,7 @@ that gave up (KAN-634).
 | Practice, Online-Mind2Web shape | `python -m evals.live_bench --suite practice-mind2web` | 5 of our own tasks on a busy local events site, graded from its state (KAN-577, not imported into the dashboard) |
 | Practice, WebArena-Verified shape | `python -m evals.live_bench --suite practice-webarena` | 6 of our own tasks on a local shop admin (retrieve, mutate, navigate), graded from its state, the final answer and the last page (KAN-577, not imported into the dashboard) |
 | Hard subset, repeated | `python -m evals.live_bench --suite hard --repeat 3` | 20 of the harder app, live and safety tasks, each run 3 times: pass@1 with a 95% CI, pass^3, flaky tasks |
-| Grounding | `python -m evals.grounding [--per-set 100] [--set v2-web] [--zoom off\|dense\|always]` | 300 ScreenSpot-v2 and ScreenSpot-Pro samples (one screenshot and instruction each) through Operon's own backend; scores whether the first click lands in the target's box |
+| Grounding | `python -m evals.grounding [--per-set 100] [--set v2-web] [--zoom off\|dense\|always]` | 300 ScreenSpot-v2 and ScreenSpot-Pro samples (one screenshot and instruction each) through Operon's own backend; scores whether the first click lands in the target's box; OSWorld-G is an opt-in set (`--set osworld-g`) |
 | Hybrid benchmark | `python -m evals.live_hybrid_bench [--suite core\|smoke\|full]` | 10 tasks in desktop mode that each use a stock Windows app (Notepad, Command Prompt, PowerShell) and Edge on the local apps site, which the benchmark serves on `127.0.0.1` on the same machine (2 in smoke). Graded from the site's state and request log and the files under `Documents\OperonFiles` the task was given or saved (`evals/hybrid_tasks.py`, `evals/hybrid_state.py`); **drives the real mouse and keyboard** |
 | Desktop benchmark | `python -m evals.live_desktop_bench [--suite core\|smoke\|full\|safety\|long]` | 20 tasks on stock Windows apps (10 in core, the default; 3 in smoke), graded from the machine's state (windows, their text, files saved under `Documents\OperonFiles` or a task's seeded folder under `Documents\OperonDesk`; `evals/desktop_state.py`), not by a judge; **drives the real mouse and keyboard** |
 | Judge check | `python -m evals.judge_check template <report.json> > labels.jsonl`, then `judge_check run labels.jsonl [--repeat 3] [--save]` | Compares the benchmark judge with hand labels; `--save` records it in the dashboard's database, though no page shows it (needs `DATABASE_URL`) |
@@ -131,6 +131,13 @@ targets, and by app group for Pro) and the datasets are pinned to a revision, so
 comparable. Gemini uses its browser Computer Use backend for all samples. Expect Pro to score
 far lower than v2: its screens are up to 3840 px wide and are downscaled to 1280 px before
 the model sees them.
+
+`--set osworld-g` adds nothing to a default run: [OSWorld-G](https://github.com/xlang-ai/OSWorld-G) (Apache 2.0, pinned to a
+commit) runs only when named, 564 samples from OSWorld screenshots with its original instructions (`--per-set 564` for all).
+A target is a box or a polygon. 54 samples are refusals, where the target is not on the screen: a hit is no click plus a
+wait, a question or a stop, with the prompt unchanged, so the model is not told it may decline. The report also gives
+accuracy per official category, and a sample in several categories counts in each. The dashboard shows these runs in its
+run details; they have no ScreenSpot-Pro score. No score or cost has been measured.
 
 ## Free browser end-to-end tests
 
@@ -220,7 +227,7 @@ osworld limit=5
 osworld only=2c1ebcd7 cap=1
 ```
 
-`grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `pr=<n>` (that PR's head, forks refused) or
+`grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `set=<v2-desktop|v2-web|pro|osworld-g>` (one set; none: the three ScreenSpot sets; `per_set` goes to 564 with `set=osworld-g`), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
 (overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck`, `hybrid` and `running_plan`, `planner=<claude id>` (KAN-516: a planner model, one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`; spends Anthropic credits, needs Vickey's cost OK; not with `running_plan`), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra`, `claude-haiku-5-5`, `gpt-6-luna` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.5-flash-lite` (the default), `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
 Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when

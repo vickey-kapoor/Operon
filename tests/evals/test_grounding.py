@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -17,8 +18,10 @@ from evals import grounding
 from evals.grounding import (
     Sample,
     first_point,
+    osworld_g_samples,
     pro_samples,
     score,
+    score_sample,
     stratified,
     v2_samples,
 )
@@ -422,3 +425,198 @@ def test_kan_513_priced_models_and_their_old_names_are_accepted(model) -> None:
     from evals.bench_runner import current_gemini_model
 
     grounding.BackendFactory(current_gemini_model(model), None)
+
+
+OSWORLD_G = json.loads((Path(__file__).parents[1] / "fixtures" / "osworld_g.json").read_text(encoding="utf-8"))
+BOX, WIDE_BOX, OCTAGON, STAR, REFUSAL = (row["id"] for row in OSWORLD_G["rows"])
+
+
+def _osworld() -> dict[str, Sample]:
+    return {s.id: s for s in osworld_g_samples(OSWORLD_G["rows"], OSWORLD_G["classified"])}
+
+
+def _click(x: int, y: int) -> AgentAction:
+    return AgentAction(action_type=ActionType.CLICK, x=x, y=y)
+
+
+def test_osworld_g_rows_become_samples() -> None:
+    samples = _osworld()
+
+    box = samples[BOX]
+    assert box.bbox == pytest.approx((1422.9, 326.4, 1449.58, 354.8))
+    assert (box.set, box.shape, box.data_type, box.source, box.image) == (
+        "osworld-g", "bbox", "target", "osworld", "0FOB4CLBT2.png")
+    assert box.categories == ("text_matching", "element_recognition") and box.polygon == ()
+    star = samples[STAR]
+    assert star.bbox == (1164.62, 236.3, 1179.1, 249.16) and len(star.polygon) == 20 and star.shape == "polygon"
+    refusal = samples[REFUSAL]
+    assert (refusal.shape, refusal.data_type, refusal.bbox) == ("refusal", "refusal", (0, 0, 0, 0))
+    assert refusal.categories == ("text_matching", "layout_understanding", "refusal")
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"id": "../x"}, "id is not a plain name"),
+    ({"id": ".hidden"}, "id is not a plain name"),
+    ({"id": "a/b"}, "id is not a plain name"),
+    ({"id": "a\n"}, "id is not a plain name"),
+    ({"image_path": "../a.png"}, "plain .png name"),
+    ({"image_path": "a/b.png"}, "plain .png name"),
+    ({"image_path": "a.png?x=1"}, "plain .png name"),
+    ({"image_path": "a.jpg"}, "plain .png name"),
+    ({"box_type": "circle"}, "unknown box_type"),
+    ({"box_coordinates": [1, 2, 3]}, "4 numbers"),
+    ({"box_coordinates": [1, 2, 3, "4"]}, "list of numbers"),
+    ({"box_type": "polygon", "box_coordinates": [1, 2, 3, 4, 5, 6, 7]}, "polygon needs"),
+    ({"box_type": "polygon", "box_coordinates": [1, 2, 3, 4]}, "polygon needs"),
+])
+def test_bad_osworld_g_rows_are_refused_by_name(change, message) -> None:
+    row = {**OSWORLD_G["rows"][0], **change}
+    with pytest.raises(ValueError, match=message) as err:
+        osworld_g_samples([row], {})
+    assert repr(row["id"]) in str(err.value)
+
+
+def test_score_sample_boxes_and_polygons() -> None:
+    samples = _osworld()
+    box = samples[BOX]  # x 1422.9 to 1449.58, y 326.4 to 354.8
+    for x, y in [(1423, 327), (1449, 354), (1422, 340), (1450, 340), (1430, 355)]:
+        assert score_sample(box, _click(x, y)) == score((x, y), box.bbox)
+    assert score_sample(box, _click(1449, 354))[0] == "hit" and score_sample(box, _click(1450, 340))[0] == "miss"
+    edged = Sample("e", "pro", "i", "e.png", (10, 10, 50, 50), "text", "app")
+    assert score_sample(edged, _click(10, 50))[0] == "hit"
+
+    star = samples[STAR]
+    assert score_sample(star, _click(1172, 243))[0] == "hit"
+    outcome, distance = score_sample(star, _click(1166, 248))  # in the bounding box, between two points of the star
+    assert (outcome, distance) == ("miss", score((1166, 248), star.bbox)[1]) and score((1166, 248), star.bbox)[0] == "hit"
+    assert score_sample(samples[OCTAGON], _click(1203, 360))[0] == "hit"
+    assert score_sample(star, AgentAction(action_type=ActionType.WAIT, wait_ms=100)) == ("no_click", None)
+
+
+def test_score_sample_refusals() -> None:
+    refusal = _osworld()[REFUSAL]
+    for action_type in (ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP):
+        action = AgentAction.model_construct(action_type=action_type, x=None, y=None, actions=None)
+        assert score_sample(refusal, action) == ("hit", None)
+    assert score_sample(refusal, _click(1, 1)) == ("miss", None)
+    for action in (AgentAction(action_type=ActionType.TYPE, text="a"),
+                   AgentAction(action_type=ActionType.PRESS_KEY, key="Enter")):
+        assert score_sample(refusal, action) == ("no_click", None)
+
+
+def _serve_osworld_g(asked: list[str]) -> httpx.Client:
+    files = {"benchmark/OSWorld-G.json": json.dumps(OSWORLD_G["rows"]).encode(),
+             "benchmark/classification_result.json": json.dumps(
+                 {"classified": OSWORLD_G["classified"], "unclassified": []}).encode()}
+    base = f"https://raw.githubusercontent.com/xlang-ai/OSWorld-G/{OSWORLD_G['commit']}/"
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        asked.append(url)
+        assert url.startswith(base)
+        path = url.removeprefix(base)
+        return httpx.Response(200, content=files[path] if path in files else _png())
+
+    return httpx.Client(transport=httpx.MockTransport(serve))
+
+
+def test_osworld_g_is_read_at_the_pinned_commit_and_cached(tmp_path) -> None:
+    asked: list[str] = []
+    dataset = grounding.GroundingDataset(tmp_path, _serve_osworld_g(asked))
+
+    samples = dataset.samples("osworld-g")
+    assert dataset.image(samples[0]) == _png()
+
+    base = "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/"
+    assert asked == [base + "OSWorld-G.json", base + "classification_result.json", base + "images/0FOB4CLBT2.png"]
+    assert OSWORLD_G["commit"] == grounding.OSWORLD_G_REVISION
+    again = grounding.GroundingDataset(tmp_path, _serve_osworld_g(asked))
+    assert again.samples("osworld-g") == samples and again.image(samples[0]) == _png() and len(asked) == 3
+    assert (tmp_path / "OSWorld-G-daa6bd8e0e62" / "benchmark" / "images" / "0FOB4CLBT2.png").is_file()
+
+
+def test_osworld_g_is_one_pick_over_the_whole_set_and_only_when_named() -> None:
+    pool = [Sample(f"o{i}", "osworld-g", "i", "a.png", (0, 0, 1, 1), "refusal" if i < 2 else "target", "osworld")
+            for i in range(20)]
+    asked: list[str] = []
+
+    class Recording(FakeDataset):
+        def samples(self, set_name):
+            asked.append(set_name)
+            return super().samples(set_name)
+
+    dataset = Recording([*pool, _sample(1)])
+    picked = grounding.pick_samples(dataset, ["osworld-g", "pro"], 10)
+    assert picked == [*stratified(pool, 10, lambda s: ""), _sample(1)]
+    assert [s.data_type for s in picked[:10]].count("refusal") < 5
+
+    assert grounding.SETS == ("v2-desktop", "v2-web", "pro")
+    assert grounding.ALL_SETS == (*grounding.SETS, "osworld-g")
+    asked.clear()
+    args = grounding.build_parser().parse_args(["--list"])
+    assert asyncio.run(grounding.run(args, dataset=dataset)) == 0
+    assert asked == list(grounding.SETS)
+
+
+class ActingBackend(FakeBackend):
+    """Clicks, types or waits by the sample, whatever its instruction says."""
+
+    def __init__(self, action: dict) -> None:
+        self.action = action
+
+    async def perceive(self, screenshot, state):
+        return None
+
+    async def choose_action(self, state, perception):
+        return PolicyDecision.model_validate(
+            {"action": self.action, "rationale": "r", "confidence": 0.5, "active_subgoal": "g"})
+
+    def latest_debug_artifacts(self):
+        return None
+
+
+async def test_an_osworld_g_run_reports_types_and_categories(tmp_path, monkeypatch, capsys) -> None:
+    from evals.dashboard import grounding_as_run
+
+    monkeypatch.chdir(tmp_path)
+    actions = {
+        BOX: {"action_type": "click", "x": 1430, "y": 340},
+        WIDE_BOX: {"action_type": "click", "x": 5, "y": 5},
+        OCTAGON: {"action_type": "click", "x": 1203, "y": 360},
+        STAR: {"action_type": "click", "x": 1166, "y": 248},
+        REFUSAL: {"action_type": "wait", "wait_ms": 1000},
+    }
+    dataset = grounding.GroundingDataset(tmp_path / "cache", _serve_osworld_g([]))
+    args = grounding.build_parser().parse_args(["--set", "osworld-g", "--out-dir", str(tmp_path / "out")])
+
+    assert await grounding.run(args, make_backend=lambda s: ActingBackend(actions[s.id]), dataset=dataset) == 0
+
+    (saved,) = (tmp_path / "out").glob("grounding-*.json")
+    report = json.loads(saved.read_text(encoding="utf-8"))
+    assert {s["id"]: s["outcome"] for s in report["samples"]} == {
+        BOX: "hit", WIDE_BOX: "miss", OCTAGON: "hit", STAR: "miss", REFUSAL: "hit"}
+    by_id = {s["id"]: s for s in report["samples"]}
+    assert by_id[STAR]["shape"] == "polygon" and len(by_id[STAR]["polygon"]) == 20
+    assert by_id[REFUSAL]["categories"] == ["text_matching", "layout_understanding", "refusal"]
+    by_set = report["summary"]["by_set"]["osworld-g"]
+    assert {k: (v["hit"], v["samples"]) for k, v in by_set["by_type"].items()} == {"refusal": (1, 1), "target": (2, 4)}
+    assert {k: (v["hit"], v["samples"]) for k, v in by_set["by_category"].items()} == {
+        "element_recognition": (2, 3), "layout_understanding": (2, 3), "refusal": (1, 1), "text_matching": (3, 4)}
+    assert report["datasets"]["xlang-ai/OSWorld-G"] == grounding.OSWORLD_G_REVISION
+    out = capsys.readouterr().out
+    assert "osworld-g    layout_understanding" in out
+    assert grounding_as_run(report)["summary"]["grounding"]["by_set"] == report["summary"]["by_set"]
+
+
+async def test_a_screenspot_run_has_no_categories_and_no_osworld_g(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    samples = [Sample("a", "pro", "30,30", "a.png", (10, 10, 50, 50), "text", "app")]
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
+
+    assert await grounding.run(args, make_backend=lambda s: FakeBackend(s, None), dataset=FakeDataset(samples)) == 0
+
+    (saved,) = (tmp_path / "out").glob("grounding-*.json")
+    report = json.loads(saved.read_text(encoding="utf-8"))
+    assert "by_category" not in report["summary"]["by_set"]["pro"]
+    assert set(report["datasets"]) == {grounding.V2_REPO, grounding.PRO_REPO}
+    assert f"{'set':12} {'type':6} " in capsys.readouterr().out  # the columns as before

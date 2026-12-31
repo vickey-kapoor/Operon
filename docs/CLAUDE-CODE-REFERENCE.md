@@ -274,6 +274,11 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 `verifier`, `lookalike` (finds other places doing the same thing as a change) and `reviewer` (Fable 5.2) under `.claude/agents/`. Project memory and
 `/mnt/project-files/` exist only in project threads; her own sessions do not have them.
 
+Names and roles (KAN-653). Helpers are started only when needed; none runs on standby.
+- Vickey: the Boss (no file). Max: the project chat, the manager (no file).
+- Finn (`scanner`), Cody (`coder`), Mira (`lookalike`), Vera (`verifier`), Rhea (`reviewer`).
+- Tara (`triage`, backlog sorter), Ravi (`researcher`), Sofia (`specwriter`), Penny (`performance`), Lana (`lander`, says if a PR is ready).
+
 ## Infrastructure
 
 | What | Where / how |

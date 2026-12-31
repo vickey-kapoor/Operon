@@ -1,6 +1,6 @@
 ---
 name: scanner
-description: Read-only Haiku scanner. Use several in parallel to search the codebase for candidate bugs, call sites or files relevant to a plan. Never edits.
+description: Finn, the scanner. Read-only Haiku scanner. Use several in parallel to search the codebase for candidate bugs, call sites or files relevant to a plan. Never edits.
 tools: Read, Grep, Glob
 model: haiku
 omitClaudeMd: true

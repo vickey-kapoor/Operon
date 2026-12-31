@@ -185,7 +185,7 @@ _EXPERIMENTAL_OFF = [
     ("settle_detect", False),
     ("browser_har_dir", None),
     ("browser_extra_headers", {}),
-    ("fresh_look", False),
+    ("fresh_look", "off"),
     ("change_note", False),
     ("unchanged_note", False),
     ("smart_capture", False),

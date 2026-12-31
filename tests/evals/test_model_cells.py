@@ -63,7 +63,7 @@ async def test_report_records_the_profile(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off", "trust_categories": "off"}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off", "trust_categories": "off", "fresh_look": "watch"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(
         ["--out-dir", str(tmp_path), "--model", "openai-computer-use", "--only", "click_link", "--json"]

@@ -16,6 +16,7 @@ from evals import bench_runner, dashboard
 from evals import webarena as w
 from operon.models.common import MAX_INTENT_CHARS
 from tests.evals.fake_operon_process import fake_operon_python, gone
+from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
 RUN_ID = "0123456789abcdef"
 NETWORK_LOG = "the network log of this run"  # what the fake run records; it must never leave the private folder
@@ -273,6 +274,7 @@ class FakeRun:
                                                     "action": {"action_type": "stop", "text": self.answer}}}
         (run_dir / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
         (run_dir / "state.json").write_text(json.dumps(self.state), encoding="utf-8")
+        write_fresh_look(run_dir)
         if self.har:
             # Operon's browser records no log in a folder others can open (Windows has no such bits).
             assert os.name != "posix" or not Path(env["OPERON_BROWSER_HAR_DIR"]).stat().st_mode & 0o077
@@ -325,6 +327,7 @@ def test_a_passing_task_is_graded_and_leaves_no_network_log(tmp_path: Path, priv
     assert row["passed"] is True and row["score"] == 1.0 and row["status"] == "ran" and row["ungraded"] is False
     assert row["task_id"] == str(json.loads(w.TASKS_FILE.read_text(encoding="utf-8"))["tasks"][0]["task_id"])
     assert row["failure_cause"] is None and row["steps"] == 1 and row["cost_usd"] == 0.25
+    assert report["fresh_look"] == "watch" and row["fresh_look"] == COUNTS
     assert report["benchmark"] == "webarena-verified-subset" and report["graded"] is True and report["complete"] is True
     assert report["site"] == "shopping_admin" and report["suite_size"] == 25 and report["note"] == w.NOTE
     assert report["label"].endswith("· WebArena-Verified (shop admin)")

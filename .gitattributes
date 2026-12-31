@@ -5,3 +5,5 @@ evals/model_prices.json text eol=lf
 dashboard/models.js text eol=lf
 # A Windows checkout would add one byte a line and push a CLAUDE.md over its size limit (#795).
 CLAUDE.md text eol=lf
+# The Windows CI jobs run this from their own checkout, and bash cannot read CRLF (KAN-669).
+tests/docs_only.sh text eol=lf

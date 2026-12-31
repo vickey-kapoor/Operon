@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TypedDict
 
+from operon.agent.perception.fresh_look import FreshLookNote
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
 from operon.models.execution import ExecutedAction
@@ -94,6 +95,8 @@ class StepContext:
     fresh_look_ran: bool = False
     fresh_look_stale: ExecutedAction | None = None
     fresh_look_changed: float | None = None
+    # KAN-537 (watch mode): what the look found, written once the run is known not to be stopped.
+    fresh_look_note: FreshLookNote | None = None
 
     # Execute / verify.
     executed_action: ExecutedAction | None = None

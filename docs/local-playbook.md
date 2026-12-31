@@ -22,7 +22,7 @@ session and subagent): read it when you build a story. It adds what used to live
 - Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
   same tests. GitHub also does it for free: the PR's own `ci.yml` run covers every free job (Linux and Windows
-  tests, lint, types, browser and desktop e2e).
+  tests, lint, types, browser and desktop e2e), except on a docs-only PR (`tests/docs_only.sh`).
 - Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
   any benchmark in the session. CI runs them for $0. "Never open a PR with failing tests" refers to the tests run in the
   session.
@@ -30,7 +30,7 @@ session and subagent): read it when you build a story. It adds what used to live
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-**Who does which step:** Operon coder does steps 1 to 4, then fills in the PR description (step 5), leaves the PR a draft and hands it over, with a "Next:" line naming the next job (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"); Operon reviewer marks it ready and does the rest, sending problems back to the coder (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
+**Who does which step:** Operon coder does steps 1 to 4, then fills in the PR description (step 5), leaves the PR a draft and hands it over with a handover note and the `ready-to-check` label, and a "Next:" line naming the next job (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"); Operon reviewer marks it ready and does the rest, sending problems back to the coder (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects", which also has the exceptions).
 
 1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. In Operon coder the queue decides which story is next, not the search below (`docs/CLAUDE-CODE-REFERENCE.md`, "Keep building"), but a queued job must pass the same approval checks: a `tech-debt` or `spec-approved` label with its "(from Claude)" comment, and no `decision` or `paid-run` label. Anywhere else, take the next story with this exact Jira search, and never one outside it (do not ask Vickey about an unlabelled story, even if it is first on the board: skip it, unless it is in an epic her yes covers, and then add `spec-approved` and the comment first; `docs/CLAUDE-CODE-REFERENCE.md`, "An epic yes covers all its stories"): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, the small-spec rule, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
@@ -44,7 +44,7 @@ session and subagent): read it when you build a story. It adds what used to live
    every changed test must fail on main's code. Put the lesson in the lesson file for the code it is about (listed in the root `CLAUDE.md`, "Lessons"; or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
 4. **Real $0 check.** Run lint, types and the touched tests in the session, push, and open the PR as a draft straight
    away. The PR's own `ci.yml` run is the check: link that run (or one of its jobs, e.g. "Browser end to end (Chromium)"
-   or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
+   or "Desktop (Linux container)") on the "Real check:" line (on a docs-only PR those two jobs run nothing: `docs/real-check.md`). Do not also dispatch `ci.yml` on the branch: it repeats
    the same jobs. Dispatch on a branch only when there is no PR, or no PR run for the head. Each new commit gets its
    own PR run, and the "Real check:" link must be updated to it.
 5. **Fill in the draft PR, then hand it over** once that run is green. The builder never marks it ready: Operon reviewer does, after its own check

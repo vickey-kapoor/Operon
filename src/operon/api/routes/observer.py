@@ -91,7 +91,8 @@ async def observer_settings() -> dict:
     and ``tools`` (RFC 0002) so a run with tools is never compared with one without. The live benchmark
     refuses browser tasks when ``browser_profile`` is on (KAN-573), every task when ``lessons`` is on (KAN-572),
     any run when ``stuck_model`` is on (KAN-574), ``wait_before_giving_up`` (KAN-634), or ``trust_categories``
-    (KAN-551), and browser tasks on a local site when ``browser_allow_private`` is off (KAN-356)."""
+    (KAN-551), any run unless ``fresh_look`` is "watch" (KAN-537), and browser tasks on a local site when
+    ``browser_allow_private`` is off (KAN-356)."""
     from operon.agent.tools import enabled_tools
 
     gate = make_trust_gate()
@@ -102,6 +103,7 @@ async def observer_settings() -> dict:
         "browser_profile": "on" if get_settings().browser_profile else "off",
         "browser_allow_private": "on" if get_settings().browser_allow_private else "off",
         "lessons": "on" if get_settings().lessons else "off",
+        "fresh_look": get_settings().fresh_look,
         "stuck_model": "on" if get_settings().stuck_model else "off",
         "wait_before_giving_up": "on" if get_settings().wait_before_giving_up else "off",
     }

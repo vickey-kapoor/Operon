@@ -56,6 +56,7 @@ from operon.agent.failure_cause import (
     note_failure,
 )
 from operon.agent.follow_up import earlier_task_note
+from operon.agent.fresh_look_report import PICTURE_NAMES, RECORD_NAME
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
@@ -77,9 +78,13 @@ from operon.agent.perception.capture import CaptureService
 from operon.agent.perception.fresh_look import (
     CHANGED_THRESHOLD,
     PEEK_TIMEOUT_S,
+    FreshLookNote,
     pointer_point,
     spot_changed,
+    spot_picture,
 )
+from operon.agent.perception.fresh_look import OFF as FRESH_LOOK_OFF
+from operon.agent.perception.fresh_look import WATCH as FRESH_LOOK_WATCH
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
 from operon.agent.perception.smart_capture import ReducedScreen
 from operon.agent.perception.unchanged_note import NOTE as UNCHANGED_NOTE
@@ -3146,7 +3151,7 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "perception", self.perception_service)
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3185,7 +3190,7 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
-        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
+        ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
             ctx.state.running_plan = plan
@@ -3210,8 +3215,8 @@ class AgentLoop:
         # Human-in-the-loop, coordinate thrash and pre-execution gates: a blocked
         # action never runs; the run pauses for a human instead.
         # The gate stage uses a person's approval up, so later checks read this copy.
-        # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
-        if get_settings().fresh_look:
+        # Read only with OPERON_FRESH_LOOK on or watch, and without dropping: the gate pause decision does that.
+        if get_settings().fresh_look != FRESH_LOOK_OFF:
             ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
         pause_decision = await self._gate_pause_decision(
             ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
@@ -3237,6 +3242,8 @@ class AgentLoop:
                 return self._cancelled_response(ctx.record)
             # Only now, with the run still going: write the trace and tell the model.
             ctx.fresh_look_stale = self._finish_fresh_look_skip(ctx, stale) if stale is not None else None
+            if ctx.fresh_look_note is not None:
+                self._write_fresh_look(ctx, ctx.fresh_look_note)
             return None
         self._disarm_dialog_accept(ctx.run_id)  # a gate pause never leaves an accept armed
         return await self._pause_for_user(
@@ -3404,8 +3411,11 @@ class AgentLoop:
         One fresh frame just before a pointer action; the square around the target is compared with
         the same square of the step's screenshot. Changed: the action is not run, and the model is
         told to look again. The action is never moved or retried. Any error fails open (the action runs).
+        In watch mode (KAN-537) the same look is taken and noted in ``ctx.fresh_look_note``, and None
+        is always returned: the action runs.
         """
-        if not get_settings().fresh_look:
+        mode = get_settings().fresh_look
+        if mode == FRESH_LOOK_OFF:
             return None
         action = ctx.decision.action
         point = pointer_point(action)
@@ -3415,6 +3425,9 @@ class AgentLoop:
         if ctx.approved_gates:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
+        note = None
+        if mode == FRESH_LOOK_WATCH:
+            note = ctx.fresh_look_note = FreshLookNote(action.action_type.value, point[0], point[1])
         stuck = [task for task in self._late_peeks if not task.done()]
         if stuck:
             # An earlier look is still stuck in a thread: don't pile another on it. The action runs.
@@ -3428,6 +3441,7 @@ class AgentLoop:
         fresh = None
         result_taken = False
         ctx.fresh_look_ran = True
+        started = time.perf_counter()
         peek_task = asyncio.ensure_future(peek())
         try:
             # A timeout fails open below; a peek that finishes late must not leave its file behind.
@@ -3456,10 +3470,25 @@ class AgentLoop:
                     spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
                 )
             ctx.fresh_look_changed = changed
+            if note is not None:
+                note.look_ms = round((time.perf_counter() - started) * 1000, 1)
+                note.changed = changed
+                note.other_monitor = (fresh.monitor_left, fresh.monitor_top) != (left, top)
+                if changed is not None and changed > CHANGED_THRESHOLD:
+                    note.would_skip = True
+                    # Before the fresh frame is deleted below.
+                    note.pictures = await asyncio.to_thread(
+                        lambda: (
+                            spot_picture(ctx.frame.artifact_path, point[0] - left, point[1] - top),
+                            spot_picture(fresh.artifact_path, point[0] - fresh.monitor_left, point[1] - fresh.monitor_top),
+                        )
+                    )
         except Exception as exc:  # the fresh look must never fail a step
             self._recovered(ctx.run_id, "fresh_look", exc)
             return None
         finally:
+            if note is not None and note.look_ms is None:  # no answer: the time it held the action still counts
+                note.look_ms = round((time.perf_counter() - started) * 1000, 1)
             if not peek_task.done():
                 # Timed out, or this step was cancelled while waiting: clean up the late frame.
                 self._late_peeks.add(peek_task)
@@ -3473,7 +3502,7 @@ class AgentLoop:
                     Path(fresh.artifact_path).unlink(missing_ok=True)
                 except OSError:
                     pass
-        if changed is None or changed <= CHANGED_THRESHOLD:
+        if note is not None or changed is None or changed <= CHANGED_THRESHOLD:
             return None
         px, py = point
         return ExecutedAction(
@@ -3482,6 +3511,21 @@ class AgentLoop:
             detail=f"screen_changed: the screen at ({px}, {py}) changed while the model was deciding; nothing was clicked",
             failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
         )
+
+    def _write_fresh_look(self, ctx: StepContext, note: FreshLookNote) -> None:
+        """Keep what watch mode found (KAN-537). Queued writes only: nothing is awaited before the action."""
+        try:
+            step_dir = Path(ctx.after_artifact_path).parent
+            pictures = [step_dir / name for name in PICTURE_NAMES]
+            for path in pictures:
+                path.unlink(missing_ok=True)  # an earlier attempt's, under the same step index
+            if note.pictures is not None:
+                for path, data in zip(pictures, note.pictures):
+                    bg_writer.enqueue(path, data)
+            record = {"mode": FRESH_LOOK_WATCH, **{k: v for k, v in vars(note).items() if k != "pictures"}}
+            bg_writer.enqueue(step_dir / RECORD_NAME, json.dumps(record))
+        except OSError as exc:  # a record that cannot be saved must not stop the action
+            self._recovered(ctx.run_id, "fresh_look_record", exc)
 
     @staticmethod
     def _discard_late_peek(task: asyncio.Future) -> None:
@@ -6001,25 +6045,19 @@ class AgentLoop:
         state.artifact_paths.append(video_str)
         await self.run_store.save_state(state)
 
-    def _resolve_model_debug_artifacts(
-        self,
-        run_id: str,
-        step_index: int,
-        stage_name: str,
-        service,
-    ) -> ModelDebugArtifacts:
+    def _resolve_model_debug_artifacts(self, run_id: str, step_index: int, service) -> ModelDebugArtifacts:
         debug_artifacts = self._latest_debug_artifacts(service)
         if debug_artifacts is not None:
             return debug_artifacts
 
-        # The service wrote no artifacts of its own: name the files in this run's real
-        # step directory (where before.png goes), not a path relative to the cwd.
+        # The service made no model call: a GPT action the person approved, whose backend saves only its decision,
+        # in model_parsed.json (KAN-485). Name the files in this run's real step directory (where before.png goes),
+        # not a path relative to the cwd.
         step_dir = Path(self._before_artifact_path(run_id, step_index)).parent
         return ModelDebugArtifacts(
-            prompt_artifact_path=str(step_dir / f"{stage_name}_prompt.txt"),
-            raw_response_artifact_path=str(step_dir / f"{stage_name}_raw.txt"),
-            parsed_artifact_path=str(step_dir / ("policy_decision.json" if stage_name == "policy" else "verification_result.json" if stage_name == "verification" else "perception_parsed.json")),
-            diagnostics_artifact_path=str(step_dir / f"{stage_name}_diagnostics.json") if stage_name in {"perception", "verification"} else None,
+            prompt_artifact_path=str(step_dir / "model_prompt.json"),
+            raw_response_artifact_path=str(step_dir / "model_raw.json"),
+            parsed_artifact_path=str(step_dir / "model_parsed.json"),
         )
 
     @staticmethod

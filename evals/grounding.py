@@ -59,6 +59,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -334,6 +335,15 @@ class Dataset:
 
 class GroundingDataset(Dataset):
     """``Dataset`` plus OSWorld-G. Kept apart so a frozen season's hash of ``Dataset`` still holds."""
+
+    def __init__(self, cache_dir: Path = CACHE_DIR, http: httpx.Client | None = None) -> None:
+        super().__init__(cache_dir, http)
+        self._locks: dict[str, threading.Lock] = {}
+
+    def _cached(self, name: str, fetch) -> bytes:
+        # Samples share screenshots and workers fetch at once: two writers of one ``.part`` file would lose a sample.
+        with self._locks.setdefault(name, threading.Lock()):
+            return super()._cached(name, fetch)
 
     def samples(self, set_name: str) -> list[Sample]:
         if set_name != OSWORLD_G:

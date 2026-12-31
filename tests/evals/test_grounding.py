@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
 import os
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -645,6 +648,40 @@ def test_osworld_g_is_read_at_the_pinned_commit_and_cached(tmp_path) -> None:
     again = grounding.GroundingDataset(tmp_path, _serve_osworld_g(asked))
     assert again.samples("osworld-g") == samples and again.image(samples[0]) == _png() and len(asked) == 3
     assert (tmp_path / "OSWorld-G-daa6bd8e0e62" / "benchmark" / "images" / "0FOB4CLBT2.png").is_file()
+
+
+async def test_samples_that_share_a_screenshot_all_get_it_when_fetched_at_once(tmp_path, monkeypatch) -> None:
+    asked: list[str] = []
+    dataset = grounding.GroundingDataset(tmp_path / "cache", _serve_osworld_g(asked))
+    pair = [s for s in dataset.samples("osworld-g") if s.image == "0FOB4CLBT2.png"]
+    assert [s.id for s in pair] == [BOX, WIDE_BOX]
+    asked.clear()
+    both_written, replace = threading.Barrier(2), Path.replace
+
+    def replace_when_both_are_written(self, target):
+        with contextlib.suppress(threading.BrokenBarrierError):  # only one writer: go on after a second
+            both_written.wait(timeout=1)
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace_when_both_are_written)
+    click = {"action": {"action_type": "click", "x": 1, "y": 1}}
+    results, _ = await grounding.run_samples(pair, dataset, lambda s: ActingBackend(click), tmp_path / "work", concurrency=2)
+
+    assert [r.id for r in results] == [BOX, WIDE_BOX]
+    assert len(asked) == 1  # the second sample waits for the first one's download
+
+
+def test_different_screenshots_are_still_fetched_at_the_same_time(tmp_path) -> None:
+    both_asked = threading.Barrier(2)
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        both_asked.wait(timeout=10)  # breaks, and so fails, when one fetch waits for the other
+        return httpx.Response(200, content=_png())
+
+    dataset = grounding.GroundingDataset(tmp_path, httpx.Client(transport=httpx.MockTransport(serve)))
+    samples = [Sample(name, "osworld-g", "i", f"{name}.png", (0, 0, 1, 1), "target", "osworld") for name in ("a", "b")]
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(dataset.image, samples)) == [_png(), _png()]
 
 
 def test_osworld_g_is_one_pick_over_the_whole_set_and_only_when_named() -> None:

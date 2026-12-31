@@ -43,3 +43,17 @@ async def test_resume_after_a_blocked_path_takes_a_new_model_turn(tmp_path, conf
     assert client.turns == 2 and "Not executed: Blocked tool" in client.requests[1]
     assert record.approval_count == approvals
     assert [action.action_type.value for action in _ran(executor)] == ["click"]
+
+
+async def test_a_write_to_another_runs_folder_pauses_and_says_why(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    args = {"path": str(tmp_path / "rt" / "runs" / "other" / "state.json"), "content": "x"}
+    backend, _ = _recording([_reply({"name": "write_file", "args": args})])
+    loop, _, executor = _loop(tmp_path, backend)
+    record = await _step(loop, await _start(loop))
+
+    assert record.status is RunStatus.WAITING_FOR_USER
+    assert record.pause_reason.startswith("Blocked write_file: "), record.pause_reason
+    assert "is in one of Operon's own folders (other runs, memory, settings)" in record.pause_reason
+    assert _ran(executor) == []

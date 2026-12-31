@@ -90,6 +90,7 @@ from operon.agent.policy.file_guard import (
     limit_message,
     reaches_browser_profile,
     writes_lessons,
+    writes_own_folders,
     writes_remote_access,
     writes_run_record,
     writes_schedules,
@@ -4793,6 +4794,12 @@ class AgentLoop:
                         "is in Operon's browser profile, or is a folder holding it. The profile has your saved "
                         "sign-ins, which a run may not open or upload as files. Stop the run, or correct it to "
                         "use another path."
+                    )
+                if writes_own_folders(leaf, run_dir=run_dir) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is in one of Operon's own folders (other runs, memory, settings), which a run may not change. "
+                        "Correct it to write to another file, or stop the run."
                     )
                 shown = _masked_or_withheld(blocked_path)
                 limited = limit_message(leaf, blocked_path, shown=shown, work_folder=folder)

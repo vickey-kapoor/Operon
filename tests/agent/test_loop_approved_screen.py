@@ -15,6 +15,7 @@ from operon.agent.loop import AgentLoop
 from operon.agent.policy.trust_gate import TrustGate
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus, StepRequest
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.store.background_writer import bg_writer
 from tests.agent.backends.test_gemini_give_up import _click, _loop, _reply
@@ -396,3 +397,124 @@ async def test_a_takeover_drops_the_yes(monkeypatch, tmp_path) -> None:
 
     scratch = loop._peek(run_id)
     assert scratch.approved_screen is None and scratch.approved_gate_action is None
+
+
+class DialogExecutor:
+    """Its click raises a confirm dialog unless armed for it; every action leaves an after screenshot."""
+
+    def __init__(self, scene: Scene) -> None:
+        self.scene = scene
+        self.executed: list[AgentAction] = []
+        self.armed: tuple[str, str] | None = None
+        self.accepted = 0
+        self.pending: tuple[str, str, None] | None = None
+
+    def attach(self, executor) -> "DialogExecutor":
+        """Onto the loop's own executor, which its adapter already holds."""
+        for name in (
+            "execute", "set_dialog_policy", "arm_accept_next_dialog", "disarm_accept_next_dialog", "pop_pending_dialog"
+        ):
+            setattr(executor, name, getattr(self, name))
+        return self
+
+    async def execute(self, action: AgentAction) -> ExecutedAction:
+        self.executed.append(action)
+        if action.action_type is ActionType.CLICK:
+            if self.armed == ("confirm", "Delete?"):
+                self.armed, self.accepted = None, self.accepted + 1
+            else:
+                self.pending = ("confirm", "Delete?", None)
+        return ExecutedAction(action=action, success=True, detail="ok", artifact_path=self.scene.frame().artifact_path)
+
+    def set_dialog_policy(self, run_id: str, *, accept: bool) -> None:
+        pass
+
+    def arm_accept_next_dialog(self, run_id: str, kind: str, message: str) -> None:
+        self.armed = (kind, message)
+
+    def disarm_accept_next_dialog(self, run_id: str) -> None:
+        self.armed = None
+
+    def pop_pending_dialog(self, run_id: str):
+        pending, self.pending = self.pending, None
+        return pending
+
+
+async def _dialog_run(monkeypatch, tmp_path, held: bool):
+    """A run paused on the dialog its click raised: the backend holds the call (Gemini), or the model repeats it."""
+    click = AgentAction(action_type=ActionType.CLICK, x=610, y=420)
+    if held:
+        backend, _ = _recording([_reply(_click())])  # one model turn: the yes replays the held call
+        loop, _, _ = _loop(tmp_path, backend)
+        loop._trust_gate = TrustGate(enabled=True)
+        scene = Scene(tmp_path / "shots")
+        loop.capture_service = SimpleNamespace(capture=AsyncMock(side_effect=lambda _record: scene.frame()))
+        run_id = await _start(loop)
+    else:
+        loop, _, scene, run_id = _build(monkeypatch, tmp_path, actions=[click])
+    executor = DialogExecutor(scene).attach(loop.executor)
+    record = await _asked(loop, run_id)
+    assert record.pause_reason.startswith('The page asked: "Delete?"') and len(executor.executed) == 1
+    return loop, executor, scene, run_id
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["replayed", "repeated-by-the-model"])
+async def test_a_yes_to_a_dialog_on_a_still_screen_runs_once(monkeypatch, tmp_path, held) -> None:
+    loop, executor, _scene, run_id = await _dialog_run(monkeypatch, tmp_path, held)
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert record.status is RunStatus.RUNNING
+    assert len(executor.executed) == 2 and executor.accepted == 1
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["replayed", "repeated-by-the-model"])
+async def test_a_changed_total_after_a_dialog_yes_asks_again(monkeypatch, tmp_path, held) -> None:
+    loop, executor, scene, run_id = await _dialog_run(monkeypatch, tmp_path, held)
+    scene.image = screen(total="449.00")
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert record.status is RunStatus.WAITING_FOR_USER and len(executor.executed) == 1 and executor.armed is None
+    assert record.pause_reason.startswith("The page changed since you said yes")
+    assert record.pause_reason.endswith("A yes also accepts the page's dialog.")
+
+    record = await _yes_then_step(loop, run_id)
+
+    assert len(executor.executed) == 2 and executor.accepted == 1
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["replayed", "repeated-by-the-model"])
+async def test_a_no_after_the_repeat_question_arms_nothing(monkeypatch, tmp_path, held) -> None:
+    monkeypatch.setattr(control, "queue_decision", lambda *a, **k: None)
+    loop, executor, scene, run_id = await _dialog_run(monkeypatch, tmp_path, held)
+    scene.image = screen(total="449.00")
+    await _yes_then_step(loop, run_id)
+
+    await loop.resume_run(run_id, approve_gated_action=False)
+
+    scratch = loop._peek(run_id)
+    assert scratch.dialog_approved is None and scratch.approved_screen is None and executor.armed is None
+    assert len(executor.executed) == 1
+
+
+async def test_the_last_repeat_after_a_dialog_yes_drops_the_dialog_approval(monkeypatch, tmp_path) -> None:
+    loop, executor, scene, run_id = await _dialog_run(monkeypatch, tmp_path, held=True)
+    for total in ("50.00", "51.00", "52.00"):
+        scene.image = screen(total=total)
+        record = await _yes_then_step(loop, run_id)
+
+    assert record.pause_reason.startswith("The screen keeps changing")
+    assert loop._peek(run_id).dialog_approved is None and len(executor.executed) == 1
+
+
+async def test_a_dialog_yes_survives_a_restart_with_its_screen(monkeypatch, tmp_path) -> None:
+    loop, _executor, scene, run_id = await _dialog_run(monkeypatch, tmp_path, held=False)
+    again, _ = build_loop(monkeypatch, tmp_path / "runs", [AgentAction(action_type=ActionType.CLICK, x=610, y=420)])
+    scene.attach(again)
+    executor = DialogExecutor(scene).attach(again.executor)
+    scene.image = screen(total="449.00")
+
+    record = await _yes_then_step(again, run_id)
+
+    assert executor.executed == [] and record.pause_reason.startswith("The page changed since you said yes")

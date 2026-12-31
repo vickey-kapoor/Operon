@@ -174,8 +174,8 @@ The trust gate, file guard, coordinate-thrash pause, step budget, word-only stop
 note, secret names, change note) is allowed because it changes what the model sees, not its
 action.
 
-**A yes is tied to the screen (KAN-538).** A trust or confidence question, or the model's own confirmation while its
-backend holds calls, about an action on the screen (pointer and keyboard actions, uploads, `act_on_controls`) keeps the
+**A yes is tied to the screen (KAN-538).** A trust or confidence question, the model's own confirmation while its
+backend holds calls, or a page dialog (not one a tool call raised, which is never replayed), about an action on the screen (pointer and keyboard actions, uploads, `act_on_controls`) keeps the
 screenshot, a digest of the page address and, on Windows, the window in front. After a yes and just before the action
 runs, the loop takes one extra screenshot and compares all of them (`agent/perception/approved_screen.py`; one text
 caret, a clock time and a small animation do not count). A change, or a screen that cannot be compared, asks again with

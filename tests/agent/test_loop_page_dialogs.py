@@ -41,6 +41,13 @@ def _debug() -> ModelDebugArtifacts:
     return ModelDebugArtifacts(prompt_artifact_path="p", raw_response_artifact_path="r", parsed_artifact_path="d")
 
 
+def _after_shot() -> str:
+    """The after screenshot a real executor leaves: an approved dialog's replay is compared with it (KAN-538)."""
+    path = unique_artifact_dir("dialog-after") / "after.png"
+    path.write_bytes(png(screen()))
+    return str(path)
+
+
 class DialogExecutor:
     """A browser executor whose click raises a confirm dialog, answered like the real one."""
 
@@ -71,7 +78,7 @@ class DialogExecutor:
                 self.accepted += 1
             else:
                 self.pending = (kind, message, child)
-        return ExecutedAction(action=action, success=True, detail="ok")
+        return ExecutedAction(action=action, success=True, detail="ok", artifact_path=_after_shot())
 
     def set_dialog_policy(self, run_id: str, *, accept: bool) -> None:
         self.accept_all = accept

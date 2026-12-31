@@ -1977,7 +1977,7 @@ class AgentLoop:
             scratch.approved_screen = None
             scratch.approved_gate_action = None
         elif shown is not None and not reviewing and start_url is None and (
-            pending is not None or self._has_held_actions(run_id)
+            pending is not None or dialog_pause is not None or self._has_held_actions(run_id)
         ):
             asked_by = (pending[1], pending[2], pending[3]) if pending else ("trust", "", TrustVerdict.CONFIRM.value)
             self._scratch(run_id).approved_screen = (shown[0], shown[1], asked_by)
@@ -3438,6 +3438,8 @@ class AgentLoop:
                 "The page changed since you said yes, so I did not run it: approve "
                 f"{'; then '.join(named)}? {changed} Resume to approve, or correct/stop."
             )
+            if self._peek(run_id).dialog_approved is not None:
+                text = f"{text} A yes also accepts the page's dialog."
             picture, origin = self._save_approval_screen(ctx, look)
             gate, category, verdict = asked_by
             key = self._gate_fingerprint(action)
@@ -4495,6 +4497,14 @@ class AgentLoop:
             rest = children[child_index or 0 :] if children else [ctx.decision.action]
             named = [text for action in rest for text in self._named_actions(ctx.run_id, action)]
             gate_text = f"{gate_text} {_yes_runs(named)}"
+        # KAN-538: the yes also releases an action (replayed, or repeated by the model), so keep the screen. A tool
+        # call is never replayed.
+        screen_shown = None
+        if not from_tool:
+            released = replayed
+            if released is None and not (child_index is None and self._has_held_actions(ctx.run_id)):
+                released = raised  # no calls are held for it: the model repeats it
+            screen_shown = await self._shown_after_dialog(ctx, released)
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
@@ -4520,6 +4530,25 @@ class AgentLoop:
             before_artifact_path=ctx.before_artifact_path,
             log_step=False,
             step_ctx=ctx,
+            shown=screen_shown,
+        )
+
+    async def _shown_after_dialog(
+        self, ctx: StepContext, action: AgentAction | None
+    ) -> tuple[str | None, ShownScreen] | None:
+        """The screen a page dialog's question is asked on (KAN-538): the step's after screenshot, which is what
+        the person sees once the dialog is cancelled. ``action``: what a yes releases, None for held calls with no
+        name. None when that does not act on the screen."""
+        if action is not None and not _on_screen(action):
+            return None
+        url, window = await self._place(ctx.run_id)
+        origin = _origin(ctx.frame)
+        return self._gate_fingerprint(action) if action is not None else None, ShownScreen(
+            picture=ctx.after_artifact_path if ctx.after_captured else None,
+            address=_address_digest(url),
+            window=window[0] if window else None,
+            area=_window_area(window, origin),
+            origin=origin,
         )
 
     def _note_part_done_turn(self, ctx: StepContext) -> None:

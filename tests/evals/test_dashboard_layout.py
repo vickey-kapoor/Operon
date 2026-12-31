@@ -14,7 +14,7 @@ DATA = APP_JS.parent / "data-files"
 SETUP = """
 state.tasks = []; state.runCosts = new Map();
 const gh = (id) => `https://github.com/o/r/actions/runs/${id}`;
-const opened = (path) => { const v = detailView(path); for (const f of pending.splice(0)) f(); return v; };
+const opened = (path) => { const v = detailView(path); fillPending(); return v; };
 const ran = (key, mode, config = {}, extra = {}, success = 20, tasks = 25, at = "20261201T120000Z") =>
   run(key, at, success, tasks, { model: "gemini-3.5-flash", harness_profile: "thin", github_run_url: gh(5), ...config },
     { cost_usd: 1, ...extra }, mode);
@@ -69,14 +69,6 @@ def test_the_served_task_list_matches_the_full_list() -> None:
     assert served[source["osworld_commit"]] == Counter(task["domain"] for task in source["tasks"])
 
 
-def test_the_stored_review_is_keyed_and_adds_up() -> None:
-    reviews = json.loads((DATA / "run-reviews.json").read_text(encoding="utf-8"))
-    for key, review in reviews.items():
-        ids = key.split(",")
-        assert ids == sorted(ids) and all(i.isdigit() for i in ids)
-        assert review["reviewed"] and all(r["why"] and r["tasks"] > 0 for r in review["reasons"])
-
-
 # A pass over 10 tasks in two parts: t1..t9 have a result (t1..t7 passed), one VLC task has none.
 PASS = SETUP + """
 const part = (key, at, from, to, config = {}) => {
@@ -89,8 +81,9 @@ const part = (key, at, from, to, config = {}) => {
 const a = part("a", "20261201T120000Z", 1, 5);
 const b = part("b", "20261202T120000Z", 6, 9);
 state.osworldList = { c1: { chrome: 9, vlc: 1 } };
-const review = { reviewed: "2026-12-26", not_run_why: "the spending limit was reached",
-  reasons: [{ why: "Operon said it was done, but the checker did not agree", tasks: 2, detail: "d" }] };
+const told = (task, why = "It clicked the wrong button", more = {}) =>
+  ({ task, kind: "misclick", why, note: `Note on ${task}.`, step: 3, sure: true, ...more });
+const review = { reviewed: "2026-12-26", not_run_why: "the example limit was reached", tasks: [told("t8"), told("t9")] };
 state.reviews = {};
 use(a, b);
 """
@@ -107,12 +100,77 @@ def test_passes_by_app_count_every_listed_task_and_say_where_the_unscored_ones_s
 @needs_node
 def test_a_review_of_the_first_parts_is_kept_and_says_so_after_a_resume() -> None:
     both = _show('opened("osworld/osworld")', PASS + 'state.reviews = { "1,2": review };')
-    assert "What to fix first|2 of 2|Operon said it was done, but the checker did not agree|d|" in both
+    assert "What to fix first|2 of 2|It clicked the wrong button|" in both
     assert "of the first" not in both
     later = _show('opened("osworld/osworld")', PASS + 'state.reviews = { "1": review };')
-    assert "d From the review of the first 1 part." in later
+    assert "It clicked the wrong button|From the review of the first 1 part." in later
     other = _show('opened("osworld/osworld")', PASS + 'state.reviews = { "7": review };')
     assert "What to fix first" not in other
+
+
+# The pass above with more failures (t3..t7 fail too), and both sections that the reasons sit in open.
+FAILED = PASS + """
+for (const t of state.tasks) if (Number(t.task.slice(1)) >= 3) t.outcome = "failure";
+const guess = (task, why) => told(task, why, { kind: "can't tell", sure: false, step: null });
+const openWhy = (...whys) => { state.open = new Set(["failed", ...whys.map((why) => `why-pass:a:${why}`)]); };
+"""
+
+
+def _page(script: str) -> str:
+    return _show('opened("osworld/osworld")', FAILED + script)
+
+
+@needs_node
+def test_failed_tasks_are_grouped_by_reason_most_common_first_and_add_up() -> None:
+    page = _page("""openWhy();
+    state.reviews = { "1,2": { ...review, tasks: [guess("t3", "Unknown"), guess("t4", "Unknown"), told("t5", "Zed"),
+      told("t6", "Zed"), told("t7", "Alone"), told("t1", "Passed now"), told("t99", "No such task")] } };""")
+    assert "Tasks that failed|7|Zed|2|Unknown|2|Alone|1|Not reviewed yet|2|" in page
+    assert "Passed now" not in page and "No such task" not in page
+    # "Can't tell" comes after others of its size and is never what to fix first, even when it is the most common.
+    assert "What to fix first|2 of 7|Zed|2 not reviewed yet.|" in page
+    most = _page("""state.reviews = { "1,2": { ...review, tasks: [guess("t3", "Unknown"), guess("t4", "Unknown"),
+      told("t5", "Zed")] } };""")
+    assert "What to fix first|1 of 7|Zed|4 not reviewed yet." in most
+    none = _page('state.reviews = { "1,2": { ...review, tasks: [guess("t3", "Unknown")] } };')
+    assert "What to fix first" not in none
+
+
+@needs_node
+def test_open_reasons_fill_on_a_redraw_with_note_step_and_how_sure() -> None:
+    page = _page("""openWhy("Unknown", "It clicked the wrong button", "");
+    state.reviews = { "1,2": { ...review, tasks: [told("t8"), guess("t9", "Unknown")] } };""")
+    assert "It clicked the wrong button|1|t8 · Chrome|Note on t8.|Step 3 · Sure|" in page
+    assert "Unknown|1|t9 · Chrome|Note on t9.|Not sure|" in page
+    assert "Not reviewed yet|5|t3 · Chrome|t4 · Chrome|t5 · Chrome|t6 · Chrome|t7 · Chrome|" in page
+    assert "App|Failed|Task numbers" in page
+    closed = _page('openWhy(); state.reviews = { "1,2": review };')
+    assert "Note on t8." not in closed
+
+
+@needs_node
+def test_a_partial_review_leaves_the_later_failures_not_reviewed() -> None:
+    page = _page("""openWhy("");
+    state.reviews = { "1": { ...review, tasks: [told("t3"), told("t4"), told("t5")] } };""")
+    assert "It clicked the wrong button|3|Not reviewed yet|4|t6 · Chrome|t7 · Chrome|t8 · Chrome|t9 · Chrome|" in page
+    assert "|From the review of the first 1 part.|" in page
+    assert "3 of 7|It clicked the wrong button|From the review of the first 1 part. 4 not reviewed yet." in page
+
+
+@needs_node
+def test_reasons_that_are_missing_loading_or_not_loaded_are_said_as_such() -> None:
+    unreviewed = _page("openWhy();")
+    assert "Tasks that failed|7|Not reviewed yet|7|" in unreviewed and "What to fix first" not in unreviewed
+    loading = _page("openWhy(); state.reviews = null;")
+    assert "Tasks that failed|7|Loading…|" in loading and "Not reviewed yet" not in loading
+    failed = _page("openWhy(); state.reviews = null; state.reviewsFailed = true;")
+    assert "Tasks that failed|7|The reasons could not be loaded.|" in failed and "Not reviewed yet" not in failed
+
+
+@needs_node
+def test_the_review_says_why_the_other_tasks_were_not_run() -> None:
+    page = _page('state.open = new Set(["unscored"]); state.reviews = { "1,2": review };')
+    assert "Not run, because the example limit was reached|1" in page
 
 
 @needs_node

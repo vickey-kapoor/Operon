@@ -264,8 +264,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                      "retries": all_retries}, indent=2))
             return ModelDebugArtifacts(
                 prompt_artifact_path=str(prompt_path),
-                raw_response_artifact_path=str(raw_path),
-                parsed_artifact_path=str(parsed_path),
+                raw_response_artifact_path=None,  # named only once saved (KAN-677)
+                parsed_artifact_path=None,
                 usage_artifact_path=str(usage_path),
                 usage=total,
                 model_retries=all_retries,
@@ -387,6 +387,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         except BaseException as exc:
             put_back()
             failed = record_call()
+            if turns:  # a refusal or a failure after a zoom turn did save the reply
+                failed = failed.model_copy(update={"raw_response_artifact_path": str(raw_path)})
             if failed.usage is not None or failed.model_retries:
                 self._last_debug_artifacts = failed
             if isinstance(exc, AnthropicClientError):
@@ -496,7 +498,9 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 }
             ),
         )
-        self._last_debug_artifacts = called
+        self._last_debug_artifacts = called.model_copy(
+            update={"raw_response_artifact_path": str(raw_path), "parsed_artifact_path": str(parsed_path)}
+        )
         return perception
 
     def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:

@@ -198,7 +198,8 @@ def start_cut_off(server_desktop: _Desktop, waiting: str, start, wait_until_paus
     server_desktop.restart(waiting)
     run_id = start("Fill the form")
     wait_until_paused(run_id)
-    record = server_desktop.loop.run_store.held_runs()[0]
+    # By id: the set-aside run's own task may still read it, which loads it into this new store too.
+    record = next(run for run in server_desktop.loop.run_store.held_runs() if run.run_id == run_id)
     record.status, record.stop_reason = RunStatus.WAITING_FOR_USER, StopReason.INTERRUPTED
     record.interrupted_from = RunStatus.RUNNING
     server_desktop.loop.run_store._write_state(record)

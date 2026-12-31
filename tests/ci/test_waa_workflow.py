@@ -126,7 +126,7 @@ def _check(file: str, only: str) -> subprocess.CompletedProcess[str]:
     """The free check job's "Check the inputs" step, which gates the VM start."""
     env = {"LIMIT": "5", "ONLY": only, "MAX_COST": "2", "MAX_STEPS": "50", "DONE_CHECK": "off", "MODEL": "",
            "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash"}
-    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": ""})
+    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": "", "DONE_PROOF": "off"})
     return _step("check", "Check the inputs", file, **env)
 
 

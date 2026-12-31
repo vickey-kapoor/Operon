@@ -95,7 +95,8 @@ def test_on_one_day_the_pixels_run_is_shown_before_the_hybrid_one() -> None:
 
 
 @needs_node
-@pytest.mark.parametrize("harness", ["thin-plan", "thin-planner-claude-opus", "thin-hybrid-plan"])
+@pytest.mark.parametrize("harness", ["thin-plan", "thin-planner-claude-opus", "thin-hybrid-plan", "thin-doneproof",
+                                     "thin-password-hybrid"])
 def test_on_one_day_the_default_run_is_shown_before_one_with_a_plan(harness: str) -> None:
     picked = _run(f"""pickRun([
         run('osworld', '20261215T090000Z', 19, 25, {{ harness_profile: 'thin' }}),
@@ -104,11 +105,24 @@ def test_on_one_day_the_default_run_is_shown_before_one_with_a_plan(harness: str
 
 
 @needs_node
+def test_kan_540_a_password_line_run_counts_as_the_default_setup() -> None:
+    picked = _run("""pickRun([
+        run('osworld', '20261215T090000Z', 19, 25, { harness_profile: 'thin-password' }),
+        run('osworld', '20261215T110000Z', 22, 25, { harness_profile: 'thin-password-hybrid' })])""")
+    assert picked["score"]["hit"] == 19
+
+
+@needs_node
 @pytest.mark.parametrize(("harness", "text"), [
     ("thin", "M"),
+    ("thin-password", "M, password line"),
+    ("thin-password-hybrid", "M, password line, hybrid"),
     ("thin-hybrid-plan", "M, hybrid, running plan"),
     ("thin-planner-known-donecheck", "M, planner Known model, done check"),
     ("thin-plan-planner-other-40steps-2usd", "M, running plan, planner other, 40 steps, $2 a task"),
+    ("thin-doneproof", "M, done proof"),
+    ("thin-planner-known-doneproof", "M, planner Known model, done proof"),
+    ("thin-planner-known-doneproof-donecheck", "M, planner Known model, done proof, done check"),
 ])
 def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: str) -> None:
     source = _setup_source()

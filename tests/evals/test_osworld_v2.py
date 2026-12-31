@@ -1093,6 +1093,7 @@ def test_a_report_with_no_child_model_id_names_the_model_the_run_sets(argv: list
     args = runner.build_parser().parse_args(argv)
     report = runner.public_report({}, [], args, planned=1, suite_size=1, complete=False, started_at="now")
     assert report["model_id"] == expected
+    assert report["password_line"] is ("--demo" not in argv)  # KAN-540
 
 
 def test_the_fixed_words_match_operons_own() -> None:

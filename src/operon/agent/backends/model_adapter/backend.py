@@ -167,8 +167,8 @@ class ModelAdapterBackend(AgentBackend):
                 bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
             return ModelDebugArtifacts(
                 prompt_artifact_path=str(prompt_path),
-                raw_response_artifact_path=str(raw_path),
-                parsed_artifact_path=str(parsed_path),
+                raw_response_artifact_path=None,  # named only once saved (KAN-677)
+                parsed_artifact_path=None,
                 usage_artifact_path=str(usage_path),
                 usage=usage,
             )
@@ -198,7 +198,7 @@ class ModelAdapterBackend(AgentBackend):
                 raise BackendCompatibilityError(str(exc)) from exc
             raise
         # Before the reply is parsed, so a reply that cannot be handled keeps its cost.
-        self._last_debug = record_call()
+        self._last_debug = record_call().model_copy(update={"raw_response_artifact_path": str(raw_path)})
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         message = response["choices"][0]["message"]
         parsed = self.format.parse(message, ctx)
@@ -246,6 +246,7 @@ class ModelAdapterBackend(AgentBackend):
                 }
             ),
         )
+        self._last_debug = self._last_debug.model_copy(update={"parsed_artifact_path": str(parsed_path)})
         return perception
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:

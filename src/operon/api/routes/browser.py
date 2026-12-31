@@ -17,8 +17,6 @@ from operon.agent.loop import (
 from operon.agent.subtask_planner import PlannerConfigError
 from operon.api import frontdoor as _frontdoor
 from operon.api.dependencies import (
-    cancel_auto_run,
-    cleanup_cancelled_run,
     ensure_cdp_ready,
     get_agent_loop,
     publish_step_outcome,
@@ -30,8 +28,8 @@ from operon.api.dependencies import (
     validate_run_id,
 )
 from operon.api.runtime import loops as _loops
+from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import StepStart
-from operon.core.run_logging import run_scope_for_store
 from operon.core.secret_text import error_for_api, intent_for_api, mask_for_api
 from operon.models.common import (
     CleanupRequest,
@@ -39,7 +37,6 @@ from operon.models.common import (
     HealthResponse,
     ResumeRequest,
     RunResponse,
-    RunStatus,
     RunTaskRequest,
     StepRequest,
     StopRunRequest,
@@ -184,15 +181,7 @@ async def stop_run(request: StopRunRequest) -> RunResponse:
     run = await loop.run_store.get_run(request.run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
-    terminal = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
-    cancelled_now = False
-    if run.status not in terminal:
-        run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
-        cancelled_now = True
-    if cancelled_now:
-        with run_scope_for_store(loop.run_store, request.run_id):  # KAN-257
-            await cancel_auto_run(request.run_id)
-            await cleanup_cancelled_run(loop, request.run_id)
+    run = await _tasks.stop_run(loop, request.run_id)
     return RunResponse(
         run_id=run.run_id,
         status=run.status,

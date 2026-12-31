@@ -4,6 +4,7 @@ Through the real loop and the Gemini backend with a scripted model: no server, s
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -96,6 +97,40 @@ async def test_a_step_whose_screen_is_private_adds_no_note(monkeypatch) -> None:
 
     monkeypatch.setattr(harness.FakeExecutor, "execute", private)
     assert NOTE not in await _second_turn(_scenario())
+
+
+async def test_a_late_redraw_adds_no_note(monkeypatch) -> None:
+    """The after shot is taken early: the app redraws before the screenshot the model gets."""
+    original = harness.FakeExecutor.execute
+
+    async def slow_app(self, action):
+        result = await original(self, action)  # its after shot still shows the old screen
+        self._world.current = "after"
+        return result
+
+    monkeypatch.setattr(harness.FakeExecutor, "execute", slow_app)
+    assert NOTE not in await _second_turn(_scenario())
+
+
+async def test_a_cancelled_dialog_adds_no_note(monkeypatch) -> None:
+    """Operon itself cancelled the page's dialog, so the unchanged screen is its own doing."""
+    original = harness.FakeExecutor.execute
+    pending: list[tuple[str, str, None]] = []
+
+    async def raises_a_dialog(self, action):
+        if self.actions:  # the replay after the person's yes fails, so only the cancelled step could add a note
+            return (await original(self, action)).model_copy(update={"success": False})
+        pending.append(("confirm", "Sure?", None))
+        return await original(self, action)
+
+    monkeypatch.setattr(harness.FakeExecutor, "execute", raises_a_dialog)
+    monkeypatch.setattr(
+        harness.FakeExecutor, "pop_pending_dialog", lambda self, run_id: pending.pop() if pending else None,
+        raising=False,
+    )
+    result = await run_scenario(dataclasses.replace(_scenario(), on_pause="approve"))
+    assert result.error is None and result.pauses == 1 and len(result.model_requests) >= 2, result.summary()
+    assert NOTE not in json.dumps(result.model_requests)
 
 
 # ── the comparison itself ────────────────────────────────────────────────

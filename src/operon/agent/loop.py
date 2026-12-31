@@ -81,7 +81,8 @@ from operon.agent.perception.fresh_look import (
 )
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
 from operon.agent.perception.smart_capture import ReducedScreen
-from operon.agent.perception.unchanged_note import unchanged_note
+from operon.agent.perception.unchanged_note import NOTE as UNCHANGED_NOTE
+from operon.agent.perception.unchanged_note import same_pixels, unchanged_note
 from operon.agent.phone_limits import phone_refusal, refused_result
 from operon.agent.policy import PolicyService
 from operon.agent.policy.click_text import make_click_reader, read_click_text
@@ -1064,6 +1065,9 @@ class RunScratch:
     dialog_approved: tuple[str, str] | None = None
     # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
     dialog_skipped_fp: str | None = None
+    # OPERON_UNCHANGED_NOTE (KAN-613): the screenshot from before an action whose after shot looked the same;
+    # the next step's screenshot is compared with it.
+    unchanged_before: str | None = None
     # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
     # KAN-553: the typed-value count this run's files were last rewritten for.
@@ -1095,6 +1099,7 @@ class RunScratch:
         self.dialog_pause = None
         self.dialog_approved = None
         self.dialog_skipped_fp = None
+        self.unchanged_before = None
         self.planner_given = False
         self.planner_fail_asked = False
         self.small_frames = []
@@ -2478,6 +2483,9 @@ class AgentLoop:
         return await self.run_store.set_status(record.run_id, RunStatus.FAILED)
 
     async def _run_stages(self, ctx: StepContext) -> RunResponse:
+        # KAN-613: taken on every step that runs, so it never lasts into a later one.
+        ctx.unchanged_before = self._peek(ctx.run_id).unchanged_before
+        self._peek(ctx.run_id).unchanged_before = None
         await self._warmup_stage(ctx)
         await self._consume_force_fresh_perception(ctx.record)
         await self._capture_stage(ctx)
@@ -2495,6 +2503,8 @@ class AgentLoop:
 
     async def _run_model_stages(self, ctx: StepContext) -> RunResponse:
         """The step from the acting model's look at the screen to its end."""
+        if ctx.unchanged_before is not None:
+            await self._add_unchanged_hint(ctx)
         if (early := await self._perceive_stage(ctx)) is not None:
             return early
         await self._decide_stage(ctx)
@@ -3626,15 +3636,25 @@ class AgentLoop:
             add_hints([note], source="change_note", run_id=ctx.run_id)
 
     async def _note_unchanged_screen(self, ctx: StepContext) -> None:
-        """OPERON_UNCHANGED_NOTE (KAN-613): tell the model its action left the screen as it was. Advisory only.
+        """OPERON_UNCHANGED_NOTE (KAN-613): remember that the action seems to have left the screen as it was.
 
+        The after screenshot is early, so this only marks the run; the next step's own screenshot decides.
         Not after a cancelled page dialog: Operon itself stopped that action's effect."""
-        add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-        if not callable(add_hints) or ctx.cancelled_dialog is not None:
+        if ctx.cancelled_dialog is not None:
             return
-        note = await asyncio.to_thread(unchanged_note, ctx.before_artifact_path, ctx.last_attempt)
-        if note:
-            add_hints([note], source="unchanged_note", run_id=ctx.run_id)
+        if await asyncio.to_thread(unchanged_note, ctx.before_artifact_path, ctx.last_attempt):
+            self._scratch(ctx.run_id).unchanged_before = ctx.before_artifact_path
+
+    async def _add_unchanged_hint(self, ctx: StepContext) -> None:
+        """Tell the model only when the screenshot it is about to see still equals the one before its action.
+        Advisory only."""
+        before, frame = ctx.unchanged_before, ctx.frame.artifact_path
+        add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+        # The same file would be compared with itself: a step folder used again proves nothing.
+        if before is None or before == frame or not callable(add_hints):
+            return
+        if await asyncio.to_thread(same_pixels, before, frame):
+            add_hints([UNCHANGED_NOTE], source="unchanged_note", run_id=ctx.run_id)
 
     def _flag_loop(self, ctx: StepContext, progress_trace: ProgressTrace) -> None:
         """OPERON_LOOP_FLAG (KAN-85): record the tracker's loop on the run; tell the model once per episode.

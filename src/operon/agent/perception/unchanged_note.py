@@ -1,9 +1,10 @@
 """One line for the model when its last action left the screen exactly as it was (KAN-613).
 
 A command typed into a window that is not in front does nothing, and old output then reads as
-proof. The step's own screenshot and the one the executor took after its wait are compared as
-decoded pixels, exactly: a wrong "did not change" is worse than saying nothing, so any doubt
-means no note. Off by default (``OPERON_UNCHANGED_NOTE``). Hint only: the action is never
+proof. Screenshots are compared as decoded pixels, exactly: a wrong "did not change" is worse
+than saying nothing, so any doubt means no note. The one the executor took after its wait must
+equal the step's own, and then, because an app can redraw later, so must the next step's: the
+one the model is about to see. Off by default (``OPERON_UNCHANGED_NOTE``). Hint only: the action is never
 changed, repeated or blocked.
 """
 

@@ -43,7 +43,8 @@ def test_an_unknown_model_has_no_estimate() -> None:
     assert estimate_usage_cost(provider="anthropic", model="gemini-3.5-flash", input_tokens=1, output_tokens=1) == (None, None, None)
 
 
-def test_kan_361_newest_models_are_priced() -> None:
+def test_kan_361_newest_models_are_priced(monkeypatch) -> None:
+    monkeypatch.setattr(usage, "price_date", lambda: date(2026, 12, 31))
     # Anthropic: $8 in, $40 out, $0.20 cache read, 5-minute cache write at 1.25x input (checked 2026-12-16).
     fable = estimate_usage_cost(provider="anthropic", model="claude-fable-5-2", input_tokens=1_000_000,
                                 output_tokens=1_000_000, cache_read_input_tokens=1_000_000, cache_creation_input_tokens=1_000_000)
@@ -109,16 +110,18 @@ def test_kan_510_the_dec_15_bill_at_the_2026_and_2027_prices(model: str) -> None
         (2_102_147 * 1.50 + 8_353_036 * 0.15 + 111_258 * 7.50) / 1_000_000)
 
 
-def test_kan_510_the_price_changes_on_new_year_in_a_running_process(monkeypatch) -> None:
+@pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-3.8-flash"])
+def test_kan_510_the_price_changes_on_new_year_in_a_running_process(monkeypatch, model) -> None:
     catalog()  # built and cached before the clock moves
     def cost() -> float | None:
-        return estimate_usage_cost(provider="gemini", model="gemini-3.6-flash", input_tokens=1_000_000,
-                                   output_tokens=1_000_000)[2]
+        # The prompt count includes the cached tokens: 1M fresh and 1M cached.
+        return estimate_usage_cost(provider="gemini", model=model, input_tokens=2_000_000,
+                                   output_tokens=1_000_000, cache_read_input_tokens=1_000_000)[2]
 
     monkeypatch.setattr(usage, "price_date", lambda: date(2026, 12, 31))
-    assert cost() == pytest.approx(0.75 + 3.75)
+    assert cost() == pytest.approx(0.75 + 3.75 + 0.075)
     monkeypatch.setattr(usage, "price_date", lambda: date(2027, 1, 1))
-    assert cost() == pytest.approx(1.50 + 7.50)
+    assert cost() == pytest.approx(1.50 + 7.50 + 0.15)
 
 
 def test_kan_510_the_price_date_is_the_utc_date(monkeypatch) -> None:

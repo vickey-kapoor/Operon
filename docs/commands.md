@@ -69,6 +69,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # OPERON_BROWSER_PROFILE=off ($env:OPERON_BROWSER_PROFILE = "off"), or live_bench and live_smoke stop (KAN-573)
 # They also stop unless that server has OPERON_LESSONS off, in every mode (KAN-572)
 # and OPERON_WAIT_BEFORE_GIVING_UP off (KAN-634)
+# and OPERON_FRESH_LOOK=watch (KAN-537)
 # A suite that serves its own site on 127.0.0.1 also needs OPERON_BROWSER_ALLOW_PRIVATE=true on that server (KAN-356)
 .venv\Scripts\python -m evals.live_smoke
 

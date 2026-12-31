@@ -24,6 +24,7 @@ from evals import bench_runner
 from evals import mind2web as m
 from tests.evals.fake_operon_process import fake_operon_python, gone
 from tests.fixtures import openai_rules
+from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
 
 def row(i: int, level: str, site: str, task: str = "Find the opening hours.") -> dict:
@@ -164,6 +165,7 @@ def fake_operon(tmp_path: Path, seen: list, cost: float = 0.5):
         run_id = f"{len(seen):08x}-0000-0000-0000-000000000000"
         write_run(Path(env["OPERON_RUNS_ROOT"]), run_id,
                   [step(1, {"action_type": "click", "x": 3, "y": 4}), step(2, {"action_type": "stop", "text": "done it"})], cost)
+        write_fresh_look(Path(env["OPERON_RUNS_ROOT"]) / run_id)
         return subprocess.CompletedProcess(cmd, 0, f"Run {run_id} started: browser\n", "")
     return fake
 
@@ -184,6 +186,7 @@ def test_run_passes_the_explicit_env_to_every_task_and_records_the_report(tmp_pa
     first = report["results"][0]
     assert first["status"] == "ran" and first["steps"] == 2 and first["cost_usd"] == 1.0 and first["passed"] is None
     assert first["run_status"] == "succeeded" and first["stop_reason"] == "model_done"
+    assert report["fresh_look"] == "watch" and first["fresh_look"] == COUNTS
 
 
 def test_videos_flag_renders_one_mp4_per_task_without_a_model_call(tmp_path: Path, monkeypatch) -> None:

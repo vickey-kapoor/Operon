@@ -18,6 +18,7 @@ from operon.agent.backends.model_adapter.registry import (
     ModelRegistryError,
     resolve_profile,
 )
+from operon.agent.perception import fresh_look
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.agent.subtask_planner import PlannerConfigError, check_planner_config
 from operon.agent.tools import TOOL_NAMES, enabled_tools
@@ -111,6 +112,8 @@ def current(base: Any) -> dict[str, bool]:
             values[name] = bool(base.stuck_model.strip())
         elif name == "structure_read":
             values[name] = base.structure or base.structure_read
+        elif name == "fresh_look":  # "watch" never skips, so it is not on; old settings.json files hold a boolean
+            values[name] = base.fresh_look in (fresh_look.ON, True)
         else:
             values[name] = bool(getattr(base, name))
     return values
@@ -183,6 +186,8 @@ def _allowed(
     if any(name in diff for name in _STRUCTURE):
         made["structure"] = values["structure"]
         made["structure_read"] = values["structure_read"]
+    if "fresh_look" in diff:
+        made["fresh_look"] = fresh_look.ON if diff["fresh_look"] else fresh_look.OFF
     if "zoom" in diff:
         made["zoom"] = "dense" if diff["zoom"] else "off"
     if "stuck_model" in diff:

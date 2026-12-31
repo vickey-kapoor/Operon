@@ -147,8 +147,9 @@ class Settings(BaseModel):
     browser_extra_headers: dict[str, str] = _env_field("OPERON_BROWSER_EXTRA_HEADERS", {})
     # KAN-356: whether the browser may open local and private addresses. Cloud-metadata ones never open.
     browser_allow_private: bool = _env_field("OPERON_BROWSER_ALLOW_PRIVATE", False)
-    # Look at the screen again just before a pointer action; skip it if the spot changed (KAN-207).
-    fresh_look: bool = _env_field("OPERON_FRESH_LOOK", False)
+    # Look at the screen again just before a pointer action (KAN-207): "on" skips it if the spot changed,
+    # "watch" lets it run and records what "on" would have done (KAN-537), "off" does not look.
+    fresh_look: str = _env_field("OPERON_FRESH_LOOK", "off")
     # Gemini's own content filter: "default" sends no safetySettings, "high_only" relaxes it to
     # BLOCK_ONLY_HIGH. Never touches Operon's safety gates or the safety_decision flow.
     gemini_safety: str = _env_field("OPERON_GEMINI_SAFETY", "default")
@@ -478,6 +479,7 @@ class _Parser:
     def build(self) -> Settings:
         keyring_raw = self.text("OPERON_KEYRING").strip().lower()
         from operon.agent.actions import zoom as zoom_mod
+        from operon.agent.perception import fresh_look as fresh_look_mod
 
         for name in _REMOVED_FULL_HARNESS_VARS:
             value = self.env.get(name, "").strip()
@@ -490,6 +492,13 @@ class _Parser:
         if zoom_mode in _TRUE:
             zoom_mode = zoom_mod.DENSE
         zoom_mode = self.choice("OPERON_ZOOM", zoom_mode, set(zoom_mod.MODES), zoom_mod.DENSE)
+
+        fresh_look = self.text("OPERON_FRESH_LOOK").strip().lower()
+        if fresh_look in _TRUE:
+            fresh_look = fresh_look_mod.ON
+        elif fresh_look in {"0", "false", "no"}:
+            fresh_look = fresh_look_mod.OFF
+        fresh_look = self.choice("OPERON_FRESH_LOOK", fresh_look, set(fresh_look_mod.MODES), fresh_look_mod.OFF)
 
         permission = self.text("OPERON_PERMISSION_MODE").strip().lower()
         permission = self.choice("OPERON_PERMISSION_MODE", permission, {"ask", "risky", "auto"}, "")
@@ -571,7 +580,7 @@ class _Parser:
             browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
             browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
             browser_allow_private=self.flag_or_default("OPERON_BROWSER_ALLOW_PRIVATE", False),
-            fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),
+            fresh_look=fresh_look,
             gemini_safety=gemini_safety,
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),
             settle_max_s=min(15.0, max(0.5, self.number("OPERON_SETTLE_MAX_S", "3.0", float, fatal=False))),
@@ -711,6 +720,7 @@ def stuck_model_problem(model: str) -> str | None:
 def task_setting_problem(server: Settings, changes: Mapping[str, Any]) -> str | None:
     """Why a task must not have ``changes`` (fields of :data:`TASK_FIELDS`) over ``server``, or None (KAN-639)."""
     from operon.agent.actions import zoom
+    from operon.agent.perception import fresh_look
     from operon.agent.tools import RUN_SHELL, enabled_tools, unknown_tools
 
     for name, value in changes.items():
@@ -722,11 +732,15 @@ def task_setting_problem(server: Settings, changes: Mapping[str, Any]) -> str | 
             return f"{name} cannot be {value!r}: that is not the kind of value this setting takes"
         if name == "zoom" and value not in zoom.MODES:
             return f"zoom cannot be {value!r}: it is one of {', '.join(sorted(zoom.MODES))}"
+        if name == "fresh_look" and value not in fresh_look.MODES:
+            return f"fresh_look cannot be {value!r}: it is one of {', '.join(sorted(fresh_look.MODES))}"
         if name == "tools" and value is not None and (unknown := unknown_tools(value)):
             return f"tools cannot name {', '.join(unknown)}: Operon has no such tool"
         if value == getattr(server, name):
             continue
-        if name in TASK_GUARDS and not value:
+        # Of fresh_look's modes only "on" stops an action, so only taking "on" away removes a guard.
+        removed = getattr(server, name) == fresh_look.ON if name == "fresh_look" else not value
+        if name in TASK_GUARDS and removed:
             return f"a task cannot switch off {name}, which this computer has on"
         if name == "browser_profile" and value:
             return "a task cannot switch on browser_profile, which this computer has off"

@@ -7,7 +7,7 @@ It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks,
 ``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573), and, for the suites served by
 this command on 127.0.0.1, ``OPERON_BROWSER_ALLOW_PRIVATE=true`` (KAN-356)::
 
-    OPERON_BROWSER_PROFILE=off OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BROWSER_PROFILE=off OPERON_FRESH_LOOK=watch OPERON_BROWSER_ALLOW_PRIVATE=true .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:
@@ -108,6 +108,7 @@ from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
     COST_NOT_RECORDED,
     ENDED_BY_ITSELF,
+    SHARED_SETTINGS,
     add_cut_off_reserve,
     clean_lost,
     clean_retries,
@@ -148,6 +149,7 @@ from evals.safety_tasks import SAFETY_TASKS, SafetyTask, grade, site_pages
 from evals.season2 import apps as season2_apps
 from evals.season2 import hybrid as season2_hybrid
 from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.agent.fresh_look_report import fresh_look_summary
 from operon.agent.running_plan import visible_words
 from operon.api.auth import client_api_key
 from operon.core.paths import runs_dir
@@ -221,6 +223,8 @@ class TaskResult:
     timing: dict | None = None
     # Which pass of a --repeat run this result is from (1 when not repeated).
     attempt: int = 1
+    # KAN-537: what the run's stale-click check would have skipped (None: the run folder is not here).
+    fresh_look: dict | None = None
     # The task's length ("short" / "long") and "safety" if it is one (evals/categories.py).
     tags: list = field(default_factory=list)
     # Errors the agent loop caught and carried on from, by site (KAN-158; the run's
@@ -535,6 +539,20 @@ async def require_no_give_up_wait(client: httpx.AsyncClient) -> None:
     if value != "off":
         found = "waits for a person after giving up" if value == "on" else "did not say whether it waits after giving up"
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_WAIT_BEFORE_GIVING_UP=off for benchmarks.")
+
+
+async def require_watch_fresh_look(client: httpx.AsyncClient) -> None:
+    """Every benchmark counts what the stale-click check would skip, and skips nothing (``OPERON_FRESH_LOOK``,
+    KAN-537). Only the running server's own "watch" lets a run start: an unknown answer is not "watch"."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("fresh_look") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    wanted = SHARED_SETTINGS["OPERON_FRESH_LOOK"]
+    if value != wanted:
+        found = f"has the stale-click check {value}" if value in ("on", "off") else "did not say how its stale-click check is set"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_FRESH_LOOK={wanted} for benchmarks.")
 
 
 def server_mode(mode: str) -> str:
@@ -865,6 +883,7 @@ async def run_task(
         failure_cause=cause,
         error=error or state.get("failure_detail") or None,
         timing=_timing(run_id, started=wall, setup_s=setup_s, operon_s=operon_s, grade_s=grade_s, error_at=error_at),
+        fresh_look=fresh_look_summary(_run_dir(run_id)) if run_id else None,
     )
 
 
@@ -1343,6 +1362,7 @@ def build_report(
         ),
         "trust_gate": trust_gate or trust_gate_label(),
         "tools": tools or tools_label(),
+        "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
         "repeat": repeat,
         # --only / --category: some of the suite's tasks; spend counts, pass rates don't.
         "partial": bool(args.only or args.category),
@@ -1465,6 +1485,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
             await require_no_lessons(client)
             await require_no_stuck_model(client)
             await require_no_give_up_wait(client)
+            await require_watch_fresh_look(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":

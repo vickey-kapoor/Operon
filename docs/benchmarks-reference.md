@@ -153,7 +153,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 #   with cells: the day's approved queue in one run, caps summed up front (KAN-105, benchmark.yml, evals/bench_batch.py).
 #   zoom on a grounding cell is OPERON_ZOOM=dense (KAN-82). Cells:
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
-#       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
+#       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [doneproof] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4; only= is 1 to 32 hex characters starting an id in evals/mind2web_tasks.json)
 #       webgames [limit=<0..52>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebGames puzzles, default branch only, no grader; default cap 2)

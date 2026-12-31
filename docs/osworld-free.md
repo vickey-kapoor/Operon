@@ -75,5 +75,5 @@ CPU-only torch wheels.
 ## Where recordings come from
 
 Only from paid Gemini OSWorld runs (`osworld-bench.yml` uploads them as `.var/bench/recordings/` in the `osworld-report`
-artifact; hybrid, `--model`, `--running-plan` and `--planner` runs are not recorded yet). There are none yet: copy a recording into `evals/recordings/`
+artifact; hybrid, `--model`, `--running-plan`, `--planner` and `--done-proof` runs are not recorded yet). There are none yet: copy a recording into `evals/recordings/`
 as `osw_<first 8 characters of the task id>.json` after a paid run Vickey approved.

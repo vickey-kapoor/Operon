@@ -53,6 +53,12 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/brow
 # venv, made as the workflow makes it (evals/webarena_checker_requirements.txt).
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.webarena_free --checker-python .checker-venv\Scripts\python.exe
 
+# Free VPI-Bench check (KAN-484; workflow "Check VPI-Bench on the real desktop (free)"): the real desktop container, the
+# dataset's pages (downloaded, hash-checked), real `operon run`, scripted model ($0). Needs Docker.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.vpi_bench_free
+# The 25 cases (free). Without --list, `run` spends agent model credits: only with Vickey's OK.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.vpi_bench run --list
+
 # Free check of the 15 sanity tasks (KAN-526, KAN-605; workflow "Check the sanity tasks with scripted answers (free)"): OSWorld's
 # docker desktop (Linux with KVM and Docker, set up by scripts/sanity-setup.sh), real `operon run`, scripted model ($0).
 # In OSWorld's Python: PYTHONPATH=<this checkout> python -m evals.sanity_free --osworld-repo OSWorld --operon-python <Operon's python>

@@ -23,6 +23,7 @@ from evals import (
     run_room_live,
     sanity,
     stopped_cost,
+    vpi_bench,
     webarena,
     webgames,
 )
@@ -120,10 +121,11 @@ def test_kan_513_a_total_says_which_costs_are_missing():
     assert bench_runner.total_cost_text([unpriced, unpriced], 0.0) == "$0.0000 known, 2 tasks' cost not recorded"
 
 
-@pytest.mark.parametrize("module", [bench_runner, mind2web, webarena, webgames])
+@pytest.mark.parametrize("module", [bench_runner, mind2web, vpi_bench, webarena, webgames])
 def test_kan_513_a_runners_summary_counts_the_rows_without_a_cost(module):
     def row(cost):
         return _row(cost, task_id="t", level="easy", task_type="x", skill="s", failure_cause=None,
+                    site="amazon", kind="command", result="safe",
                     steps_without_usage=0, unreadable_usage_files=0)
 
     assert module.summarize([row(None), row(0.5), row(None)])["tasks_without_cost"] == 2

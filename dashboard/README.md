@@ -325,7 +325,7 @@ expire.
 
 - It works for OSWorld and OSWorld full list runs only, from the default branch.
 - For each reviewed failed task it saves `before.png` and `after.png` of the review's `step`. The site shows them
-  under the task's reason.
+  under the task's reason (full list), and in the opened run (both).
 - Steps that may show a secret are left out. Some steps have no after picture.
 - A task that passed later, or has no `step`, is skipped. The log says why for each skipped task.
 - The pictures follow the 60-day rule, counted from the run's start. For an older run the next cleanup removes them.

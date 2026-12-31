@@ -14,6 +14,21 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The planning project's memory
   and run-time log do not apply; PR attribution lines follow what the session itself is told.
 
+## Two sessions per job: one builds, a fresh one checks (KAN-658, a trial)
+The agent that wrote a change never passes it. This holds for every job, a small fix under the light pipeline too.
+The only exceptions are the builds the planning project ships itself (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects").
+- **The build session (Operon coder)** does steps 1 to 5, opens the PR as a draft, and stops there. It never marks a PR ready, not even
+  its own docs fix: the gate merges a ready PR without knowing if anyone checked it. If a PR was opened ready by mistake, turn it back to a draft at once.
+- **Handover note**: a short PR comment with the story, the head commit, what changed, what was not checked, and where to look
+  hardest. Then tell Operon reviewer the story, the PR link and the head commit. A docs change needs one too.
+- **The check session (Operon reviewer)** is a new session that did not build the job. It checks the draft against the story, then does
+  step 6 and the merge, as `docs/merging.md` says ("Who does it").
+- **Problems found** go back to the build session, on the same PR. The PR is turned back to a draft before the fix is pushed, or
+  the gate may merge the fix unseen. The builder looks at that before each push, and turns the PR to a draft itself if it is still ready.
+- **A big or unclear job gets its own planning session first**: it needs more than one PR, or the story leaves a design choice
+  open. That session writes no code. It puts the plan in a Jira comment on the story and stops; the build session starts from it.
+- How the trial is judged: `docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects".
+
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes
   the fix and its test itself (Vickey, 2026-11-30, to cut token use). A line in a lesson file for that fix does
@@ -57,7 +72,7 @@ integrates. It does not write the code itself, except under the light pipeline b
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 4b. Look-alike check (every PR that is not docs-only)
-- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Sonnet, read-only) on every PR except a docs-only one (only Markdown files changed; write `Look-alike: skipped, docs only`; Vickey, 2026-12-26), whatever its label (low-risk, risky or needs-vickey; step 6 is separate), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
+- After integration and before handing the PR over, run the `lookalike` agent (`.claude/agents/lookalike.md`, Sonnet, read-only) on every PR except a docs-only one (only Markdown files changed; write `Look-alike: skipped, docs only`; Vickey, 2026-12-26), whatever its label (low-risk, risky or needs-vickey; step 6 is separate), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
 - In the full pipeline the main session sends each "should be covered" hit back to a coder like a verifier finding, and checks those places in the new diff itself. It runs the agent again only when the fix changed what the PR protects. "Unsure" hits get a look from the main session; say in the PR what was decided.
 - Record the result in "Who did what", for example `Look-alike: 3 hits, 2 fixed`, or `Look-alike: none found`.
 
@@ -67,19 +82,19 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Every claim in the PR body (Proof, Real check, results) names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).
 - The gate refuses to merge without that line and leaves a note (KAN-298). An ordinary PR merges on green required checks and a clean Codex review. The operon-verifier app's check runs are not required. A comment does not count as that review (docs/verifier-app.md).
 
-## 6. Verify (needs-vickey only)
+## 6. Verify (needs-vickey only; the check session, never the one that built it)
 - The verifier and Fable run only on a needs-vickey PR that touches paid runs, costs or the merge check (Vickey, 2026-12-26; `docs/merging.md`, "When the verifier and Fable run"); any other needs-vickey PR gets Codex only. The steps below that name either one apply only then.
-- Verifier and Fable are for those PRs: that is the story-thread review. A low-risk or risky PR has no story-thread verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The auto-merge gate trusts Codex's clean review of the head, not a comment and not the PC verifier's app checks (docs/verifier-app.md).
+- Verifier and Fable are for those PRs: that is the review in the check session. A low-risk or risky PR has no verifier step there. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The auto-merge gate trusts Codex's clean review of the head, not a comment and not the PC verifier's app checks (docs/verifier-app.md).
 - For a needs-vickey PR, start a fresh verifier (any model, `.claude/agents/verifier.md`) that did not write the change. It checks every
-  finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
-  itself), then verify again on the new head. The gate does not read this story-thread result: it never merges these, and the story thread merges them by hand (`docs/merging.md`).
+  finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Turn the PR back to a draft and send what it finds to the build session, which
+  gets it fixed (light pipeline too; the check session never writes a fix), then verify again on the new head. The gate does not read this result: it never merges these, and Operon reviewer merges them by hand (`docs/merging.md`).
 - Codex review: at most 3 rounds. If problems remain after round 3, park the PR (see below). The Codex review after a Fable
   fix commit (below) does not count toward the 3.
-- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that the first bullet of this step covers, with the verifier above. A plain risky PR merges on Codex's clean review of the head. The story thread merges a needs-vickey PR
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that the first bullet of this step covers, with the verifier above. A plain risky PR merges on Codex's clean review of the head. Operon reviewer merges a needs-vickey PR
   by hand, under the conditions in `docs/merging.md`. Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge". Right before the hand merge,
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run).
-- Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
-  it makes, optional ones too. If Fable passed and the fix only changes wording, a clean Codex review of the new head is enough: no new verifier or Fable run (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed"). If it needs any other new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
+- Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. The build session fixes every note
+  it makes, optional ones too, on a draft again. If Fable passed and the fix only changes wording, a clean Codex review of the new head is enough: no new verifier or Fable run (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed"). If it needs any other new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
   review still finds problems, park the PR instead of starting another round.
 - To park a PR: post one comment listing what is left, turn the PR back to a draft and leave the story In Review

@@ -30,7 +30,16 @@ Approve), `~/.operon` and a local `.env`.
     the verifier's or Fable's), the coder fixes them on the same PR and tells the reviewer the new head commit.
   - **Operon reviewer takes over from there**: it checks the draft, marks it ready, sees the Codex review through, runs the verifier
     and Fable where they apply, starts the gate or merges by hand where `docs/merging.md` allows it, parks the PR when a
-    review limit is reached, and moves the story to Done after the merge.
+    review limit is reached, and moves the story to Done after the merge. Problems go back only after the PR is a draft again
+    (`docs/merging.md`, "Who does it").
+  - **A big or unclear job gets its own planning session first**, before the build session (the pipeline skill, "Two sessions per job").
+  - **This split is a trial (KAN-658).** It is judged on the first five jobs merged this way after KAN-658's PR merges, against five
+    similar ones that a single session built and shipped before 2026-12-30 (same risk label, about the same number of changed
+    lines). The planning project compares, for each: problems caught before merge (the reviewer's "Checked by" line; for the old
+    jobs, count the review findings on the PR), hours to merge and review rounds (the `job_records` table, `docs/benchmarks-reference.md`, "Job
+    records"), bugs traced back to it later, and the estimated cost, or "not known" while `est_cost_usd` is empty (KAN-661).
+    Five against five is a hint, not proof, so the comparison says so. KAN-658 stays open until Vickey has it and decides: keep it, drop it or
+    split further. Until then the split applies to every job except the ones in the next line.
   - The builds the planning project already had running, and KAN-660, do not change hands: the planning project takes those all the way.
 - Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is

@@ -23,6 +23,21 @@ its clean review of the head stands in for both. There, "the verifier and Fable 
 head, and the comment before the hand merge says "no verifier or Fable: touches no paid run, cost or merge check" in
 place of those two links.
 
+**Hidden tests before ready (Vickey, 2026-12-30, on a card: "Reviewer runs them"; KAN-660).** A PR that changes anything
+under `src/` is marked ready only after the hidden tests passed on its head commit. They are ten free scripted checks of the
+agent loop in the private repo `vickey-kapoor/operon-hidden-tests`, so the agent that wrote the code cannot fit it to them.
+- Operon reviewer runs them, with main's copy of the runner (the private repo's README has the command; $0, no model key), and
+  comments one line on the PR: `Hidden tests: 10/10 passed on <head commit>`, or the names that failed, such as `check-03`.
+- Never write what a check does, or its output, in a PR, Jira, Confluence or this repo. A session that builds Operon never opens
+  the private repo. Nothing in GitHub enforces this; it is a rule.
+- Run them again after every new commit. So turn a ready PR back to a draft before a fix is pushed, or the gate may merge the
+  fix untested. The one exception is the same as in "Who does it" above: a clean merge of main that the gate made itself (`update-branch`).
+  A merge of main that anyone else pushed needs a new run.
+- A failed check goes back to the coder by name only. If main fails it too, or the coder says the check is wrong, the planning
+  project looks at it; the PR stays a draft until then. No result (no access, setup trouble) is not a pass.
+- They test the loop only, with a scripted screen and model. A pass says nothing about the browser or desktop executors, the API or
+  the eval site, and replaces no other check.
+
 **A wording-only fix after Fable passed (Vickey, 2026-12-26: yes to "once Fable has passed, a wording-only fix needs just the
 Codex review").** This wins over every other place that asks for a new verifier or Fable run on a new head. Once the verifier
 and Fable have both passed a head of the PR (a PASS that comes with notes counts, a list of problems without a PASS does not),

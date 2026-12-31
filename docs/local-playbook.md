@@ -57,6 +57,7 @@ session and subagent): read it when you build a story. It adds what used to live
    green"). Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
    `Refactor:`, `Test:`, one line, with the Jira key when there is one. A PR that fixes a bug an earlier merged PR caused
    has a `Caused by: #n` line (KAN-656).
+   A PR that changes `src/` also needs the hidden tests to pass on its head first. Operon reviewer runs them; whoever builds the change never opens their repo (`docs/merging.md`, "Hidden tests before ready").
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then park the PR (`docs/merging.md`). The Codex review after a Fable fix commit does not count.

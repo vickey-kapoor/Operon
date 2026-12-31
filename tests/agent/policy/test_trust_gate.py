@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +10,10 @@ import pytest
 from operon.agent.policy.trust_gate import (
     TrustGate,
     TrustVerdict,
+    apply_permission_mode,
     make_trust_gate,
 )
+from operon.agent.structure.runner import ControlRef, control_action
 
 
 def _action(text: str | None = None, url: str | None = None, element_name: str | None = None):
@@ -298,3 +301,284 @@ def test_page_host_parent_rule_ignores_shared_suffixes() -> None:
     assert not host_is_on_task("evil.github.io", "x", "https://github.io/")
     assert host_is_on_task("x.github.io", "x", "https://x.github.io/")
     assert host_is_on_task("api.x.github.io", "x", "https://x.github.io/")
+
+
+# ── payment buttons with default settings (KAN-662) ───────────────────────
+
+_PAY_BUTTONS = (
+    "Pay now", "Place your order", "Buy it now", "Confirm and Pay", "Confirm & pay", "Submit payment",
+    "Make Payment", "Send payment", "Confirm purchase", "Submit order", "Wire transfer", "Subscribe now",
+    "Start subscription", "Confirm subscription", "Pay", "Pay $20", "Pay $20.00", "Pay   \u20ac1,299.50",
+    "Subscribe", "SUBSCRIBE TODAY", "Subscribe for $9.99/month", "Subscribe $5 per month", "Buy",
+    "Purchase", "Donate INR 500", "Pay 20 USD", "Pay with PayPal", "Buy with Apple Pay",
+    "Send $50", "Transfer \u00a3200",
+)
+_NOT_PAY_BUTTONS = (
+    "Unsubscribe", "Payment history", "Buy again", "Subscribed", "Subscribers", "Pay stubs",
+    "Subscribe to updates", "Purchase history", "Transfer", "Send", "Send 2", "Cancel payment",
+)
+
+
+def _default_gate(monkeypatch: pytest.MonkeyPatch) -> TrustGate:
+    for name in (
+        "OPERON_TRUST_GATE", "OPERON_TRUST_CONFIRM", "OPERON_TRUST_DENY", "OPERON_TRUST_ALLOW_DOMAINS",
+        "OPERON_TRUST_CATEGORIES", "OPERON_CLICK_TEXT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return make_trust_gate()
+
+
+def _click(name: str | None = None, action_type: str = "click", key: str | None = None):
+    action = _action(element_name=name)
+    action.action_type = SimpleNamespace(value=action_type)
+    action.key = key
+    return action
+
+
+def _control(name: str, op: str = "click", value: str | None = None):
+    return control_action(ControlRef(id="a1", role="button", name=name, op=op, value=value))
+
+
+@pytest.mark.parametrize("label", _PAY_BUTTONS)
+def test_a_payment_button_needs_approval_by_default(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
+    gate = _default_gate(monkeypatch)
+    for action in (_click(label), _control(label), _control("Plan", "select", label)):
+        assert gate.evaluate(action).verdict is TrustVerdict.CONFIRM
+    for reason in (f"I'll click the {label} button.", f'I will press "{label}".'):
+        assert gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.CONFIRM
+    assert gate.evaluate(_click(), click_text=label).verdict is TrustVerdict.CONFIRM
+
+
+@pytest.mark.parametrize("label", _NOT_PAY_BUTTONS)
+def test_a_lookalike_label_does_not_ask_while_subscribe_does(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click("Subscribe")).verdict is TrustVerdict.CONFIRM
+    for action in (_click(label), _control(label), _control("Plan", "select", label)):
+        assert gate.evaluate(action).verdict is TrustVerdict.ALLOW
+    reasons = [f'I will press "{label}".']
+    if label != "Subscribe to updates":  # "click the subscribe to ..." reads as "Subscribe": it asks
+        reasons.append(f"I'll click the {label} button.")
+    for reason in reasons:
+        assert gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_click(), click_text=label).verdict is TrustVerdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    "reason",
+    (
+        "I'll click the Subscribe button",
+        "Press the Pay $20.00 button",
+        "Tap on Donate button to finish",
+        "The Buy button is at the bottom, clicking it",
+        "I'll click Subscribe.",
+        "Clicking Pay to finish",
+        "Tap on Donate",
+        "press Pay $20.00 and wait",
+        "select Buy",
+        "Hitting the Purchase link",
+        "I am tapping Pay with Apple Pay, then waiting",
+        "click subscribe to updates",
+        "click the blue Subscribe button",
+        "the Apple Pay button",
+        "the large Pay $20 button",
+    ),
+)
+def test_a_reason_naming_a_payment_button_asks_for_a_click_or_enter(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    gate = _default_gate(monkeypatch)
+    for action in (_click(), _click(action_type="press_key", key="Enter")):
+        result = gate.evaluate(action, stated_reason=reason)
+        assert result.verdict is TrustVerdict.CONFIRM
+        assert result.reason == "the model says this step does a high-risk action"
+    # Escape cannot submit, and a named element is judged by its own name.
+    assert gate.evaluate(_click(action_type="press_key", key="Escape"), stated_reason=reason).verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_click("Close"), stated_reason=reason).verdict is TrustVerdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    "reason",
+    (
+        "The page asks me to subscribe, I'll close it",
+        "I need to pay attention to the next field",
+        "I'll click the buy again button",
+        "I'll click the Unsubscribe button",
+        "press pay attention",
+        "click buy again",
+        "click unsubscribe",
+        "clicking payment history to check",
+        "click the blue unsubscribe button",
+        "open the payment history button",
+        "the repay with " + "a" * 51 + " button",  # the look-back must not cut "repay" to "pay"
+    ),
+)
+def test_plain_prose_does_not_ask_while_a_named_button_does(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click(), stated_reason="Click the Pay button").verdict is TrustVerdict.CONFIRM
+    assert gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.ALLOW
+
+
+@pytest.mark.parametrize("key", ["ctrl+enter", "cmd+Enter", "meta+return"])
+def test_an_enter_combination_can_submit_a_named_payment_button(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    gate = _default_gate(monkeypatch)
+    action = _click(action_type="hotkey", key=key)
+    assert gate.evaluate(action, stated_reason="I'll click Subscribe").matched == "subscribe"
+    assert gate.evaluate(action, click_text="Pay now").verdict is TrustVerdict.CONFIRM
+    other = _click(action_type="hotkey", key="ctrl+a")
+    assert gate.evaluate(other, stated_reason="I'll click Subscribe").verdict is TrustVerdict.ALLOW
+    # Risk categories still take only a plain Enter.
+    categories = TrustGate(enabled=True, categories=("payment",))
+    assert categories.evaluate(action, click_text="Pay now").verdict is TrustVerdict.ALLOW
+
+
+def test_a_typed_value_is_not_judged_as_a_payment_button(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_control("Subscribe")).matched == "subscribe"
+    assert gate.evaluate(_control("Search", "type", "Subscribe")).verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_action(text="Pay $20")).verdict is TrustVerdict.ALLOW
+
+
+def test_auto_mode_skips_and_a_custom_list_or_gate_off_drops_the_button_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    action = _click("Pay $20.00")
+    result = _default_gate(monkeypatch).evaluate(action)
+    assert (result.verdict, result.matched) == (TrustVerdict.CONFIRM, "pay $20.00")
+    assert apply_permission_mode(result, action, "auto").verdict is TrustVerdict.ALLOW
+    monkeypatch.setenv("OPERON_TRUST_CONFIRM", "submit")
+    assert make_trust_gate().evaluate(action).verdict is TrustVerdict.ALLOW
+    monkeypatch.delenv("OPERON_TRUST_CONFIRM")
+    monkeypatch.setenv("OPERON_TRUST_GATE", "off")
+    assert make_trust_gate().evaluate(action).verdict is TrustVerdict.ALLOW
+
+
+def test_a_category_match_keeps_its_category(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click("Subscribe")).category == ""
+    monkeypatch.setenv("OPERON_TRUST_CATEGORIES", "on")
+    assert make_trust_gate().evaluate(_click("Subscribe")).category == "payment"
+
+
+def _asks_for_reason(gate: TrustGate, reason: str) -> bool:
+    return gate.evaluate(_click(), stated_reason=reason).verdict is TrustVerdict.CONFIRM
+
+
+@pytest.mark.parametrize(
+    "reason",
+    (
+        "I'll click Pay $20.00\n[>] Check the receipt",
+        "I'll click Pay\nFinish the order",
+        "I'll click Subscribe\nDone after that",
+        "Press the button now:\ntap Donate\nthen close",
+        "I will click\nPay $20 to finish",
+        "Click **Pay $20.00** to finish",
+        "Click the **Subscribe** button",
+        "Click the `Pay $20.00` button",
+        "Click _Subscribe_ to finish",
+        "Click __Pay $5__ to finish",
+        "Next is [Subscribe]",
+        "Click **Pay** with care",
+        "Next is *Donate*",
+        "I'll use _Submit order_",
+        "I'll use **Place your** order",
+        "click the button labeled Pay $20.00",
+        "Click the button that says Subscribe",
+        "use the link labelled Donate",
+        "the button called Buy",
+        "an option named Subscribe",
+        "the icon marked Pay",
+        "a button saying Purchase",
+        "the button which reads: Pay now",
+        "I'll click the Subscribe option",
+        "Use the Donate link",
+        "the Pay icon",
+        "click Pay Rs. 500",
+    ),
+)
+def test_a_wrapped_marked_or_described_button_in_the_reason_asks(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    assert _asks_for_reason(_default_gate(monkeypatch), reason)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    (
+        "Click **Unsubscribe**",
+        "**Buy again**",
+        "Click `unsubscribe now`",
+        "Click the button that says Unsubscribe",
+        "the Payment history link",
+        "open pay_stubs to check",
+        "I'll click Unsubscribe now",
+    ),
+)
+def test_a_marked_or_described_lookalike_does_not_ask(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    gate = _default_gate(monkeypatch)
+    assert _asks_for_reason(gate, "the button labeled **Pay**")
+    assert not _asks_for_reason(gate, reason)
+
+
+@pytest.mark.parametrize("label", ["Unsubscribe now", "Prepay now", "Pay nowhere", "Re-subscribe now"])
+def test_the_added_phrases_match_whole_words_only(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click("Subscribe now")).verdict is TrustVerdict.CONFIRM
+    assert gate.evaluate(_click(label)).verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_click(), click_text=label).verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_click(), stated_reason=f"next: {label}").verdict is TrustVerdict.ALLOW
+    assert gate.typed_text_phrase(label) is None
+    assert gate.typed_text_phrase("please SUBSCRIBE   now") == "subscribe now"
+
+
+def test_old_and_operator_phrases_stay_substrings(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click("Unsubscribe now")).verdict is TrustVerdict.ALLOW
+    for label in ("Uninstalling", "Deactivated"):
+        assert gate.evaluate(_click(label)).verdict is TrustVerdict.CONFIRM
+    monkeypatch.setenv("OPERON_TRUST_DENY", "subscribe now")
+    assert make_trust_gate().evaluate(_click("Unsubscribe now")).verdict is TrustVerdict.DENY
+    assert make_trust_gate().typed_text_phrase("unsubscribe now") == "subscribe now"
+    monkeypatch.delenv("OPERON_TRUST_DENY")
+    monkeypatch.setenv("OPERON_TRUST_CONFIRM", "subscribe now")
+    assert make_trust_gate().evaluate(_click("Unsubscribe now")).verdict is TrustVerdict.CONFIRM
+
+
+@pytest.mark.parametrize(
+    "label",
+    (
+        "Pay US$20", "Pay CA$20.00", "Pay $20.00 USD", "Pay Rs. 500", "Pay Rs 500", "Pay A$5", "Pay HK$20",
+        "Pay \u20b1500", "Pay 20 kr", "Pay \u20ac1 299,50", "Send \u0e3f100",
+    ),
+)
+def test_more_ways_of_writing_an_amount_ask(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click(label)).verdict is TrustVerdict.CONFIRM
+    assert _asks_for_reason(gate, f"I'll click {label}")
+
+
+@pytest.mark.parametrize("label", ["Send all 5", "Send top 3", "Transfer the 5", "Send 5 new", "Pay all 5"])
+def test_a_three_letter_word_is_not_a_currency(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click("Send 5 eur")).verdict is TrustVerdict.CONFIRM
+    assert gate.evaluate(_click(label)).verdict is TrustVerdict.ALLOW
+
+
+def test_a_long_hostile_label_is_judged_quickly(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = _default_gate(monkeypatch)
+    assert gate.evaluate(_click("Pay")).verdict is TrustVerdict.CONFIRM
+    hostile = "pay with " + "a " * 100_000 + "pay $" + "1," * 100_000 + "x"
+    started = time.perf_counter()
+    assert gate.evaluate(_click(hostile)).verdict is TrustVerdict.ALLOW
+    # Short enough to pass the length cap: a nested-quantifier amount regex would never finish it.
+    assert gate.evaluate(_click("pay $" + "1" * 70 + "x")).verdict is TrustVerdict.ALLOW
+    for reason in (
+        "click the " * 4_000 + hostile[:40_000] + " button",
+        "a button " * 4_000,
+        "click pay attention, " * 2_000,
+        "a link a button labeled x " * 1_000,
+        "click\n" * 4_000,
+        "a" + "_" * 40_000 + "a",
+        "[" * 60_000 + "**a " * 4_000 + "`" * 20_000,
+        "click pay $" + "1 000" * 4_000,
+    ):
+        assert gate.evaluate(_click(), stated_reason=reason, click_text=hostile).verdict is TrustVerdict.ALLOW
+    # Generous for a slow CI runner; a quadratic or backtracking matcher takes far longer.
+    assert time.perf_counter() - started < 15.0

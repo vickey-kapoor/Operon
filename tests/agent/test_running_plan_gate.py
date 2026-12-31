@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from operon.agent.policy.trust_gate import TrustGate
+from operon.agent.policy.trust_gate import TrustGate, make_trust_gate
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.api import frontdoor
 from operon.api.plan_view import plan_field
@@ -54,6 +54,17 @@ async def test_a_future_plan_line_alone_does_not_pause(monkeypatch, tmp_path) ->
     response, executor = await _first_step(monkeypatch, tmp_path, "on", LATER)
     assert executor.executed == [CLICK_SAVE]
     assert response.status is not RunStatus.WAITING_FOR_USER
+
+
+async def test_the_plan_line_does_not_hide_the_payment_button_before_it(monkeypatch, tmp_path) -> None:
+    for name in ("OPERON_TRUST_GATE", "OPERON_TRUST_CONFIRM", "OPERON_TRUST_CATEGORIES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE] * 2, gate=make_trust_gate())
+    _with_text(loop, "I'll click Pay $20.00\nPLAN:\n[>] Check the receipt")
+    run_id = loop.run_store.create_run("Buy the mug").run_id
+    response = await loop.step_run(StepRequest(run_id=run_id))
+    assert response.status is RunStatus.WAITING_FOR_USER and executor.executed == []
 
 
 def test_the_stripped_words_still_hold_no_plan_line() -> None:

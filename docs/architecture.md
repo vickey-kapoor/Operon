@@ -300,8 +300,8 @@ after a restart. A done or give-up about a subtask does not end the run unless t
 in charge the Run room shows its subtasks as the plan, the acting model is not asked for a plan of its own
 (`OPERON_RUNNING_PLAN`), and the trust gate and intent check also read the current
 subtask (it can only make the trust gate ask; the intent check reads it as the agent's own words). At most 40
-calls a run; after 3 failures in a row, or the 40th call, the planner is dropped and the acting model finishes
-the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
+calls a run; after 3 failures in a row, or when a 41st call is due, the planner is dropped and the acting model
+finishes the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
 is refused before it is created otherwise. Each call is billed and counted in the run's cost.
 
 ## Recovery

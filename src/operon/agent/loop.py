@@ -2811,6 +2811,8 @@ class AgentLoop:
         t0 = time.perf_counter()
         settings = get_settings()
         prompt = ""
+        client: Any = None
+        before: ModelUsage | None = None
         try:
             prompt = build_prompt(
                 task_files.task_as_read(state) + earlier_task_note(state),
@@ -2854,7 +2856,10 @@ class AgentLoop:
             raise
         except Exception as exc:  # a planner problem must never fail a step
             self._recovered(ctx.run_id, "subtask_planner", exc)
-            result = PlannerResult("error", prompt, error=f"{type(exc).__name__}: {exc}", sent=False)
+            # With a client the request may have gone out, so it counts as sent; without one no request was made.
+            usage = latest_usage_of(client)
+            result = PlannerResult("error", prompt, error=f"{type(exc).__name__}: {exc}",
+                                   usage=usage if usage is not before else None, sent=client is not None)
         ctx.record_stage("subtask_planner", t0)
         _trace("  PLANNER", f"call={planner.calls}  verdict={result.verdict!r}")
         try:
@@ -2886,12 +2891,15 @@ class AgentLoop:
             ),
             encoding="utf-8",
         )
-        (step_dir / f"{name}_prompt.txt").write_text(saved_text(result.prompt), encoding="utf-8")
+        # A lone surrogate cannot be written as UTF-8: the two text files keep it as an escape.
+        (step_dir / f"{name}_prompt.txt").write_text(
+            saved_text(result.prompt), encoding="utf-8", errors="backslashreplace"
+        )
         if not result.sent:
             return  # no request was made: nothing for the run's cost accounting to count
         # A sent call with no answer leaves this file and no usage, which the cost report counts as a gap.
         raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
-        (step_dir / f"{name}_raw.txt").write_text(saved_text(raw), encoding="utf-8")
+        (step_dir / f"{name}_raw.txt").write_text(saved_text(raw), encoding="utf-8", errors="backslashreplace")
         if result.usage is not None:
             (step_dir / f"{name}_usage.json").write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 

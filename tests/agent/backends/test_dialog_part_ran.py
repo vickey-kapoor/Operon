@@ -148,3 +148,36 @@ def test_what_ran_is_said_before_a_condensed_result_is_cut(ran: int) -> None:
 
     assert "ran at least in part" in line
     assert ("the first 2 action(s) of your reply DID run" in line) is bool(ran)
+
+
+UNTYPED = "ran only its click: no text was typed"
+
+
+@BACKENDS
+async def test_a_dialog_before_typing_says_only_the_click_ran(tmp_path: Path, make) -> None:
+    run = make(tmp_path)
+    await run.step()
+    ThinPolicy(run.backend).note_not_executed("run-1", REASON, part_ran=True, untyped=True)
+    await run.step()
+
+    assert UNTYPED in run.told()
+    assert "ran at least in part" not in run.told() and "may already be there" not in run.told()
+
+
+@BACKENDS
+async def test_the_untyped_flag_does_not_leak_into_a_later_dialog(tmp_path: Path, make) -> None:
+    run = make(tmp_path)
+    await run.step()
+    run.backend.note_not_executed("run-1", REASON, part_ran=True, untyped=True)
+    await run.step()
+    run.backend.note_not_executed("run-1", REASON, part_ran=True)
+    await run.step()
+
+    assert "ran at least in part" in run.told() and UNTYPED not in run.told()
+
+
+@pytest.mark.parametrize("ran", [0, 2])
+def test_no_text_typed_is_said_before_a_condensed_result_is_cut(ran: int) -> None:
+    from operon.agent.short_context import dialog_stop_text
+
+    assert UNTYPED in record_line(dialog_stop_text(ran, "a long reason " * 30, untyped=True))

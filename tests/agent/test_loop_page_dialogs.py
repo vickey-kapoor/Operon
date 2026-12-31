@@ -1334,3 +1334,169 @@ async def test_an_approved_dialog_without_held_calls_says_to_check_before_retypi
     [said] = _hints(hints, "dialog_answer")
     assert "Check the screen, then repeat only the part that opened it" in said
     assert "text it typed may already be there" in said
+
+
+UNTYPED = "ran only its click: no text was typed"
+
+
+def _typed_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dialog on a type's focus click: the executor succeeds and sends no text (KAN-470)."""
+    run_action = DialogExecutor.execute
+
+    async def execute(self, action: AgentAction) -> ExecutedAction:
+        done = await run_action(self, action)
+        stopped = self.pending is not None and action.action_type is ActionType.TYPE
+        return done.model_copy(update={"stopped_before_typing": True}) if stopped else done
+
+    monkeypatch.setattr(DialogExecutor, "execute", execute)
+
+
+def _says_it_only_clicked(told: str) -> None:
+    assert UNTYPED in told, told
+    assert "ran at least in part" not in told and "may already be there" not in told, told
+    assert "Not executed" not in told, told
+
+
+def _on_type(executor: DialogExecutor, question: str = ASKED) -> None:
+    executor.dialog_for = lambda _action: ("confirm", question, None)
+
+
+def _stop_before_typing(executor: DialogExecutor) -> None:
+    run_action = executor.execute
+
+    async def execute(action: AgentAction) -> ExecutedAction:
+        done = await run_action(action)
+        stopped = executor.pending is not None and action.action_type is ActionType.TYPE
+        return done.model_copy(update={"stopped_before_typing": True}) if stopped else done
+
+    executor.execute = execute
+
+
+@pytest.mark.parametrize("answer", ["declined", "paused", "declined-gate", "failed-replay"])
+async def test_gemini_hears_that_a_stopped_type_only_clicked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, answer: str
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL])
+    _on_type(executor)
+    _stop_before_typing(executor)
+    takeovers = _pause_during_the_step(loop, executor, "pause") if answer == "paused" else []
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    if answer == "paused":
+        await _go_on(loop, takeovers)
+    elif answer == "declined":
+        await loop.resume_run("run-1", approve_gated_action=False)
+    elif answer == "declined-gate":
+        await loop.resume_run("run-1")
+        state.permission_mode = "ask"  # the replay is gate-paused
+        await loop.step_run(StepRequest(run_id="run-1"))
+        await loop.resume_run("run-1", approve_gated_action=False)
+        state.permission_mode = None
+    else:
+        await loop.resume_run("run-1")
+        working = executor.execute
+
+        async def fail(action: AgentAction) -> ExecutedAction:
+            return ExecutedAction(action=action, success=False, detail="click failed " * 30)
+
+        executor.execute = fail
+        await loop.step_run(StepRequest(run_id="run-1"))
+        executor.execute = working
+    told = await _told(loop, client)
+
+    _says_it_only_clicked(told)
+    assert UNTYPED in record_line(told)
+
+
+@pytest.mark.parametrize("first_typed", [True, False], ids=["first-run-typed", "first-run-did-not"])
+async def test_a_second_stop_before_typing_keeps_what_the_first_run_may_have_typed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, first_typed: bool
+) -> None:
+    loop, executor, _state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL])
+    _on_type(executor)
+    if not first_typed:
+        _stop_before_typing(executor)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    _on_type(executor, SECOND)
+    if first_typed:
+        _stop_before_typing(executor)
+    await loop.step_run(StepRequest(run_id="run-1"))  # the replay stops before typing
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+    told = await _told(loop, client)
+
+    assert (UNTYPED in told) is not first_typed, told
+    assert ("ran at least in part" in told) is first_typed, told
+
+
+@pytest.mark.parametrize("answer", ["declined", "approved", "paused"])
+async def test_claude_hears_that_a_stopped_merged_type_only_clicked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, answer: str
+) -> None:
+    _typed_nothing(monkeypatch)
+
+    results = await _claude_hears(monkeypatch, tmp_path, ["left_click", "type"], None, answer)
+
+    for result in results:
+        _says_it_only_clicked(result["content"])
+
+
+async def test_an_approved_dialog_without_held_calls_says_no_text_was_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, x=50, y=60, text="hello")
+    loop, executor, _state, hints, policy = _loop(monkeypatch, [typing], held=False)
+    _on_type(executor)
+    _stop_before_typing(executor)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert policy.note_not_executed.call_args.kwargs == {"part_ran": True, "untyped": True}
+
+    await loop.resume_run("run-1")
+
+    [said] = _hints(hints, "dialog_answer")
+    assert "repeat only the part that opened it" in said and "no text was typed" in said
+    assert "may already be there" not in said
+
+
+@pytest.mark.parametrize("earlier_typed", [True, False], ids=["inner-type-ran-first", "stopped-first"])
+async def test_a_nested_batch_says_no_text_only_when_its_stopped_type_was_first(
+    monkeypatch: pytest.MonkeyPatch, earlier_typed: bool
+) -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, x=50, y=60, text="hello")
+    inner = AgentAction(action_type=ActionType.BATCH, actions=[typing, typing])
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[inner])
+    loop, executor, _state, _hints_mock, policy = _loop(monkeypatch, [batch])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 0)
+    run_action = executor.execute
+
+    async def stopped(action: AgentAction) -> ExecutedAction:
+        done = await run_action(action)
+        return done.model_copy(update={
+            "batch_failed_index": 0,
+            "inner_stopped_indexes": [1 if earlier_typed else 0],
+            "stopped_before_typing": True,
+        })
+
+    executor.execute = stopped
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert policy.note_not_executed.call_args.kwargs.get("untyped", False) is not earlier_typed
+
+
+async def test_a_restart_still_says_no_text_was_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, x=50, y=60, text="hello")
+    loop, executor, state, _hints_mock, _policy = _loop(monkeypatch, [typing])
+    _on_type(executor)
+    _stop_before_typing(executor)
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    saved = AgentState.model_validate_json(state.model_dump_json())  # as state.json keeps it
+    restarted, _executor, _state, hints, _policy = _loop(monkeypatch, [], held=False)
+    restarted.run_store.get_run = AsyncMock(return_value=saved)
+    restarted.run_store.set_status = AsyncMock(return_value=saved)
+    restarted.restore_pending_approval(saved)
+    await restarted.resume_run("run-1")
+
+    [said] = _hints(hints, "dialog_answer")
+    assert "no text was typed" in said and "may already be there" not in said

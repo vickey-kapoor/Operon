@@ -120,7 +120,8 @@ def test_the_price_file_is_generated_from_the_catalog() -> None:
     assert text == model_prices_json_text()
     models = json.loads(text)["models"]
     assert set(catalog().gemini_prices) <= set(models) and "gpt-6.2-sol" in models
-    assert models["gemini-3.6-flash"]["later"]["from"] == "2027-01-01"
+    for model in ("gemini-3.6-flash", "gemini-3.8-flash"):
+        assert models[model]["later"]["from"] == "2027-01-01"
 
 
 def _report(*results) -> dict:

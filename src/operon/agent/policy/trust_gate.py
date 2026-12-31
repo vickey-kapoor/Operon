@@ -291,12 +291,19 @@ def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]
     return "", ""
 
 
+def _opens_a_list(label: str) -> bool:
+    """``label`` is a risk phrase and a list word, nothing between ("allow dropdown"): the name of
+    a list. "delete from dropdown" and "delete all dropdown" may pick Delete, so they are not."""
+    field = _LIST_WORD.search(label)
+    return field is not None and any(p.fullmatch(label, 0, field.start()) for p in _CATEGORY_PATTERNS.values())
+
+
 def _unquoted_labels(lowered: str) -> Iterator[tuple[int, str]]:
     """``(start, label)`` for each unquoted button name one squeezed line may hold: the words
     right before "button", "icon", "option", "menu item" or "menu entry" (not "link"), the words
     after "button labeled" / "button that says" (and the like; again not "link"), and the words
     straight after a click verb with no article between ("click Delete all"), unless it is the
-    name of a link or of a field that opens a list ("click Allow dropdown", KAN-680)."""
+    name of a link or of a list named by a risk phrase alone ("click Allow dropdown", KAN-680)."""
     for found in _CONTROL_WORD.finditer(lowered):
         for label in _labels_before(lowered, found.start()):
             yield found.start() - len(label), label
@@ -307,7 +314,7 @@ def _unquoted_labels(lowered: str) -> Iterator[tuple[int, str]]:
     for found in _BARE_CLICK_VERB.finditer(lowered):
         begin = found.end()
         for label in _labels_from(lowered, begin):
-            if not label.endswith(_NOT_A_BUTTON) and not _LINK_NEXT.match(lowered, begin + len(label)):
+            if not label.endswith(" link") and not _opens_a_list(label) and not _LINK_NEXT.match(lowered, begin + len(label)):
                 yield begin, label
 
 
@@ -396,9 +403,9 @@ _MAX_BUTTON_LABEL = 80
 _BUTTON_WORD = re.compile(r" (?:button|link|option|icon)(?!\w)")
 # The risk categories' own two forms (KAN-551): no "link" ("click the Send us feedback link" is not sending).
 _CONTROL_WORD = re.compile(r" (?:button|option|icon|menu item|menu entry)(?!\w)")
-# A name after a click verb that ends in one of these is not a button's. "Delete dropdown button" is
-# still judged: ``_CONTROL_WORD`` finds the name before "button".
-_NOT_A_BUTTON = (" link", " dropdown", " drop-down", " combo box")
+# The end of a list's name (KAN-680). "Delete dropdown button" is still judged: ``_CONTROL_WORD``
+# finds the name before "button".
+_LIST_WORD = re.compile(r" (?:dropdown|drop-down|combo box)$")
 _LINK_NEXT = re.compile(r" link(?!\w)")
 _NEGATION_BEFORE = re.compile(r"(?<!\w)(?:don['\u2019]?t|do not|cancel) $")
 _BUTTON_CALLED = re.compile(

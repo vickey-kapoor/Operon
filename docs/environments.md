@@ -159,8 +159,8 @@ Known limits:
 - The container can still reach whatever this machine listens on on all addresses (`0.0.0.0`).
 - If the Operon process is killed hard, both stay. Remove them with
   `docker rm -f <container>; docker network rm <container>-net`.
-- Docker Engine before 23.0.11, 25.0.5 or 26.0.0 could forward DNS lookups out of an internal network
-  (CVE-2024-29018), so use a newer one.
+- An old Docker Engine could forward DNS lookups out of an internal network (CVE-2024-29018). Use 26.0.0 or
+  newer; the start does not check the version.
 
 **`DOCKER_HOST` is not passed on** (to `linux-container`, `dockur-windows`, or any process Operon starts through `launch_env()`, which
 `windows-sandbox` also uses). If Docker is reached only through `DOCKER_HOST` (rootless Docker, colima, a remote engine), `operon envs`

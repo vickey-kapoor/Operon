@@ -57,6 +57,7 @@ session and subagent): read it when you build a story. It adds what used to live
    green"). Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
    `Refactor:`, `Test:`, one line, with the Jira key when there is one. A PR that fixes a bug an earlier merged PR caused
    has a `Caused by: #n` line (KAN-656).
+   A PR that changes `src/` also needs the hidden tests to pass on its head first. Operon reviewer runs them; whoever builds the change never opens their repo (`docs/merging.md`, "Hidden tests before ready").
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then park the PR (`docs/merging.md`). The Codex review after a Fable fix commit does not count.
@@ -73,6 +74,12 @@ session and subagent): read it when you build a story. It adds what used to live
 9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment: this is a fixed last step, it keeps the Sunday summary right. Tell Vickey only if she
    must act. A session that made no commit (such as the check-and-ship one) leaves its session link in a PR comment, so
    the job record counts it (KAN-656).
+
+## Save what your session cost (KAN-661)
+Every session that worked on the job (build, fix, check) saves its own cost estimate before it stops, on any turn after
+its first; a build session does it when CI wakes it after the handover. How: `docs/benchmarks-reference.md`, "Saving a
+session's cost (KAN-661)". If the database says there is no table yet, the workflow has not run since the merge: skip it.
+No amount goes in a PR, Jira or a log.
 
 ## Do not pile up PRs
 At most 3 of your PRs wait on Vickey (a decision, or a paid-run PR's "merge") at once. At the cap, finish or unblock those before starting

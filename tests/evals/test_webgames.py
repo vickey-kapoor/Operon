@@ -243,7 +243,7 @@ def test_the_report_holds_no_password_and_sums_by_skill(site_dir: Path, tasks_fi
                                                                          detail=WORD_DROPPED))
     keys = {"benchmark", "harness", "auto_confirm", "started_at", "source_commit", "git_sha", "version", "model",
             "model_id", "run_uid", "label", "max_steps", "cost_cap_usd", "tasks_planned", "suite_size",
-            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices", "finished_at"}
+            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices", "finished_at", "fresh_look"}
     assert set(report) == keys and report["benchmark"] == "webgames-base" and report["suite_size"] == 52
     assert report["complete"] is True and report["budget_stop"] is False and report["cost_cap_usd"] == 2.0
     assert report["label"].endswith("· WebGames") and report["max_steps"] == 30

@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from evals.failure_cause import (
@@ -120,6 +121,9 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_UNCHANGED_NOTE": "off",
     "OPERON_BATCH_HINT": "off",
     "OPERON_LOOP_FLAG": "off",
+    # KAN-537: counts what the stale-click check would skip, for the default decision. It never stops an
+    # action and makes no model call.
+    "OPERON_FRESH_LOOK": "watch",
     "OPERON_KEEP_SCREENSHOTS": "0",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
@@ -1051,6 +1055,32 @@ def run_loop_flag(run_id: str | None, runs_root: str | Path | None = None) -> di
     return flag
 
 
+def run_fresh_look(run_id: str | None, runs_root: str | Path | None = None) -> dict[str, Any] | None:
+    """``operon.agent.fresh_look_report.fresh_look_summary`` of a run (KAN-537), copied here to stay import-free."""
+    if not run_id or runs_root is None:
+        return None
+    run_dir = Path(runs_root) / run_id
+
+    def read(path: Path) -> dict[str, Any] | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    records = [r for r in map(read, run_dir.glob("step_*/fresh_look.json")) if r is not None]
+    if not records and (read(run_dir / "settings.json") or {}).get("OPERON_FRESH_LOOK") != "watch":
+        return None
+    answered = [r for r in records if number(r.get("changed"))]
+    times = [r["look_ms"] for r in records if number(r.get("look_ms"))]
+    return {"mode": "watch", "checked": len(answered), "would_skip": sum(r.get("would_skip") is True for r in answered),
+            "no_answer": len(records) - len(answered), "typical_ms": median(times) if times else None,
+            "slowest_ms": max(times) if times else None}
+
+
 def run_error_at(error_at: float | None, ended: float, run_id: str | None, runs_root: str | Path | None,
                  *, passed: bool = False) -> float | None:
     """A row's ``timing.error_at``: what the runner saw itself (a bench error, a timeout), else ``ended``, when
@@ -1349,7 +1379,8 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             "note": note, "log": log, "status": status, "stop_reason": stop_reason, "run_status": run_status,
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
-            "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id),
+            "loop_flag": run_loop_flag(run_id, runs_root), "fresh_look": run_fresh_look(run_id, runs_root),
+            **run_lost(runs_root, run_id),
             **({"cost_capped": True} if capped else {}),
             "timing": task_timing(runs_root, [run_id], started=wall_started, setup_s=setup_s, operon_s=operon_s,
                                   grade_s=grade_s,
@@ -1518,6 +1549,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
+                  "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   **({"hybrid": hybrid} if spec.hybrid else {}),
                   **({"running_plan": running_plan, "planner": planner} if spec.planning else {}),
                   "label": f"{name} · {spec.title}" + (" · hybrid" if hybrid else "")

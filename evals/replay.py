@@ -1103,6 +1103,7 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
         if v is not None and k not in _REMOVED_FULL_HARNESS_VARS
     }
     env["OPERON_TEST_SAFE_MODE"] = "true"
+    env.setdefault("OPERON_FRESH_LOOK", "off")  # a recording without it takes no extra look (KAN-537)
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {}))  # restores anything popped below
         # A setting the run did not have must not leak in from this machine.

@@ -241,6 +241,19 @@ With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); with
 - Captions include the text Operon typed, and release assets are permanent and as visible as the
   repo, so benchmark tasks must only ever use fake data.
 
+## Stale-click counts (KAN-537)
+
+Every benchmark runs with `OPERON_FRESH_LOOK=watch`: before each click, drag, type or hover Operon looks once more,
+records whether `on` would have skipped it, and runs it anyway. It makes no model call. A report has `fresh_look` (the
+mode) at the top and, on each task row whose run folder was at hand, `fresh_look`: `checked`, `would_skip`,
+`no_answer`, `typical_ms`, `slowest_ms`. Add the rows up. `evals.live_bench` needs its server started with
+`OPERON_FRESH_LOOK=watch`.
+
+By hand: in each run's `step_N/` folders, open `fresh_look_before.png` and `fresh_look_now.png` of every would-be skip
+and say whether the spot really changed (a popup, a moved page) or not (an animation, a caret, a hover highlight).
+Suggested rule: turn the check on if most would-be skips were real changes, fewer than 1 in 100 good actions would be
+skipped, and the typical added time is under half a second.
+
 ## Failure causes (KAN-175)
 
 Every non-passing live-bench and OSWorld result carries `failure_cause` (one of `RunFailureCause`: the loop causes plus bench-only `timeout`, `bench_error`, `wrong_result`) and `error` (the text behind it); summaries add `by_cause`, and the live-bench report prints `failures by cause`. Old reports lack these keys: read with `.get`. The grader screenshot is the highest `step_N` `after.png` (else `before.png`), never picked by mtime (`evals/failure_cause.py`).

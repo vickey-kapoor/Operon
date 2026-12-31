@@ -42,6 +42,7 @@ from evals.bench_runner import (
     ENDED_BY_ITSELF,
     GEMINI_MODELS,
     MODEL_LABELS,
+    SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
     capped_cost,
@@ -61,6 +62,7 @@ from evals.bench_runner import (
     run_cost,
     run_error_at,
     run_failure,
+    run_fresh_look,
     run_lost,
     run_prices,
     run_state,
@@ -580,6 +582,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
                 **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
                 **run_lost(runs_root, run_id), **({"cost_capped": True} if capped else {}),
+                "fresh_look": run_fresh_look(run_id, runs_root),
                 "timing": task_timing(runs_root, [run_id], started=began, setup_s=setup_s, operon_s=ended - wall,
                                       grade_s=grade_s, error_at=error_at)}
     finally:
@@ -647,6 +650,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
 
     def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
+                  "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   "git_sha": git_sha, "version": checkout_version(), "model": args.model, "model_id": model_id,
                   "run_uid": run_uid,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebArena-Verified (shop admin)",

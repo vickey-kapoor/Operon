@@ -425,7 +425,8 @@ def drive(job: dict[str, Any], *, server_command: list[str] | None = None) -> di
     if port_in_use(CDP_PORT):
         raise RuntimeError(f"port {CDP_PORT} is in use, so Operon's browser and its live view cannot start")
     key = secrets.token_urlsafe(24)
-    env = {**os.environ, "API_KEYS": key, "OPERON_RUNTIME_ROOT": str(work / "runtime")}
+    env = {**os.environ, "API_KEYS": key, "OPERON_RUNTIME_ROOT": str(work / "runtime"),
+           "OPERON_FRESH_LOOK": "off"}  # KAN-537: the default, never the machine's
     keys = [env.get(name, "") for name in KEY_NAMES]
     port = free_port()
     base = f"http://127.0.0.1:{port}"

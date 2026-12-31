@@ -45,6 +45,7 @@ from evals.bench_runner import (
     GEMINI_LABELS,
     GEMINI_MODELS,
     MODEL_LABELS,
+    SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
     benchmark_env,
@@ -66,6 +67,7 @@ from evals.bench_runner import (
     run_cost,
     run_error_at,
     run_failure,
+    run_fresh_look,
     run_lost,
     run_prices,
     run_state,
@@ -415,6 +417,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps,
             "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id),
+            "fresh_look": run_fresh_look(run_id, runs_root),
             **({"cost_capped": True} if capped else {}),
             # No setup phase, and the official grader runs later, over the whole report.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
@@ -533,6 +536,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 
     def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
+                  "fresh_look": SHARED_SETTINGS["OPERON_FRESH_LOOK"],
                   "dataset_revision": DATASET_REVISION, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "run_uid": run_uid,
                   "label": f"{model_label(args.model, args.gemini_model)} · Mind2Web",

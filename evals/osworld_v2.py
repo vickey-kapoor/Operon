@@ -923,6 +923,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "started_at": started_at, "finished_at": finished_at, "git_sha": bench_runner.checkout_commit(),
         "version": bench_runner.checkout_version(), "model": args.model,
         "model_id": model_id, "done_check": done_check,
+        "fresh_look": bench_runner.SHARED_SETTINGS["OPERON_FRESH_LOOK"],
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
         "summary": summary, "results": rows,

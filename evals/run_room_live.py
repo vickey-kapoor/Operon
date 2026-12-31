@@ -224,6 +224,7 @@ def server_env(model: str, work: Path, key: str, base_urls: dict[str, str] | Non
         "OPERON_ENVIRONMENT": "live", "BROWSER_HEADLESS": "true",
         "BROWSER_WIDTH": str(SCREEN[0]), "BROWSER_HEIGHT": str(SCREEN[1]),
         "OPERON_AUTO_CONFIRM": "off",  # the person is the page's
+        "OPERON_FRESH_LOOK": "off",  # KAN-537: the app as people get it, over the benchmarks' "watch"
         "OPERON_TEST_SAFE_MODE": "false",  # inherited, it would leave the server never taking a step
         "OPERON_TRUST_CATEGORIES": "on",
         # A task with no start page would first open google.com. Refusing it keeps every task offline.

@@ -364,6 +364,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
                           f"{', '.join(str(r.get('run_id')) for r in scores)}): merge only one of them")
         chosen.append({**(scores[0] if scores else mine[-1]), "group": task["group"]})
     scored = [r for r in chosen if is_score(r)]
+    modes = {r.get("fresh_look") for r in reports}  # KAN-537: None in a part saved before the mode was
 
     def tally(key: str) -> dict[str, str]:
         out: dict[str, list[int]] = {}
@@ -376,6 +377,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
     return {**identity, "benchmark": MERGED_BENCHMARK,
             "git_shas": sorted({str(r.get("git_sha")) for r in reports}),
             "parts": [r.get("part") for r in reports],
+            "fresh_look": modes.pop() if len(modes) == 1 else "mixed",
             # Not "summary" and "results": the dashboard import must not read this file, or the cost counts twice.
             "totals": {"listed": len(listed), "scored": len(scored), "passed": sum(bool(r["passed"]) for r in scored),
                        "cost_usd": round(cost, 4), "complete": len(scored) == len(listed),

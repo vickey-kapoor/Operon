@@ -635,7 +635,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
         if entry.executed_action.action.action_type is ActionType.BATCH:
-            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
+            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(feed, entry.executed_action)
         steps.append({
             "step": entry.step_index,
             "action": masked.action(entry.executed_action.action, entry.executed_action),

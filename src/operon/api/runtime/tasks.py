@@ -63,7 +63,16 @@ async def stop_run(loop: AgentLoop | _loops._StoredDesktopRuns, run_id: str) -> 
             return record
         if isinstance(loop, _loops._StoredDesktopRuns):
             # Saved by an earlier process and nothing started here: stop it from the saved run alone.
-            record = await _loops.stop_saved_run(loop.run_store, record)
+            # KAN-676: its save is only queued, so another stop's own store still reads the old status.
+            stopped = current_runtime().stopped_saved_runs
+            if run_id in stopped:
+                return stopped[run_id]
+            stopped[run_id] = record  # before any await
+            try:
+                record = await _loops.stop_saved_run(loop.run_store, record)
+            except BaseException:
+                del stopped[run_id]
+                raise
         else:
             record = await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
             await cancel_auto_run(run_id)
@@ -200,7 +209,7 @@ async def _auto_run_steps(loop: AgentLoop, run_id: str) -> None:
         except Exception as exc:
             # Without this the task dies and the run is stuck in RUNNING forever.
             logger.exception("[loop] run %s step crashed; marking failed", run_id)
-            await mark_run_failed(loop, run_id, exc)
+            await mark_run_failed(loop, run_id, exc, start=start)
             await release_parallel_run(loop, run_id)
             current_runtime().finish_run(run_id)
             break

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
+from fastapi import HTTPException
 
 from operon.api import frontdoor, ws_stream
 from operon.api.routes import browser, desktop
 from operon.api.runtime import loops, tasks
 from operon.core.runtime import current_runtime
-from operon.models.common import RunStatus, StepRequest, StopRunRequest
+from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopRunRequest
+from operon.store.background_writer import bg_writer
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
 
@@ -142,3 +145,197 @@ async def test_the_step_limit_waits_for_the_last_step_and_is_announced_once(monk
 
     assert seen == [(RunStatus.RUNNING, [])]
     assert _endings(events) == [(run_id, "failed")]
+
+
+def _route(kind):
+    return desktop.desktop_step_run if kind == "desktop" else browser.step_run
+
+
+def _crash_after_the_step(monkeypatch, loop, before_crash=None):
+    """Every step call does its real work, then crashes before the caller can announce anything."""
+    real = loop.step_run
+
+    async def crashing(request, **kwargs):
+        await real(request, **kwargs)
+        if before_crash is not None:
+            await before_crash()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(loop, "step_run", crashing)
+
+
+@pytest.mark.parametrize("how", ["auto_run", "browser", "desktop"])
+async def test_a_step_that_ends_its_run_and_then_crashes_announces_the_ending(monkeypatch, tmp_path, events, how):
+    """KAN-676."""
+    kind = "desktop" if how == "desktop" else "browser"
+    loop, _, run_id = _run(monkeypatch, tmp_path, kind=kind, max_steps=1)
+    await _route(kind)(StepRequest(run_id=run_id))
+    _crash_after_the_step(monkeypatch, loop)
+
+    if how == "auto_run":
+        await asyncio.wait_for(tasks.schedule_auto_run(loop, run_id, 1), 10)
+    else:
+        with pytest.raises(HTTPException) as raised:
+            await _route(kind)(StepRequest(run_id=run_id))
+        assert raised.value.status_code == 500
+
+    assert (await loop.run_store.get_run(run_id)).status is RunStatus.FAILED
+    assert _endings(events) == [(run_id, "failed")]
+    assert _on_screen() is None
+
+
+async def test_a_crash_on_a_run_already_announced_says_nothing_more(monkeypatch, tmp_path, events):
+    loop, _, run_id = _run(monkeypatch, tmp_path, max_steps=1)
+    await browser.step_run(StepRequest(run_id=run_id))
+    await browser.step_run(StepRequest(run_id=run_id))  # past the limit: ends and is announced
+    _crash_after_the_step(monkeypatch, loop)
+
+    with pytest.raises(HTTPException):
+        await browser.step_run(StepRequest(run_id=run_id))
+
+    assert _endings(events) == [(run_id, "failed")]
+
+
+async def test_a_crash_while_announcing_an_ending_does_not_announce_it_again(monkeypatch, tmp_path, events):
+    """KAN-676."""
+    _, _, run_id = _run(monkeypatch, tmp_path, max_steps=1)
+    await browser.step_run(StepRequest(run_id=run_id))
+    real = ws_stream.run_ended
+
+    def crashing(ended):
+        real(ended)
+        raise OSError("socket gone")
+
+    monkeypatch.setattr(ws_stream, "run_ended", crashing)
+    with pytest.raises(HTTPException):
+        await browser.step_run(StepRequest(run_id=run_id))
+
+    assert _endings(events) == [(run_id, "failed")]
+
+
+@pytest.mark.parametrize("kind", ["browser", "desktop"])
+async def test_a_stop_during_a_step_that_then_crashes_announces_only_the_cancel(monkeypatch, tmp_path, events, kind):
+    loop, _, run_id = _run(monkeypatch, tmp_path, kind=kind)
+
+    async def stop():
+        await STOPS[kind](run_id)
+
+    _crash_after_the_step(monkeypatch, loop, before_crash=stop)
+    with pytest.raises(HTTPException):
+        await _route(kind)(StepRequest(run_id=run_id))
+
+    assert _endings(events) == [(run_id, "cancelled")]
+    assert _on_screen() is None
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["shared_loop", "parallel_run"])
+async def test_a_run_stopped_while_it_starts_is_not_put_on_screen(monkeypatch, tmp_path, events, parallel):
+    """KAN-676."""
+    base, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    monkeypatch.setattr(current_runtime(), "browser_loop", base)
+    if parallel:
+        monkeypatch.setenv("OPERON_PARALLEL_RUNS", "2")
+
+        def new_loop(*, run_store, memory_store, loop_cls):
+            loop = loop_cls(
+                capture_service=base.capture_service, perception_service=base.perception_service,
+                run_store=run_store, policy_service=base.policy_service, executor=executor,
+                verifier_service=base.verifier_service, recovery_manager=base.recovery_manager,
+            )
+            return loop, executor
+
+        monkeypatch.setattr(loops, "_new_browser_loop", new_loop)
+    opening, go, order = asyncio.Event(), asyncio.Event(), []
+    real_execute = executor.execute
+
+    async def slow(action):  # the start opening its page
+        opening.set()
+        await go.wait()
+        result = await real_execute(action)
+        order.append("opened")
+        return result
+
+    monkeypatch.setattr(executor, "execute", slow)
+    loop_cls = loops.ParallelRunLoop if parallel else type(base)
+    real_cleanup = loop_cls._cleanup_completed_run
+
+    async def cleanup(self, run_id):
+        order.append("cleanup")
+        await real_cleanup(self, run_id)
+
+    monkeypatch.setattr(loop_cls, "_cleanup_completed_run", cleanup)
+    start = asyncio.create_task(frontdoor.begin_run(
+        RunTaskRequest(intent="Save the form", start_url="https://example.com/"), "browser",
+    ))
+    await asyncio.wait_for(opening.wait(), 10)
+    [record] = base.run_store.held_runs()
+
+    await browser.stop_run(StopRunRequest(run_id=record.run_id))
+    go.set()
+    response = await asyncio.wait_for(start, 10)
+
+    assert response.status is RunStatus.CANCELLED
+    assert [e["type"] for e in events] == ["run_completed"]
+    assert _on_screen() is None and tasks.auto_run_task(record.run_id) is None
+    assert order[-2:] == ["opened", "cleanup"]
+    if parallel:
+        assert current_runtime().run_slots._value == 2 and not current_runtime().run_loops
+
+
+def _saved_desktop_run(monkeypatch, root) -> str:
+    """A run an earlier process left behind, on screen, with no desktop started in this one."""
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "fake-billed")
+    monkeypatch.setattr(loops, "FileBackedRunStore",
+                        lambda environment=None: FileBackedRunStore(root, environment=environment))
+    monkeypatch.setattr(frontdoor, "stored_environment", lambda run_id: "desktop")
+    run_id = FileBackedRunStore(root, environment="desktop").create_run("Open Notepad").run_id
+    ws_stream.set_active_run(run_id)
+    return run_id
+
+
+@pytest.mark.parametrize("kind", ["front_door", "desktop"])
+async def test_two_stops_of_a_saved_run_announce_it_once_while_its_save_is_queued(
+    monkeypatch, tmp_path, events, kind
+):
+    """KAN-676."""
+    run_id = _saved_desktop_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(bg_writer, "_sync", False)
+    release, readers = threading.Event(), set()
+    real_get = FileBackedRunStore.get_run
+
+    async def get_run(store, wanted):
+        record = await real_get(store, wanted)
+        readers.add(store)
+        if len(readers) == 2:  # both stops have read the run: the writer may go on
+            release.set()
+        return record
+
+    monkeypatch.setattr(FileBackedRunStore, "get_run", get_run)
+    busy = asyncio.ensure_future(bg_writer.run(lambda: release.wait(10)))
+    try:
+        await asyncio.wait_for(asyncio.gather(STOPS[kind](run_id), STOPS[kind](run_id)), 10)
+        assert release.is_set()
+    finally:
+        release.set()
+        await asyncio.wait_for(busy, 10)
+        await asyncio.wait_for(bg_writer.flush(), 10)
+
+    assert _endings(events) == [(run_id, "cancelled")]
+    assert (tmp_path / run_id / "run.jsonl").read_text(encoding="utf-8").count('"run_end"') == 1
+    assert _on_screen() is None
+
+
+async def test_a_saved_run_whose_stop_failed_can_be_stopped_again(monkeypatch, tmp_path, events):
+    run_id = _saved_desktop_run(monkeypatch, tmp_path)
+    real = loops.stop_saved_run
+
+    async def failing(run_store, record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(loops, "stop_saved_run", failing)
+    with pytest.raises(OSError):
+        await STOPS["front_door"](run_id)
+    monkeypatch.setattr(loops, "stop_saved_run", real)
+    await STOPS["front_door"](run_id)
+
+    assert _endings(events) == [(run_id, "cancelled")]

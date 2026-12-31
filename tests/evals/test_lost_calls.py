@@ -38,7 +38,7 @@ def _row(run_id: str | None = None, **more) -> dict:
 
 
 def _suite(tmp_path: Path, rows: list[dict], cap: float) -> dict:
-    spec = types.SimpleNamespace(prog="osworld", benchmark=osworld.SPEC.benchmark, title="t", hybrid=False,
+    spec = types.SimpleNamespace(prog="osworld", benchmark=osworld.SPEC.benchmark, title="t", hybrid=False, client_password="",
                                  planning=False, exact_task=False)
     args = types.SimpleNamespace(out=str(tmp_path / "out"), done_check="off", model="openai-computer-use",
                                  gemini_model="", max_cost_usd=cap)

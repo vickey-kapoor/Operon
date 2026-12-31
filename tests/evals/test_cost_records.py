@@ -654,7 +654,7 @@ def test_a_cut_off_row_counts_the_step_folders_its_runs_made(tmp_path, benchmark
 
 
 def test_a_suite_stopped_mid_task_saves_the_row_and_stays_incomplete(tmp_path) -> None:
-    spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False,
+    spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False, client_password="",
                                  planning=False, exact_task=False)
     args = types.SimpleNamespace(done_check="off", out=str(tmp_path), max_cost_usd=0, model="", gemini_model="")
 

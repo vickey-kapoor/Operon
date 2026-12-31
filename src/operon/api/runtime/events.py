@@ -242,11 +242,17 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse, start: St
         })
 
     if start.live and response.status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+        start.live = False  # a crash inside the call below must not announce it again
         publish_run_completed(response.run_id, response.status)
 
 
-async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | None = None) -> RunResponse | None:
+async def mark_run_failed(
+    loop: AgentLoop, run_id: str, error: BaseException | None = None, *, start: StepStart | None = None,
+) -> RunResponse | None:
     """Mark a run FAILED after an unhandled step error; None if it is already terminal or gone.
+
+    KAN-676: ``start`` is the crashed step call's. A run that step itself ended (succeeded or failed) and then
+    crashed before announcing is announced here; nothing about it is written again.
 
     KAN-175: records the cause (``api_error`` for a model API error, ``environment_error`` when the environment's own server failed,
     ``model_blocked`` for a provider block, else ``run_crashed``),
@@ -254,7 +260,12 @@ async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | N
     """
     try:
         state = await loop.run_store.get_run(run_id)
-        if state is None or state.status in _TERMINAL:
+        if state is None:
+            return None
+        if state.status in _TERMINAL:
+            # A cancelled run is announced by the stop that cancelled it.
+            if state.status is not RunStatus.CANCELLED and start is not None and start.live:
+                publish_run_completed(run_id, state.status)
             return None
         detail = error_text(error) if error is not None else "The step crashed."
         try:

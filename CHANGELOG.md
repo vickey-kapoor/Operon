@@ -11,6 +11,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Changed
+- OSWorld benchmark runs now tell Operon the test machine's public password after the task text, as OSWorld's own
+  agents are told (KAN-540). Their scores are not compared with earlier runs, and an earlier full-list run cannot be
+  resumed.
 - Operon now asks before clicks such as "Delete all" and "Send" by default (`OPERON_TRUST_CATEGORIES`, KAN-551).
   It also reads the words Gemini gives with each click and button names written without quotes. Set it to `off` to
   stop the questions. Benchmark runs keep it off: start the server with `OPERON_BENCHMARK=on` for the live benchmarks.
@@ -20,6 +23,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ### Added
 - A switch that tells the model to do exactly what the task asks and nothing more (`OPERON_EXACT_TASK`, off by
   default; OSWorld runs: `--exact-task on`) (KAN-671).
+- The Linux desktop container can be started with no internet, on Linux hosts, for tests that show it harmful web
+  pages (`LinuxContainerProvider(no_internet=True)`; no setting turns it on) (KAN-484).
 - `OPERON_FRESH_LOOK=watch` takes the look before each click but never skips it: the run report says how many actions
   would have been skipped and how much time the look added. Benchmarks now run this way (KAN-537).
 - The API compares two ended runs side by side (answer, steps, time, cost, what was changed and where the steps

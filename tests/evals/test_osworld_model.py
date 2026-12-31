@@ -505,6 +505,7 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
     assert tasks_ran_with == ["gemini-3.8-flash"]
     report = _read_report(tmp_path)
     assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
+    assert report["password_line"] is True  # KAN-540
 
 
 @pytest.mark.parametrize("extra", [[], ["--gemini-model", "gemini-4-carbon"]])

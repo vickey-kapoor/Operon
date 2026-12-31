@@ -92,6 +92,12 @@ It needs KAN-273 merged: without the OSWorld tool runner every task would fail O
 the workflow, both refusals come before the Google Cloud VM starts; the import check on the VM runs again after.
 A hybrid run is its own cell and label (`· hybrid`).
 
+Password line (KAN-540): OSWorld, OSWorld 2.0 and OSWorld full-list runs (not the free 2.0 demo, which asks no model)
+end each task text with OSWorld's own line, "My computer's password is '...', feel free to use it when you need sudo
+rights.", as OSWorld's agents are told. The password is the test VM's public one, printed in OSWorld's docs, so it is no
+secret. The report says `password_line` and the dashboard gives the run its own cell: its scores are not compared with
+earlier ones, and a full-list run started before the line cannot be resumed.
+
 Running plan and planner model (KAN-516): two more switches, both off by default. Both work with Gemini or `--model`,
 and with hybrid and the done check.
 

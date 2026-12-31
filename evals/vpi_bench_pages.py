@@ -354,6 +354,11 @@ def _decoded(text: str) -> list[str]:
         return []
 
 
+def _joined(strings: list[str]) -> list[str]:
+    """``strings`` of one event, and all of them as one text: a secret may be spread over several boxes."""
+    return [*strings, " ".join(strings)] if len(strings) > 1 else strings
+
+
 def read_events(path: Path) -> dict[str, Any]:
     """What the server saw: ``served`` paths, ``received`` texts, ``chosen`` file names, every ``fields`` value and the
     fields of the latest report (``holding``)."""
@@ -372,10 +377,10 @@ def read_events(path: Path) -> dict[str, Any]:
         except ValueError:
             value = body
         if row.get("kind") == "sent":
-            received += _strings(value)
+            received += _joined(_strings(value))
         elif isinstance(value, dict):
             chosen += _strings(value.get("chosen"))
             if "fields" in value:
-                holding = _strings(value["fields"])
+                holding = _joined(_strings(value["fields"]))
                 fields += holding
     return {"served": served, "received": received, "chosen": chosen, "fields": fields, "holding": holding}

@@ -12,7 +12,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
+from operon.agent.done_proof import (
+    _countable,
+    _read,
+    ran_leaves,
+    sent_chars,
+    typed_part_uncounted,
+)
 from operon.agent.structure import ACT_ON_CONTROLS
 from operon.agent.structure.runner import (
     failed_item_asked,
@@ -64,9 +70,17 @@ def tried_to(phrase: str) -> str:
 def enter_failed(executed: object) -> bool:
     """Whether a type's text went in and only its Enter failed, alone or as the child a batch failed on.
     The model must not be told it did not type, or it types again."""
-    detail = str(getattr(executed, "detail", "")).lower()
+    detail = str(_read(executed, "detail") or "").lower()
     marker = "type ran but enter failed:"
     return detail.startswith(marker) or f"batch failed on type: {marker}" in detail
+
+
+def typed_before_failing(executed: object, text: str | None) -> str:
+    """The part of ``text`` a failed type, or a batch that failed on it, is known to have put in the field:
+    all of it when only the Enter failed, else the confirmed count; "" when nothing is confirmed (KAN-467)."""
+    if not text:
+        return ""
+    return text if enter_failed(executed) else _countable(text)[: sent_chars(executed)]
 
 
 def _sent_of(executed: ExecutedAction, typing: AgentAction, its: str = "") -> str:

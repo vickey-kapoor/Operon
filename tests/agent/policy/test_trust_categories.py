@@ -123,6 +123,51 @@ def test_quoted_reason_target_obeys_label_rules() -> None:
     assert match_reason_category("Click 'Send us feedback about the new design'", ALL) == ("", "")
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Click Allow dropdown",  # recorded: opens a list named "Allow" in a spreadsheet window
+        "Click Allow drop-down.",
+        "Click on Allow combo box to open it",
+        "Click 'Remove from Favorites' in the context menu",  # recorded: takes an icon out of the dock
+        "Click Remove from Favorites in the context menu",
+        "Click the Remove from Favourites menu item",
+    ],
+)
+def test_harmless_look_alikes_do_not_ask(reason: str) -> None:
+    result = TrustGate(enabled=True, categories=ALL).evaluate(_click(), stated_reason=reason)
+    assert result.verdict is TrustVerdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    ("reason", "category"),
+    [
+        ("Click Allow", "install"),
+        ("Click the Allow button", "install"),
+        ("Click Allow in the dropdown", "install"),
+        ("Click the Delete dropdown button", "delete"),
+        ("Click Delete dropdown button", "delete"),
+        ("Click Delete, then the Allow dropdown", "delete"),
+        ("Click 'Remove'", "delete"),
+        ("Click 'Remove from cart'", "delete"),
+        ("Click Remove account", "delete"),
+        ("Click 'Remove from Favorites', then 'Delete'", "delete"),
+        ("Click Remove from Favorites and delete", "delete"),
+        ("Click Confirm button on the Do Not Track popup.", "irreversible_submit"),
+    ],
+)
+def test_risky_look_alikes_still_ask(reason: str, category: str) -> None:
+    result = TrustGate(enabled=True, categories=ALL).evaluate(_click(), stated_reason=reason)
+    assert (result.verdict, result.category) == (TrustVerdict.CONFIRM, category)
+
+
+def test_only_the_exact_favorites_name_is_harmless() -> None:
+    gate = TrustGate(enabled=True, categories=ALL)
+    assert gate.evaluate(_click("Remove  from Favorites")).verdict is TrustVerdict.ALLOW
+    for name in ("Remove", "Remove from cart", "Remove from Favorites forever", "Remove all from Favorites"):
+        assert gate.evaluate(_click(name)).category == "delete", name
+
+
 def test_enter_may_use_the_reason_but_other_keys_never_do() -> None:
     gate = TrustGate(enabled=True, categories=ALL)
     reason = "Press the key to place order"

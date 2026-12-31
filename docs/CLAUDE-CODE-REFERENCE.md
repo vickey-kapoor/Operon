@@ -22,8 +22,18 @@ Approve), `~/.operon` and a local `.env`.
   Jira, Confluence, health checks and summaries. "Operon coder" builds the stories. "Operon reviewer" checks and ships them.
   The planning project finishes and ships the builds it already had running and starts no new ones, small bugs included;
   the one exception is KAN-660 (hidden tests), built there after KAN-656 merges. Operon coder builds KAN-656 first; new
-  approved jobs go to it once KAN-656 has merged. Where a line in this file or `docs/merging.md` says the project chat
-  starts builds or decides merges, this split says which project does it; every check, review and approval stays. Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
+  approved jobs go to it once KAN-656 has merged. This split wins wherever this file, `docs/merging.md`,
+  `docs/local-playbook.md`, `AGENTS.md` or the pipeline skill (`.claude/skills/pipeline/SKILL.md`) says that the project chat, the story
+  thread or "you" starts builds, marks a PR ready, reviews it, merges it or closes its story; every check, review and approval stays:
+  - **Operon coder stops at a draft PR** with its checks green, its description filled in and a short handover note on it, and
+    tells Operon reviewer the story, the PR link and the head commit. It never marks a PR ready, runs the verifier or Fable on
+    it, starts the gate for it, merges it or moves its story to Done. When the reviewer sends problems back (its own, Codex's,
+    the verifier's or Fable's), the coder fixes them on the same PR and tells the reviewer the new head commit.
+  - **Operon reviewer takes over from there**: it checks the draft, marks it ready, sees the Codex review through, runs the verifier
+    and Fable where they apply, starts the gate or merges by hand where `docs/merging.md` allows it, parks the PR when a
+    review limit is reached, and moves the story to Done after the merge.
+  - The builds the planning project already had running, and KAN-660, do not change hands: the planning project takes those all the way.
+- Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
   building it, with a link. Never take a story that is already In Progress.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet

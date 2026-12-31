@@ -26,5 +26,12 @@
   </div>
   <script src="models.js"></script>
   <script src="app.js"></script>
+  <!-- KAN-384: page views and speed; Vercel serves these only on the published site, so locally they are a harmless 404. -->
+  <script>
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
+  </script>
+  <script defer src="/_vercel/insights/script.js"></script>
+  <script defer src="/_vercel/speed-insights/script.js"></script>
 </body>
 </html>

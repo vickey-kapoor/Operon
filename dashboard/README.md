@@ -75,11 +75,12 @@ tasks. Earlier runs of any other model still in the database are not shown.
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
-- `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task views.
+- `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task views: no judge reasons (they come with `report`), and a null or false field, or `attempt` 1, is left out.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
 - `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from the database table `typed_bill`. `server/bill.js` reads and checks it, and replaces the typed Google Cloud, Azure and Gemini items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
+- Caching: each JSON answer has an `ETag` of its body (304 when unchanged) and is `private`, kept 10 minutes (runs, tasks, report, freescore, judge) or 1 minute (bill, runcosts).
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `schema/typed_costs.sql`: the tables written by hand (`typed_bill`, `lost_calls`, `cost_log`).
@@ -286,6 +287,23 @@ Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right a
 - the dashboard import itself failed.
 
 Without the secret, no alerts are sent.
+
+## Page views and speed
+
+`index.html` loads Vercel's own two scripts (KAN-384), with no npm package.
+
+- **Web Analytics** (the Analytics tab of the Vercel project) counts how often the site is opened. It does not tell
+  Results from Cost, because Vercel's script ignores changes after the `#`.
+- **Speed Insights** (its own tab) gives, on the free plan, one overall score (Real Experience Score), not load times
+  in seconds. If its script answers 404 on the published site, turn Speed Insights on in the Vercel project and
+  publish again.
+
+The free plan has 50,000 page-view events a month and 10,000 speed events per rolling 30 days. Over that, counting
+pauses and nothing is charged (limits read 2026-12-31 at
+[Web Analytics limits](https://vercel.com/docs/analytics/limits-and-pricing) and
+[Speed Insights limits](https://vercel.com/docs/speed-insights/limits-and-pricing)).
+
+Locally both scripts are a 404 and nothing is counted.
 
 ## Run it locally
 

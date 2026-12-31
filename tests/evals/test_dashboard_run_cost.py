@@ -288,6 +288,46 @@ def test_every_task_table_marks_an_estimated_cost_and_says_how_many() -> None:
     assert page.endswith("1 task cost is an estimate, because its tokens were not saved.")
 
 
+# KAN-383: the tasks route sends no judge reasons; the run's table takes them from its report.
+REASONS = """
+const r = run("a", "20261101T000000Z", 1, 3, {}, {}, "webarena");
+state.tasks = [{ run_key: "a", task: "t1", outcome: "failure" }, { run_key: "a", task: "t1", outcome: "failure", attempt: 2 },
+  { run_key: "a", task: "t2", outcome: "success" }];
+const asked = [];
+const report = { results: [{ task: "t1", attempt: 2, outcome: "failure", judge_reason: "Second try." },
+  { task: "t1", outcome: "failure", judge_reason: "First try." },
+  { task: "t2", outcome: "success", judge_reason: "Looks right." }] };
+global.fetch = async (url) => { asked.push(url); return { ok: true, json: async () => report }; };
+"""
+
+
+def test_every_task_table_takes_each_failed_attempts_reason_from_the_report() -> None:
+    page = _show("everyTask(r)", REASONS)
+    assert page.index("First try.") < page.index("Second try.")
+    assert "Looks right." not in page
+    found = _run(REASONS + """
+    everyTask(r); everyTask(r);
+    await new Promise((done) => setTimeout(done, 0));
+    process.stdout.write(JSON.stringify([asked, state.tasks.some((t) => "judge_reason" in t)]));""")
+    assert found == [["api/report?key=a"], False]  # one request, and the loaded tasks are left as they came
+
+
+def test_every_task_table_keeps_its_plain_words_when_the_report_fails_and_asks_again() -> None:
+    setup = REASONS + 'global.fetch = async (url) => { asked.push(url); throw new Error("offline"); };'
+    page = _show("everyTask(r)", setup)
+    assert "Failed" in page and "Task t1" in page and "First try." not in page
+    found = _run(setup + """
+    for (let i = 0; i < 2; i++) { everyTask(r); await new Promise((done) => setTimeout(done, 0)); }
+    process.stdout.write(JSON.stringify(asked.length));""")
+    assert found == 2
+
+
+def test_every_task_table_with_nothing_failed_asks_for_no_report() -> None:
+    setup = REASONS + 'state.tasks = state.tasks.filter((t) => t.outcome === "success");'
+    found = _run(setup + "everyTask(r); process.stdout.write(JSON.stringify(asked));")
+    assert found == []
+
+
 # KAN-543 part k: what a run's lost model calls cost, from the provider's usage report. All numbers are made up.
 LOST = SETUP + """
 const gpt = (key, id, extra = {}) => bare(key, "osworld", id, extra, { model: "gpt-6.3-astra" });

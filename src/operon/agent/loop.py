@@ -4769,19 +4769,19 @@ class AgentLoop:
             [
                 ctx.before_artifact_path,
                 *( [ctx.after_artifact_path] if ctx.after_captured else [] ),
-                perception_debug.prompt_artifact_path,
-                perception_debug.raw_response_artifact_path,
+                *( [perception_debug.prompt_artifact_path] if perception_debug.prompt_artifact_path else [] ),
+                *( [perception_debug.raw_response_artifact_path] if perception_debug.raw_response_artifact_path else [] ),
                 perception_debug.parsed_artifact_path,
                 *( [perception_debug.usage_artifact_path] if perception_debug.usage_artifact_path else [] ),
                 *( [perception_debug.diagnostics_artifact_path] if perception_debug.diagnostics_artifact_path else [] ),
-                policy_debug.prompt_artifact_path,
-                policy_debug.raw_response_artifact_path,
+                *( [policy_debug.prompt_artifact_path] if policy_debug.prompt_artifact_path else [] ),
+                *( [policy_debug.raw_response_artifact_path] if policy_debug.raw_response_artifact_path else [] ),
                 policy_debug.parsed_artifact_path,
                 *( [policy_debug.usage_artifact_path] if policy_debug.usage_artifact_path else [] ),
                 *(
                     [
-                        verification_debug.prompt_artifact_path,
-                        verification_debug.raw_response_artifact_path,
+                        *( [verification_debug.prompt_artifact_path] if verification_debug.prompt_artifact_path else [] ),
+                        *( [verification_debug.raw_response_artifact_path] if verification_debug.raw_response_artifact_path else [] ),
                         verification_debug.parsed_artifact_path,
                         *( [verification_debug.usage_artifact_path] if verification_debug.usage_artifact_path else [] ),
                         *( [verification_debug.diagnostics_artifact_path] if verification_debug.diagnostics_artifact_path else [] ),
@@ -6433,12 +6433,12 @@ class AgentLoop:
             return debug_artifacts
 
         # The service made no model call: a GPT action the person approved, whose backend saves only its decision,
-        # in model_parsed.json (KAN-485). Name the files in this run's real step directory (where before.png goes),
-        # not a path relative to the cwd.
+        # in model_parsed.json (KAN-485). Name that file in this run's real step directory (where before.png goes),
+        # not a path relative to the cwd. There is no prompt or raw answer to name (KAN-493).
         step_dir = Path(self._before_artifact_path(run_id, step_index)).parent
         return ModelDebugArtifacts(
-            prompt_artifact_path=str(step_dir / "model_prompt.json"),
-            raw_response_artifact_path=str(step_dir / "model_raw.json"),
+            prompt_artifact_path=None,
+            raw_response_artifact_path=None,
             parsed_artifact_path=str(step_dir / "model_parsed.json"),
         )
 

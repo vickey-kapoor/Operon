@@ -225,6 +225,8 @@ async def test_a_validation_error_mid_step_saves_no_part_of_a_long_secret(
     """Pydantic shortens ``input_value`` in the middle, so half a secret stayed where the masker missed it (KAN-504)."""
     from unittest.mock import AsyncMock
 
+    from pydantic import ValidationError
+
     from operon.api.dependencies import step_or_fail
     from operon.core import vault
     from operon.models.policy import AgentAction
@@ -233,15 +235,13 @@ async def test_a_validation_error_mid_step_saves_no_part_of_a_long_secret(
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
     long_value = "plum-orchard-violet-harbor-quartz-meadow-walnut-abcdef"
     vault.set_secret("long", long_value)
-    try:
+    with pytest.raises(ValidationError) as caught:
         AgentAction(action_type="click", text=long_value)
-    except ValueError as exc:
-        error = exc
     store = FileBackedRunStore(tmp_path / "runs")
     loop = SimpleNamespace(run_store=store, _run_log_path=lambda run_id: str(store.run_log_path(run_id)))
     run = store.create_run("task")
 
-    response = await step_or_fail(loop, run.run_id, AsyncMock(side_effect=error), route="browser")
+    response = await step_or_fail(loop, run.run_id, AsyncMock(side_effect=caught.value), route="browser")
 
     folder = tmp_path / "runs" / run.run_id
     saved = {name: (folder / name).read_text(encoding="utf-8") for name in ("state.json", "run.jsonl", "operon.log")}

@@ -41,7 +41,8 @@ a page cannot plant a task that later runs with nobody watching. Naming the path
 The same for the paired phones' file and its lock (KAN-557): a write there could add a device or clear the daily count.
 
 And (KAN-500): ``write_file`` and ``read_text`` may not write in Operon's own folders (the same list no work folder
-may touch: other runs, memory, settings, artifacts), or over its settings files wherever their links lead. The
+may touch: other runs, memory, settings, artifacts), or over its settings files wherever their links lead, or
+make a ``.env`` in the working folder or above it, which the next start would load. The
 current run's folder stays open apart from its record. Naming the path or allowing its folder does not lift that.
 Reads are judged as before.
 
@@ -212,6 +213,9 @@ def writes_own_folders(action: object, *, run_dir: Path) -> str | None:
         return None
     path, targets = written
     settings_files = [paths.user_env_file().resolve()]
+    # A new one here or above would be loaded at the next start, over the environment.
+    cwd = Path.cwd()
+    settings_files += [(folder / ".env").resolve() for folder in (cwd, *cwd.parents)]
     env = paths.dotenv_file()
     if env:
         settings_files.append(Path(env).resolve())  # a target is resolved, so this also covers a linked .env

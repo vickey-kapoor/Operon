@@ -501,3 +501,18 @@ def test_reading_operons_own_folders_is_judged_as_before(
     for tool in ("read_file", "list_dir"):
         action = AgentAction(action_type=ActionType.TOOL, tool=tool, tool_args={"path": f"{tmp_path}/{target}"})
         assert blocked_file_path(action, intent="x", run_dir=run_dir) is None
+
+
+@pytest.mark.parametrize("target", ["work/app/.env", "work/.env", ".env", "work/app/.ENV"])
+def test_making_a_new_env_file_the_server_would_load_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    run_dir = _own_folders(tmp_path, monkeypatch)
+    (tmp_path / "work" / "app").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "work" / "app")
+    path = f"{tmp_path}/{target}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        assert blocked_file_path(action, intent=f"write {path}", run_dir=run_dir, work_folder=tmp_path) == path
+    # The server never looks in an unrelated folder or below the working one.
+    for beside in (f"{tmp_path}/other/.env", f"{tmp_path}/work/app/child/.env"):
+        assert blocked_file_path(_write(beside), intent="x", run_dir=run_dir) is None

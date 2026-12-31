@@ -70,9 +70,10 @@ def public_name(monkeypatch):
     monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {})
 
 
-async def _open(tmp_path, url: str) -> tuple[str, str]:
+async def _open(tmp_path, url: str, mode: str = "batch") -> tuple[str, str]:
     """Load ``url`` the way a redirect or a link does (no NAVIGATE check); returns (final url, page text)."""
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.configure_run("run-private", headless=True, mode=mode)
     executor.set_current_run_id("run-private")
     try:
         page = await executor._current_page()
@@ -114,6 +115,16 @@ async def test_a_public_pages_own_requests_cannot_reach_loopback(server, public_
     monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
     await _open(tmp_path, f"http://public.test:{port}/public")
     assert {"/from-img", "/from-fetch", "/from-socket"} <= set(hits)
+
+
+@pytest.mark.parametrize(("mode", "profile"), [("batch", "on"), ("observable", "off"), ("observable", "on")])
+async def test_every_way_of_launching_the_browser_uses_the_proxy(server, public_name, tmp_path, monkeypatch, mode, profile):
+    port, hits = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", profile)
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    _, text = await _open(tmp_path, f"http://127.0.0.1:{port}/secret", mode)
+    assert "OPERON_BROWSER_ALLOW_PRIVATE" in text and hits == []
 
 
 async def test_navigate_says_why(server, tmp_path, monkeypatch):

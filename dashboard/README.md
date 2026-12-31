@@ -287,6 +287,23 @@ Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right a
 
 Without the secret, no alerts are sent.
 
+## Page views and speed
+
+`index.html` loads Vercel's own two scripts (KAN-384), with no npm package.
+
+- **Web Analytics** (the Analytics tab of the Vercel project) counts how often the site is opened. It does not tell
+  Results from Cost, because Vercel's script ignores changes after the `#`.
+- **Speed Insights** (its own tab) gives, on the free plan, one overall score (Real Experience Score), not load times
+  in seconds. If its script answers 404 on the published site, turn Speed Insights on in the Vercel project and
+  publish again.
+
+The free plan has 50,000 page-view events a month and 10,000 speed events per rolling 30 days. Over that, counting
+pauses and nothing is charged (limits read 2026-12-31 at
+[Web Analytics limits](https://vercel.com/docs/analytics/limits-and-pricing) and
+[Speed Insights limits](https://vercel.com/docs/speed-insights/limits-and-pricing)).
+
+Locally both scripts are a 404 and nothing is counted.
+
 ## Run it locally
 
 ```bash

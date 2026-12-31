@@ -46,8 +46,10 @@ Approve), `~/.operon` and a local `.env`.
       line only delays a PR. A PR that fixes a broken main goes first (`docs/local-playbook.md`, "Broken main"), then the oldest:
       `gh api "repos/vickey-kapoor/Operon/issues?labels=ready-to-check&state=open&sort=created&direction=asc&per_page=100" --jq '.[] | "\(.number) \(.title)"'`
     - Before it starts a check session, the chat comments `Check started: <full head sha>` on the PR. A PR is taken when such a line is newer than its latest
-      handover note, whatever the head is now, so a merge of main by the gate changes nothing. The session keeps the PR until it is merged, sent back or parked, and
-      then it is finished with it: a PR that comes back has a new note, so it is free and gets a new session. The chat starts a second session on a taken PR only
+      handover note, whatever the head is now, so a merge of main by the gate changes nothing. The session keeps the PR until it is merged, sent back or parked, or
+      a newer handover note is posted, and then it is finished with it: a PR that comes back has a new note, so it is free and gets a new session. So before it
+      sends problems back, marks the PR ready or merges it, the session looks for a newer note, and stops if there is one. A parked PR that is given another round
+      comes back the same way only: Operon coder posts a new handover note and adds the label, also when no file changed. The chat starts a second session on a taken PR only
       when it sees that the first has stopped or failed, and says so in a new line.
     - The label is a list, not a check: the gate does not read it, and it replaces no check, review or comment.
   - **Operon reviewer never changes a PR's files**, not even a typo: it pushes no commit, and every fix goes back to the coder. It still does its own part

@@ -27,6 +27,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   chosen Claude model is never swapped for another (KAN-626).
 
 ### Fixed
+- A stored secret no longer stays half readable in the text of a failed check of the model's action, and is now
+  masked in JSON written inside JSON when it holds a quote, a backslash, a line break or non-English letters.
+  `operon runs` masks the task text it prints (KAN-504).
 - A native file upload types the path only into the run's own browser's file window, and only while it is in front;
   another program's file window is never used. It works on Windows only (KAN-548).
 - A failed, stopped or timed-out call of a Gemini or open-weight model now leaves a gap mark on the run's cost and

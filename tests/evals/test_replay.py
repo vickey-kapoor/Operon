@@ -13,7 +13,7 @@ import pytest
 from evals import replay as rp
 from evals import scripted_recordings as sr
 from evals.scripted_recordings import call, done
-from operon.models.execution import ExecutedAction
+from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.policy import ActionType, AgentAction
 from operon.store.run_logger import append_step_log
 from tests.fixtures.step_rows import step_row
@@ -1230,3 +1230,98 @@ def test_recording_reads_a_row_whose_text_holds_an_odd_line_mark(tmp_path):
     append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
     [step] = rp._step_logs(tmp_path)
     assert step["executed_action"]["detail"] == mark
+
+
+def _done_saying(text: str) -> dict:
+    return {**done(), "rationale": text, "model_content": {"parts": [{"text": text}]}}
+
+
+def test_a_saved_file_passes_the_done_check_in_the_replay_too(tmp_path):
+    """KAN-448: the recording dropped what write_file returned, so the replay called "I saved the file" unproven."""
+    from operon.executor.tools import ToolExecutor
+
+    target = tmp_path / "files" / "note.txt"
+    target.parent.mkdir()
+    settings = {"OPERON_DONE_PROOF": "on", "OPERON_TOOLS": "files", "OPERON_ALLOWED_FILE_ROOTS": str(target.parent)}
+    (tmp_path / "frames").mkdir()
+    turns = [call("write_file", path=str(target), content="milk"), _done_saying("I saved the file (step 1).")]
+    recording = _record(tmp_path, turns, settings=settings, expect="succeeded",
+                        executor=ToolExecutor(rp.ReplayExecutor(1280, 800, tmp_path / "frames"), ("write_file",)))
+    assert target.read_text(encoding="utf-8") == "milk"  # the first run really wrote it
+    assert len(recording["steps"]) == 2
+    assert recording["steps"][0]["tool_outputs"] == [{"tool": "write_file", "ok": True, "output": ""}]
+    assert "tool_outputs" not in recording["steps"][1]
+    target.unlink()
+    _replays(recording)
+    assert not target.exists()  # and the replay wrote nothing
+
+
+def _tool(name: str, **args) -> dict:
+    return {"action_type": "tool", "tool": name, "tool_args": args}
+
+
+def test_a_recording_keeps_no_text_a_tool_returned(tmp_path):
+    """KAN-448: a tool's answer can be a file, a page or a secret; only the lines the done check reads stay."""
+    from operon.agent.done_proof import _collect_executed
+    from operon.executor.batch_detail import batch_failure_fields
+
+    controls = [{"id": "a1", "op": "type", "value": "milk"}, {"id": "a2", "op": "click"}]
+    action = AgentAction.model_validate({"action_type": "batch", "actions": [
+        _tool("read_file", path="a.txt"),
+        {"action_type": "batch", "actions": [_tool("act_on_controls", actions=controls)]}]})
+    outputs = [
+        ToolOutput(tool="read_file", ok=True, output="private words\na1 click: ok"),
+        ToolOutput(tool="act_on_controls", ok=False,
+                   output="a1 type: ok - private note\nprivate click: ok\na2 click: FAILED - private reason"),
+    ]
+    # The details as the executors word them: a failed tool's detail quotes its answer.
+    inner = action.actions[1]
+    failed = ExecutedAction(action=inner.actions[0], success=False, detail=f"act_on_controls: {outputs[1].output}")
+    nested = ExecutedAction(action=inner, success=False, **batch_failure_fields(inner.actions[0], failed, 0))
+    executed = ExecutedAction(action=action, success=False, tool_outputs=outputs,
+                              **batch_failure_fields(inner, nested, 1))
+    assert "private reason" in executed.detail
+    append_step_log(tmp_path / "run.jsonl", step_row(executed))
+    [step] = rp.logged_steps(tmp_path)
+    assert step["tool_outputs"] == [
+        {"tool": "read_file", "ok": True, "output": ""},
+        {"tool": "act_on_controls", "ok": False, "output": "a1 type: ok"},
+    ]
+    assert "private" not in json.dumps(step)
+
+    older = {k: v for k, v in step.items() if k != "tool_outputs"}  # a recording made before this
+    screen = rp.ReplayExecutor(64, 48, tmp_path, [step, older])
+    replayed = asyncio.run(screen.execute(action))
+    # The live check would also count the page's own "private click: ok" line, which names no control the model asked for.
+    outputs[1] = outputs[1].model_copy(update={"output": outputs[1].output.replace("private click: ok\n", "")})
+    wanted: list = []
+    _collect_executed(executed.model_copy(update={"tool_outputs": outputs}).model_dump(mode="json"), wanted)
+    found: list = []
+    _collect_executed(replayed.model_dump(mode="json"), found)
+    assert found == wanted and any(done.text == "milk" for done in found)
+    assert asyncio.run(screen.execute(action)).tool_outputs is None
+
+
+@pytest.mark.parametrize("in_batch", [False, True])
+@pytest.mark.parametrize(("answer", "refused"), [("private words", False), ("private: Nothing was done", True)])
+def test_a_failed_tool_call_is_recorded_without_its_answer(tmp_path, answer, refused, in_batch):
+    """KAN-448: the detail of a failed call quotes its answer; only "it never ran" is kept from it."""
+    from operon.agent.done_proof import _collect_executed
+    from operon.executor.batch_detail import batch_failure_fields
+
+    call_ = AgentAction.model_validate(_tool("read_file", path="a.txt"))
+    outputs = [ToolOutput(tool="read_file", ok=False, output=answer)]
+    executed = ExecutedAction(action=call_, success=False, detail=f"read_file: {answer}", tool_outputs=outputs)
+    if in_batch:
+        batch = AgentAction.model_validate(_batch(_tool("read_file", path="a.txt"), _CLICK))
+        executed = ExecutedAction(action=batch, success=False, tool_outputs=outputs,
+                                  **batch_failure_fields(call_, executed, 0))
+    append_step_log(tmp_path / "run.jsonl", step_row(executed))
+    [step] = rp.logged_steps(tmp_path)
+    assert "private" not in json.dumps(step)
+    replayed = asyncio.run(rp.ReplayExecutor(64, 48, tmp_path, [step]).execute(executed.action))
+    wanted: list = []
+    _collect_executed(executed.model_dump(mode="json"), wanted)
+    found: list = []
+    _collect_executed(replayed.model_dump(mode="json"), found)
+    assert found == wanted and bool(found) is not refused

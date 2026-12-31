@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from operon.agent.structure import runner as structure_runner
 from operon.agent.tools import runner as tool_runner
@@ -20,13 +20,16 @@ from operon.core.secret_text import PLAIN_CUT_MARGIN, masked_head
 
 
 class _Cut(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     kind: Literal["text", "plain", "line"]
     text: str
     limit: int = Field(ge=0)
     total: int = Field(ge=0)
 
 
-_CUTS = TypeAdapter(list[_Cut])
+# The adapter needs its own config: a list does not take the one of its items.
+_CUTS = TypeAdapter(list[_Cut], config=ConfigDict(hide_input_in_errors=True))
 
 
 def _cut(kind: str, text: str, limit: int, total: int) -> str:

@@ -747,6 +747,21 @@ def _start_setup(tmp: Path) -> Path:
     return data
 
 
+@pytest.mark.parametrize(("free_gb", "ok"), [(30, True), (20, False)])
+def test_start_fits_next_to_the_golden_image_but_refuses_a_disk_too_full_for_its_copy(tmp_path: Path, free_gb: int,
+                                                                                     ok: bool) -> None:
+    """The image takes 17 GB and left the VM about 30 GB free (run 52899424021): a 35 GB limit refused every run."""
+    _start_setup(tmp_path)
+    df = _fake_bin(tmp_path) / "df"
+    df.write_text(f"#!/bin/sh\nprintf 'Avail\\n{free_gb}\\n'\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "start", FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0", START_WAIT="5", START_POLL="1")
+    out = done.stdout + done.stderr
+    assert (done.returncode == 0) is ok, out
+    assert (f"only {free_gb} GB free on the VM" in out) is not ok
+    booted = any(line.startswith("run -d") for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines())
+    assert booted is ok
+
+
 def test_a_start_whose_server_never_answers_keeps_a_screenshot_before_it_gives_up(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
     done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="1", START_POLL="0.2", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")

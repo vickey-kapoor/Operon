@@ -833,11 +833,13 @@ async def _runs(args: argparse.Namespace) -> int:
             print("operon: checkpoints are off; set OPERON_CHECKPOINTS=on (and restart `operon serve`).", file=sys.stderr)
             return 1
         from operon.core.paths import runs_dir
+        from operon.core.secret_text import intent_for_api
         from operon.store.checkpoints import find_interrupted
 
         # Read-only: what a scan would flag is worked out in memory, nothing is written.
         runs = [
-            {"run_id": s.run_id, "intent": s.intent, "environment": s.environment or "browser", "step_count": s.step_count}
+            {"run_id": s.run_id, "intent": intent_for_api(s.intent),  # masked whole, before the cut below (KAN-504)
+             "environment": s.environment or "browser", "step_count": s.step_count}
             for s in find_interrupted(runs_dir(), min_age_s=120.0)
         ]
     from operon.agent.pause_words import KEPT_JOINERS, show_hidden

@@ -313,6 +313,27 @@ def test_cli_lists_interrupted_runs_and_says_when_the_flag_is_off(
     assert run_id in out and "operon resume" in out
 
 
+def test_cli_runs_masks_a_stored_secret_before_the_cut(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from operon import cli
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    long_value = "plum-orchard-violet-harbor-quartz-meadow-walnut-abcdef"
+    cut = _crash(tmp_path / "runs", RunStatus.RUNNING, intent="x" * 49 + " " + long_value)  # across character 70
+    plain = _crash(tmp_path / "runs", RunStatus.RUNNING, intent="Save the form")
+    vault.set_secret("long", long_value)  # stored after the run, so state.json holds it as it is
+
+    assert cli.main(["runs", "--interrupted"]) == 0
+
+    out = capsys.readouterr().out
+    assert cut in out and plain in out and "Save the form" in out and "[secret]" in out
+    assert not [i for i in range(len(long_value) - 5) if long_value[i : i + 6] in out]
+
+
 async def test_drive_resumes_an_interrupted_run_instead_of_starting_one() -> None:
     from operon import cli
 

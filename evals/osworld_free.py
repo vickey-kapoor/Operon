@@ -31,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from evals.bench_runner import wait_for_desktop
+from evals.bench_runner import cut_text, error_text, wait_for_desktop
 from evals.osworld import EVALUATE_SETTLE_S, make_env, task_config
 
 PROBE_FILE = "osworld-free-probe.json"
@@ -216,10 +216,10 @@ def play(recording: Path, url: str, python: str, run: Run) -> dict[str, Any]:
                    timeout=PLAY_TIMEOUT_S, check=False)
         lines = [ln for ln in (done.stdout or "").splitlines() if ln.startswith("{")]
         if not lines:
-            return {**stub, "message": f"replay gave no result (exit {done.returncode}): {_text(done)[-200:]}"}
+            return {**stub, "message": f"replay gave no result (exit {done.returncode}): {cut_text(_text(done), 200, tail=True)}"}
         return {**stub, **json.loads(lines[-1])}
     except Exception as exc:  # a hung or broken replay is that task's row, not the run's end
-        return {**stub, "message": f"replay failed: {type(exc).__name__}: {exc}"[:300]}
+        return {**stub, "message": "replay failed: " + error_text(exc, 300 - len("replay failed: "))}
 
 
 def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: float, repo: Path,
@@ -247,7 +247,7 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
                    model_view_changes=result.get("model_view_changes"), message=result.get("message", ""))
         row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
     except Exception as exc:  # one task must not stop the others
-        row["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        row["error"] = error_text(exc)
     row["seconds"] = round(clock() - started)
     return row
 

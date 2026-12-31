@@ -22,6 +22,9 @@ import pytest
 
 from evals import bench_runner
 from evals import mind2web as m
+from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
 from tests.evals.fake_operon_process import fake_operon_python, gone
 from tests.fixtures import openai_rules
 from tests.fixtures.fresh_look import COUNTS, write_fresh_look
@@ -282,6 +285,44 @@ def test_actions_are_built_only_from_what_ran() -> None:
     assert m.step_actions(step(1, nested, success=False, batch_failed_index=1, inner_failed_indexes=[1])) == [
         "click (5, 6)", 'type "hello" and press Enter']
     assert m.step_actions(step(1, click, failure_category="stale_target_before_action")) == []
+
+
+def _failed_rows(detail: str, chars: int | None = None) -> list[dict]:
+    """A failed type alone, in a batch and in a nested batch, with the executor's own batch fields."""
+    typing = AgentAction(action_type=ActionType.TYPE, text="hello", x=1, y=2, press_enter=True)
+    click = AgentAction(action_type=ActionType.CLICK, x=5, y=6)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[click, typing, click])
+    nested = AgentAction(action_type=ActionType.BATCH, actions=[click, batch])
+    single = ExecutedAction(action=typing, success=False, detail=detail, typed_prefix_chars=chars)
+    once = ExecutedAction(action=batch, success=False, **batch_failure_fields(typing, single, 1))
+    twice = ExecutedAction(action=nested, success=False, **batch_failure_fields(batch, once, 1))
+    return [{"executed_action": e.model_dump(mode="json")} for e in (single, once, twice)]
+
+
+@pytest.mark.parametrize(("detail", "chars", "typed"), [
+    ("type ran but Enter failed: boom", None, 'type "hello" (Enter failed)'),
+    ("Type failed after typing at least 3 of 5 characters", 3, 'type "hel" (stopped part-way)'),
+])
+def test_a_failed_type_keeps_the_text_that_went_in(detail: str, chars: int | None, typed: str) -> None:
+    single, batch, nested = (m.step_actions(r) for r in _failed_rows(detail, chars))
+    assert single == [typed]
+    assert batch == ["click (5, 6)", typed]
+    assert nested == ["click (5, 6)", "click (5, 6)", typed]
+
+
+@pytest.mark.parametrize("detail", ["Type failed: it broke off part-way", "type failed: no focus"])
+def test_a_failed_type_with_nothing_confirmed_adds_nothing(detail: str) -> None:
+    single, batch, nested = (m.step_actions(r) for r in _failed_rows(detail))
+    assert single == []
+    assert batch == ["click (5, 6)"]
+    assert nested == ["click (5, 6)", "click (5, 6)"]
+
+
+def test_a_batch_refused_before_its_type_adds_no_text() -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="hello")
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[typing])
+    executed = ExecutedAction(action=batch, success=False, **batch_blocked_fields(typing, "held", 0))
+    assert m.step_actions({"executed_action": executed.model_dump(mode="json")}) == []
 
 
 def test_the_trajectory_is_schema_v2_with_one_screenshot_per_step(tmp_path: Path) -> None:

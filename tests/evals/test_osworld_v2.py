@@ -1570,8 +1570,22 @@ def test_setup_checks_the_free_space_when_the_image_is_already_there(tmp_path: P
     assert "already here" in done.stdout and not setup.calls("curl")
 
 
+@pytest.mark.parametrize(("free_gb", "ok"), [(25, True), (15, False)])
+def test_setup_asks_only_for_the_disk_space_a_run_needs(tmp_path: Path, free_gb: int, ok: bool) -> None:
+    """KAN-668: with the Windows image on the VM about 30 GB is free, and a 30 GB limit left almost nothing to spare."""
+    setup = Setup(tmp_path)
+    setup.pins["MIN_RUN_FREE_GB"] = str(runner.MIN_RUN_FREE_GB)
+    df = tmp_path / "bin" / "df"
+    df.write_text(f"#!/bin/sh\nprintf 'Avail\\n{free_gb}000000000\\n'\n", encoding="utf-8")
+    df.chmod(0o755)
+    done = setup.run()
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert ("GB is free for the task files" in done.stderr) is not ok
+
+
 def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
-    assert runner.MIN_RUN_FREE_GB * 1_000_000_000 > runner.ASSET_LIMIT_BYTES
+    assert runner.MIN_RUN_FREE_GB * 1_000_000_000 >= runner.ASSET_LIMIT_BYTES + 10_000_000_000
+    assert runner.ASSET_LIMIT_BYTES > 4_920_057_674  # all files at ASSETS_COMMIT (read 2026-12-31)
     assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()
 
 

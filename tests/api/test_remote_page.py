@@ -292,3 +292,128 @@ def test_an_unpaired_phone_shows_the_servers_words_over_a_lost_reply(unpaired: d
     words = "Pair this phone again"
     assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, words)
     assert seen["shown"] == ["pair"]
+
+
+# KAN-697: several presses at once. Every POST is held until a step drops or answers it.
+STEPS = r"""
+const vm = require("vm");
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const steps = JSON.parse(process.argv[2]);
+const ids = {};
+const listeners = {};
+const $ = (id) => ids[id] || (ids[id] = {
+  textContent: "", value: "", hidden: false, checked: false,
+  replaceChildren() {}, append() {},
+  addEventListener(event, handler) { listeners[id + " " + event] = handler; },
+});
+const posts = [];
+const held = [];
+let key = "device-key";
+let unpaired = false;
+const reply = (status, body) => ({
+  ok: status < 400, status, statusText: "Status " + status, json: async () => body,
+});
+const fetch = async (path, options) => {
+  if (options.method === "POST") {
+    posts.push(path);
+    return new Promise((resolve, reject) => held.push({ resolve, reject }));
+  }
+  if (unpaired) return reply(401, { detail: "Pair this phone again" });
+  if (path === "/api/runs") return reply(200, { runs: [] });
+  const id = path.split("/")[3];
+  return reply(200, { run_id: id, intent: id + " task", state_label: "Working", steps: [], done: false,
+                      waiting: { kind: "question", question: "q" } });
+};
+const context = {
+  document: { getElementById: $, createElement: () => ({ addEventListener() {}, append() {} }) },
+  localStorage: { getItem: () => key, removeItem() { key = null; } },
+  setTimeout: () => 1, clearTimeout() {}, URL, fetch,
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+(async () => {
+  vm.createContext(context);
+  vm.runInContext(src, context);
+  await settle();
+  context.attempt(() => context.open("old"));
+  await settle();
+  $("intent").value = "buy milk";
+  const notes = [];
+  for (const [step, which, status, body] of steps) {
+    if (step === "press") listeners[which]({ preventDefault() {} });
+    if (step === "open") context.attempt(() => context.open(which));
+    if (step === "drop") held[which].reject(new TypeError("Failed to fetch"));
+    if (step === "answer") held[which].resolve(reply(status, body));
+    if (step === "poll") context.poll();
+    if (step === "unpair") unpaired = true;
+    await settle();
+    if (step === "see") notes.push($("note").textContent);
+  }
+  console.log(JSON.stringify({ notes, posts, shown: ["pair", "home", "run"].filter((id) => !$(id).hidden) }));
+})();
+"""
+
+PAUSE = ["press", "pause click"]
+NOTE = ["press", "message-form submit"]
+BACK = ["press", "back click"]
+START = ["press", "start-form submit"]
+SEE = ["see"]
+POLL = ["poll"]
+ENDED = [409, {"detail": "This task has ended"}]
+PAUSED_HERE = "Operon gave no good answer; the task may have been paused. Check the task before you try again."
+PAUSED_OLD = ('Operon gave no good answer about "old task"; the task may have been paused. '
+              "Check that task before you try again.")
+
+
+def _steps(*steps: list[Any]) -> dict[str, Any]:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, "-e", STEPS, str(PAGE), json.dumps(steps)],
+                            capture_output=True, text=True, encoding="utf-8", check=False, timeout=30)
+    assert result.returncode == 0, result.stderr
+    seen: dict[str, Any] = json.loads(result.stdout)
+    return seen
+
+
+@pytest.mark.parametrize("first", [0, 1], ids=["pause-lost-first", "start-lost-first"])
+def test_two_lost_presses_both_show_the_newest_first(first: int) -> None:
+    seen = _steps(PAUSE, BACK, START, ["drop", first], ["drop", 1 - first], SEE, POLL, SEE, BACK, SEE)
+    both = f"{MAY_HAVE_STARTED} {PAUSED_OLD}"
+    assert seen["notes"] == [both, both, ""]  # the next press clears it all
+    assert seen["posts"] == ["/api/runs/old/pause", "/api/runs"]
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [[["answer", 1, *ENDED], ["drop", 0]], [["drop", 0], ["answer", 1, *ENDED]]],
+    ids=["lost-after-the-refusal", "lost-before-it"],
+)
+def test_an_older_lost_reply_does_not_hide_a_newer_refusal(replies: list[Any]) -> None:
+    seen = _steps(PAUSE, NOTE, *replies, SEE, POLL, SEE)
+    assert seen["notes"] == [f"This task has ended {PAUSED_HERE}", PAUSED_HERE]
+    assert len(seen["posts"]) == 2
+
+
+def test_an_older_refusal_names_its_task_after_a_newer_lost_start() -> None:
+    seen = _steps(PAUSE, BACK, START, ["drop", 1], ["answer", 0, *ENDED], SEE)
+    assert seen["notes"] == [f'{MAY_HAVE_STARTED} About "old task": This task has ended']
+
+
+def test_a_slow_good_start_makes_the_lost_words_name_their_task() -> None:
+    seen = _steps(BACK, START, ["open", "other"], PAUSE, ["drop", 1], SEE,
+                  ["answer", 0, 202, {"run_id": "new"}], SEE)
+    assert seen["notes"] == [PAUSED_HERE, PAUSED_OLD.replace("old task", "other task")]
+    assert seen["shown"] == ["run"]
+
+
+def test_a_start_warning_stays_after_the_pairing_words() -> None:
+    seen = _steps(BACK, START, ["unpair"], ["drop", 0], SEE)
+    assert seen["notes"] == [f"Pair this phone again {MAY_HAVE_STARTED}"]
+    assert seen["shown"] == ["pair"]
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_two_lost_presses_of_one_button_show_the_words_once(first: int) -> None:
+    seen = _steps(PAUSE, PAUSE, ["drop", first], ["drop", 1 - first], SEE)
+    assert seen["notes"] == [PAUSED_HERE]
+    assert len(seen["posts"]) == 2

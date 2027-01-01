@@ -8,10 +8,28 @@ let question = null;
 let timer = null;
 let shownShot = "";
 
-// KAN-697: words about a lost reply stay over any other text until the next press.
-let unsure = "";
+// KAN-697: the note is made of parts, so that no press's words hide another's. The next press clears them all.
+let press = 0; // the number of the newest press
+let text = ""; // ordinary words: a refusal of the newest press, a failed look
+let own = null; // the newest press's lost-reply words: they cover only `text`
+let late = []; // what older presses have to say, shown after the newest press's words
+// `own` and `late` hold { words, start }. The words are made at each draw, to name their task once it is not open.
 
-function say(text) { $("note").textContent = unsure || text; }
+function draw() {
+  const parts = [own ? own.words() : text, ...late.map((entry) => entry.words())];
+  $("note").textContent = [...new Set(parts.filter(Boolean))].join(" ");
+}
+
+function say(words) {
+  text = words;
+  draw();
+}
+
+function lost(mine, entry) {
+  if (mine === press && localStorage.getItem(KEY)) own = entry;
+  else late.push(entry);
+  draw();
+}
 
 function show(id) {
   for (const section of ["pair", "home", "run"]) $(section).hidden = section !== id;
@@ -43,9 +61,11 @@ async function call(path, body) {
   const refusal = new Error(detail || "Request refused");
   refusal.status = response.status;
   refusal.said = said;
-  // KAN-697: the pairing screen shows the server's words, not a lost reply's, also when the caller drops the error.
+  // KAN-697: the pairing screen shows the server's words first, also when the caller drops the error. Only a
+  // "may have started" warning stays after them.
   if (response.status === 401 && path !== "/api/pair") {
-    unsure = "";
+    late = [own, ...late].filter((entry) => entry && entry.start);
+    own = null;
     say(refusal.message);
   }
   throw refusal;
@@ -60,12 +80,19 @@ function noGoodAnswer(error) {
 }
 
 async function attempt(action) {
+  const mine = ++press;
+  own = null;
+  late = [];
+  say("");
   try {
-    unsure = "";
-    say("");
     await action();
   } catch (error) {
-    say(error.message);
+    if (mine === press) say(error.message);
+    else if (!localStorage.getItem(KEY)) return; // the pairing words stay
+    else if (error.late) {
+      late.push(error.late); // a refused older button or Start
+      draw();
+    } else if (!text && !own) say(error.message); // an older read: nothing was sent
   }
 }
 
@@ -111,6 +138,7 @@ async function open(id) {
   $("report").textContent = "";
   $("run-intent").textContent = ""; // KAN-697: the last task's name is not this one's
   show("run");
+  draw(); // a slow good Start opens its task without a press
   await refresh();
 }
 
@@ -127,7 +155,8 @@ async function refresh() {
     await picture(run);
     if (id === runId && !run.done && localStorage.getItem(KEY)) timer = setTimeout(poll, 3000);
   } catch (error) {
-    say(error.message);
+    // KAN-697: a failed look never joins or replaces what a press has said.
+    if (!text && !own && !late.length) say(error.message);
     if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(poll, 10000);
   }
 }
@@ -196,20 +225,29 @@ function on(id, event, action) {
 // KAN-697: with no good answer the press may have gone through. Say so, look again and never send it again.
 // True only after a good answer. The words name their task when it is no longer the open one.
 async function act(path, body, maybe) {
+  const mine = press;
   const id = runId;
-  const intent = $("run-intent").textContent;
+  const intent = $("run-intent").textContent; // empty when pressed before the task loaded
   const name = intent.length > 60 ? intent.slice(0, 60) + "..." : intent;
   try {
     await call(base() + path, body);
   } catch (error) {
-    if (!noGoodAnswer(error)) throw error;
-    if (!localStorage.getItem(KEY)) return false; // unpaired meanwhile: the pairing words stay
-    const here = id === runId;
-    const about = here ? "" : name ? ' about "' + name + '"' : " about another task"; // pressed before it loaded
-    unsure = "Operon gave no good answer" + about + "; " + maybe
-      + ". Check " + (here ? "the" : "that") + " task before you try again.";
-    say(unsure);
-    if (here) await refresh();
+    if (!localStorage.getItem(KEY)) {
+      if (error.status === 401) throw error;
+      return false; // unpaired meanwhile: the pairing words stay
+    }
+    if (!noGoodAnswer(error)) {
+      const about = name ? 'About "' + name + '": ' : "About another task: ";
+      error.late = { words: () => (id === runId ? "" : about) + error.message };
+      throw error;
+    }
+    lost(mine, { words: () => {
+      const here = id === runId;
+      const about = here ? "" : name ? ' about "' + name + '"' : " about another task";
+      return "Operon gave no good answer" + about + "; " + maybe
+        + ". Check " + (here ? "the" : "that") + " task before you try again.";
+    } });
+    if (id === runId) await refresh();
     return false;
   }
   await refresh();
@@ -225,12 +263,17 @@ on("pair-form", "submit", async () => {
 on("start-form", "submit", async () => {
   const task = { intent: $("intent").value, permission_mode: $("ask").checked ? "ask" : "risky" };
   if ($("start-url").value) task.start_url = $("start-url").value;
+  const mine = press;
   let run;
   try {
     run = await json("/api/runs", task);
   } catch (error) {
-    if (!noGoodAnswer(error)) throw error;
-    say("Operon didn't answer, and the task may have started. Look for it in the list before you press Start again.");
+    if (!noGoodAnswer(error)) {
+      error.late = { words: () => error.message, start: true };
+      throw error;
+    }
+    lost(mine, { start: true, words: () =>
+      "Operon didn't answer, and the task may have started. Look for it in the list before you press Start again." });
     await listRuns().catch(() => {}); // a list that cannot be read keeps the message above
     return;
   }

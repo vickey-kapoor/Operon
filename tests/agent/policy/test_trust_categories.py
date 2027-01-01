@@ -199,6 +199,10 @@ def test_risky_look_alikes_still_ask(reason: str, category: str) -> None:
         ("Press the large round button to permanently delete it", "delete"),
         ("Click the blue button to place the order", "payment"),
         ("Click the arrow button to post the comment", "send"),
+        ("Click the paper plane icon to send the message", "send"),
+        ("Click the trash can", "delete"),
+        ("Right-click the file and choose Delete", "delete"),
+        ("Click the File menu and pick Delete all", "delete"),
     ],
 )
 def test_a_risky_button_named_indirectly_asks(reason: str, category: str) -> None:
@@ -231,6 +235,8 @@ def test_a_risky_button_named_indirectly_asks(reason: str, category: str) -> Non
         "Click the Post from Alice. Then open the menu",
         "Click the email from Bob in the list",
         "Click the cabin icon",
+        "Choose the blue color",
+        "Pick a file to open",
         "Click the icon to open the post",
     ],
 )

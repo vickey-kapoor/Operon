@@ -360,7 +360,7 @@ def _indirect_category_matches(line: str, categories: tuple[str, ...]) -> Iterat
     blue button to send the email"). A button that has a name is judged by that name alone."""
     if "delete" in categories:
         for found in _TRASH_PICTURE.finditer(line):
-            yield "delete", found.group(1)
+            yield "delete", found.group(1) or found.group(2)
     named = [found.end() for found in _CONTROL_THEN_NAME.finditer(line)]
     for begin in chain((found.end() for found in _CHOICE_VERB.finditer(line)), named):
         if (picked := _FROM_MENU.match(line, begin)) and not _starts_harmless(line, begin):
@@ -469,14 +469,17 @@ _BUTTON_CALLED = re.compile(
 )
 _VERBS = r"(?<!\w)(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|hit(?:s|ting)?|select(?:s|ing)?)"
 _CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?:(?:the|a|an|this|that) )?")
-_BARE_CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?!(?:the|a|an|this|that) )")
+# "Right-click the file and choose Delete" (KAN-687); only the risk categories read these two.
+_CHOICE_VERBS = r"(?:" + _VERBS + r"|(?<!\w)(?:choos(?:e|es|ing)|pick(?:s|ing)?))"
+_BARE_CLICK_VERB = re.compile(_CHOICE_VERBS + r" (?:on )?(?!(?:the|a|an|this|that) )")
 # The four indirect ways to name a risky button (KAN-687), see ``_indirect_category_matches``.
 # The Recycle Bin is a desktop icon that opens a folder, and "Restore from Trash" gets a file back.
 _TRASH_PICTURE = re.compile(
-    r"(?<!\w)(?<!recycle )(?<!from )['\"\u2018\u201c]?(trash(?:[ -]?(?:can|bin))?|garbage(?: (?:can|bin))?|waste ?(?:bin|basket)|dustbin|bin)"
-    r"['\"\u2019\u201d]? (?:icon|symbol|button)(?!\w)"
+    r"(?<!\w)(?<!recycle )(?<!from )['\"\u2018\u201c]?(?:"
+    r"((?:trash|garbage)[ -]?can|waste ?basket)(?!\w)"  # needs no "icon" after it
+    r"|(trash(?:[ -]?bin)?|garbage(?: bin)?|waste ?bin|dustbin|bin)['\"\u2019\u201d]? (?:icon|symbol|button)(?!\w))"
 )
-_CHOICE_VERB = re.compile(r"(?:" + _VERBS + r"|(?<!\w)(?:choos(?:e|es|ing)|pick(?:s|ing)?)) (?:on )?(?:the )?")
+_CHOICE_VERB = re.compile(_CHOICE_VERBS + r" (?:on )?(?:the )?")
 _FROM_MENU = re.compile(
     r"([^ ]+(?: [^ ]+){0,3}?) from (?:[^ .,;:!?]+ ){0,4}?(?:(?:sub-?)?menu|dropdown|drop-down|combo box|options)(?!\w)"
 )
@@ -488,7 +491,7 @@ _CONTROL_THEN_NAME = re.compile(
 _LOOKS = (
     r"(?:red|green|blue|yellow|orange|purple|pink|black|white|gr[ae]y|dark|light|bright|big|large|small|tiny|round"
     r"|circular|square|rectangular|main|primary|first|second|third|last|top|bottom|left|right|upper|lower|middle"
-    r"|cent(?:er|re)|floating|highlighted|colou?red|arrow|checkmark|cross|x)"
+    r"|cent(?:er|re)|floating|highlighted|colou?red|arrow|paper (?:air)?plane|checkmark|cross|x)"
 )
 _NAMELESS_CONTROL = re.compile(
     _CHOICE_VERB.pattern + rf"(?:(?:a|an|this|that) )?(?:{_LOOKS}[ -]){{0,4}}(?:button|icon)(?= )"

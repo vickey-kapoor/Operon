@@ -79,6 +79,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    seconds_above_0,
     shown_if_unsaved,
     task_cap,
     task_runner,
@@ -87,6 +88,7 @@ from evals.bench_runner import (
     unpriced_summary,
     usd,
     utc_text,
+    whole_number,
     write_atomically,
     write_task_log,
 )
@@ -653,6 +655,19 @@ def _worth_retrying(error: Exception) -> bool:
                               http.client.IncompleteRead, http.client.BadStatusLine))
 
 
+def fetch_retrying(fetch: Callable[[str], bytes], url: str, deadline: float, what: str) -> bytes:
+    """``fetch(url)``, tried again on a busy or dropped connection with short waits; no retry starts at ``deadline``."""
+    for wait in (*GRADER_RETRY_WAITS, None):
+        try:
+            return fetch(url)
+        except (OSError, http.client.IncompleteRead, http.client.BadStatusLine) as error:  # URLError is an OSError
+            if wait is None or not _worth_retrying(error) or time.monotonic() + wait >= deadline:
+                raise
+            print(f"{what} failed ({error}); retrying in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def _saved_copy(saved_dir: Path, rel: str) -> bytes | None:
     """The saved copy of one pinned file, read once, or None when it cannot be used (KAN-542)."""
     try:
@@ -673,7 +688,6 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None,
     def get(url: str) -> bytes:
         with urllib.request.urlopen(url, timeout=60) as response:
             return response.read()
-    fetch = opener or get
     deadline = time.monotonic() + GRADER_RETRY_LIMIT_S
     for rel in GRADER_SHA256:
         dest = grader_dir / rel
@@ -682,17 +696,8 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None,
         if saved is not None:
             dest.write_bytes(saved)  # the very bytes that were checked
             continue
-        url = FETCH_URL.format(commit=GRADER_COMMIT, path=rel)
-        for wait in (*GRADER_RETRY_WAITS, None):
-            try:
-                data = fetch(url)
-                break
-            except (OSError, http.client.IncompleteRead, http.client.BadStatusLine) as error:  # URLError is an OSError
-                if wait is None or not _worth_retrying(error) or time.monotonic() + wait >= deadline:
-                    raise
-                print(f"grader download of {rel} failed ({error}); retrying in {wait}s", file=sys.stderr)
-                time.sleep(wait)
-        dest.write_bytes(data)
+        dest.write_bytes(fetch_retrying(opener or get, FETCH_URL.format(commit=GRADER_COMMIT, path=rel), deadline,
+                                        f"grader download of {rel}"))
 
 
 def verify_grader(grader_dir: Path) -> None:
@@ -1403,10 +1408,10 @@ def build_parser() -> argparse.ArgumentParser:
     fetchp.add_argument("--saved-dir", default="", help="folder of saved copies of the grader files (KAN-542)")
     runp = sub.add_parser("run", help="run the tasks through Operon and write trajectories (paid: agent model)")
     runp.add_argument("--tasks-file", default=str(TASKS_FILE))
-    runp.add_argument("--limit", type=int, default=0)
+    runp.add_argument("--limit", type=whole_number, default=0)
     runp.add_argument("--only", default="", help="run only tasks whose id starts with this")
     runp.add_argument("--steps", type=int, default=30)
-    runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
+    runp.add_argument("--task-timeout", type=seconds_above_0, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")

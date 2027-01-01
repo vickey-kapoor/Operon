@@ -304,6 +304,7 @@
     $("app").classList.add("on-home");
     $("run-title").hidden = true;
     $("run-model").hidden = true;
+    $("run-limit-note").hidden = true;
     $("stop-run").hidden = true;
     setPill("");
   }
@@ -1877,6 +1878,7 @@
     renderRunFiles({});
     $("run-title").hidden = true;
     $("run-model").hidden = true;
+    $("run-limit-note").hidden = true;
     showStop(null);
     $("stop-run").hidden = true;
     $("composer").hidden = false;
@@ -2008,6 +2010,8 @@
     var name = (!ended && run.model && run.model.name) || "";
     $("run-model").hidden = !name || !!run.abilities; // the tools line names the model
     setText($("run-model"), name);
+    $("run-limit-note").hidden = !run.limit_note; // KAN-624
+    setText($("run-limit-note"), run.limit_note || "");
     $("frame").classList.toggle("needs-you", !ended && !run.in_takeover && run.state === "needs_you");
     setText($("run-live"), !ended && !run.in_takeover && run.state === "working"
       ? run.state_label || "" : headlineFor(run, stepData(run)));

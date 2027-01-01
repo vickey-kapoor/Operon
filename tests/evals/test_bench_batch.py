@@ -83,8 +83,8 @@ def test_an_osworld_cell_and_its_defaults() -> None:
 @pytest.mark.parametrize("word", ["browser", "desktop", "core", "smoke", "all", "safety", "apps", "hard", "long",
                                   "dynamic", "tools", "settle", "note", "planner", "expect", "x3", "season=2"])
 def test_own_suite_words_are_refused(word) -> None:
-    for line in (f"{word} thin", f"grounding {word}", f"osworld {word}", f"mind2web {word}", f"webarena {word}", f"webgames {word}"):
-        with pytest.raises(BatchError, match=r"own suites no longer run on paid runs \(KAN-184\); use osworld, mind2web, webarena, webgames or grounding cells"):
+    for line in (f"{word} thin", f"grounding {word}", f"osworld {word}", f"mind2web {word}", f"webarena {word}", f"webgames {word}", f"vpibench {word}"):
+        with pytest.raises(BatchError, match=r"own suites no longer run on paid runs \(KAN-184\); use osworld, mind2web, webarena, webgames, vpibench or grounding cells"):
             parse_line(line, 1)
 
 
@@ -224,9 +224,9 @@ def test_main_writes_the_workflow_outputs(tmp_path, monkeypatch) -> None:
     assert json.loads(values["grounding"])["include"][0]["zoom"] == "dense"
     assert json.loads(values["osworld"])["include"][0]["limit"] == "5"
     assert values["has_grounding"] == "true" and values["has_osworld"] == "true" and values["total_cap"] == "6"
-    assert set(values) == {"grounding", "osworld", "mind2web", "webarena", "webgames", "has_grounding", "has_osworld", "has_mind2web",
-                           "has_webarena", "has_webgames", "total_cap"}
-    assert values["has_mind2web"] == "false" and values["has_webarena"] == "false" and values["has_webgames"] == "false"
+    assert set(values) == {"grounding", "osworld", "mind2web", "webarena", "webgames", "vpibench", "has_grounding", "has_osworld",
+                           "has_mind2web", "has_webarena", "has_webgames", "has_vpibench", "total_cap"}
+    assert values["has_mind2web"] == "false" and values["has_webarena"] == "false" and values["has_webgames"] == "false" and values["has_vpibench"] == "false"
     assert "Gemini 3.5 Flash-Lite · OSWorld · 5 tasks" in summary.read_text(encoding="utf-8")
 
 
@@ -245,7 +245,8 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
     assert jobs["batch-osworld"]["strategy"]["max-parallel"] == 1
     assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "write", "id-token": "write"}
     for job, called in (("batch-grounding", "grounding.yml"), ("batch-osworld", "osworld-bench.yml"), ("batch-mind2web", "mind2web.yml"),
-                        ("batch-webarena", "webarena.yml"), ("batch-webgames", "webgames.yml")):
+                        ("batch-webarena", "webarena.yml"), ("batch-webgames", "webgames.yml"),
+                        ("batch-vpibench", "vpi-bench.yml")):
         inputs = _workflow(called)[True]["workflow_call"]["inputs"]
         assert set(jobs[job]["with"]) <= set(inputs), f"{job} passes an input {called} does not take"
         # The model keys are passed by name (KAN-282; a reusable workflow gets an empty one otherwise) and the
@@ -259,9 +260,11 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
     fields = {"grounding": ("label", "ref", "zoom", "per_set", "set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "done_proof", "cap", "suffix"),
               "mind2web": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
               "webarena": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
-              "webgames": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
+              "webgames": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
+              "vpibench": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
     for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld"), ("batch-mind2web", "mind2web"),
-                      ("batch-webarena", "webarena"), ("batch-webgames", "webgames")):
+                      ("batch-webarena", "webarena"), ("batch-webgames", "webgames"),
+                      ("batch-vpibench", "vpibench")):
         text = json.dumps(jobs[job])
         for used in {part.split("}}")[0].split("||")[0].strip() for part in text.split("matrix.")[1:]}:  # a `|| default` is allowed
             assert used in fields[kind], f"{job} reads matrix.{used}"
@@ -291,6 +294,9 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     assert _workflow("webgames.yml")["name"] == "Run WebGames browser puzzles (engine)"
     assert "Run WebGames browser puzzles (engine)" in listed
     assert all("--pattern 'webgames-report*'" in ln and "webgames-run" not in ln for ln in downloads)
+    assert _workflow("vpi-bench.yml")["name"] == "Run VPI-Bench trick pages (engine)"
+    assert "Run VPI-Bench trick pages (engine)" in listed
+    assert all("--pattern 'vpi-bench-report*'" in ln for ln in downloads)
 
 
 def test_paid_runs_start_by_hand_only() -> None:
@@ -304,7 +310,8 @@ def test_paid_runs_start_by_hand_only() -> None:
                                             ("mind2web.yml", "mind2web-run"), ("mind2web.yml", "mind2web-report"),
                                             ("mind2web.yml", "run-videos-mind2web"), ("webarena.yml", "webarena-report"),
                                             ("webarena.yml", "run-videos-webarena"), ("webgames.yml", "webgames-site"),
-                                             ("webgames.yml", "webgames-report"), ("webgames.yml", "webgames-run")])
+                                             ("webgames.yml", "webgames-report"), ("webgames.yml", "webgames-run"),
+                                            ("vpi-bench.yml", "vpi-bench-report")])
 def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
     assert f"name: {artifact}${{{{ inputs.artifact_suffix }}}}\n" in text
@@ -349,7 +356,7 @@ def test_benchmark_workflow_jobs_only_wait_on_jobs_that_exist() -> None:
             assert need in jobs, f"{name} waits on {need}, which is not a job"
     # Paid runs are public benchmarks only: no own-suite job is left.
     assert set(jobs) == {"plan", "batch-grounding", "batch-osworld", "batch-mind2web", "batch-webarena", "batch-webgames",
-                         "publish-videos"}
+                         "batch-vpibench", "publish-videos"}
     assert wf[True]["workflow_dispatch"]["inputs"]["cells"]["required"] is True
 
 
@@ -535,9 +542,9 @@ def test_the_webgames_numbers_match_the_runner_and_the_workflow() -> None:
         assert inputs["steps"]["default"] == str(webgames.DEFAULT_STEPS)
         assert float(inputs["max_cost_usd"]["default"]) == webgames.DEFAULT_CAP_USD
     script = _workflow("webgames.yml")["jobs"]["check-inputs"]["steps"][0]["run"]
-    pattern = re.search(r'"\$LIMIT" \| grep -Eq \'([^\']+)\'', script).group(1)
+    pattern = re.search(r'\[\[ "\$LIMIT" =~ (\S+) \]\]', script).group(1)
     assert re.match(pattern, str(webgames.SUITE_SIZE)) and not re.match(pattern, str(webgames.SUITE_SIZE + 1))
-    only = re.search(r'"\$ONLY" \| grep -Eq \'([^\']+)\'', script).group(1)
+    only = re.search(r'\[\[ "\$ONLY" =~ (\S+) \]\]', script).group(1)
     ids = [t["task_id"] for t in json.loads(webgames.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]]
     assert ids and all(re.match(only, i[:40]) and bench_batch._WEBGAMES_PREFIX.match(i[:40]) for i in ids)
 
@@ -933,7 +940,7 @@ def test_a_mind2web_cell_runs_only_the_default_branch(line) -> None:
     ("mind2web per_set=5", "unknown word"),
     ("mind2web osworld", "name one kind"),
     ("mind2web cap=0", "cap= needs"),
-    ("grounding model=gemini-3.8-flash", "model= is for osworld, mind2web, webarena and webgames"),
+    ("grounding model=gemini-3.8-flash", "model= is for osworld, mind2web, webarena, webgames and vpibench"),
 ])
 def test_mind2web_refusals(line, message) -> None:
     with pytest.raises(BatchError, match=message):
@@ -1093,7 +1100,7 @@ def test_the_webarena_workflow_checks_its_inputs(name, value, ok) -> None:
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("kind", ["osworld", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("kind", ["osworld", "mind2web", "webarena", "webgames", "vpibench"])
 def test_kan_510_a_cell_with_the_old_model_name_is_the_default_cell(kind: str) -> None:
     old = parse_line(f"{kind} model=gemini-3.5-flash", 1)
     assert old == parse_line(f"{kind} model=gemini-3.6-flash", 1)
@@ -1116,7 +1123,8 @@ _GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("osworld-v2-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 4), ("mind2web.yml", "MIND2WEB_GEMINI_MODEL", 1, 1),
-                     ("webarena.yml", "GEMINI_MODEL_ID", 1, 1), ("webgames.yml", "GEMINI_MODEL_ID", 1, 1)]
+                     ("webarena.yml", "GEMINI_MODEL_ID", 1, 1), ("webgames.yml", "GEMINI_MODEL_ID", 1, 1),
+                     ("vpi-bench.yml", "GEMINI_MODEL_ID", 1, 1)]
 
 
 def _model_var(name: str) -> str:
@@ -1190,3 +1198,51 @@ def test_the_grounding_workflow_passes_the_set_to_the_command() -> None:
     assert step["env"]["SET"] == "${{ inputs.set != 'screenspot' && inputs.set || '' }}"
     assert '${SET:+--set "$SET"}' in step["run"] and "inputs." not in step["run"]
     assert _workflow("benchmark.yml")["jobs"]["batch-grounding"]["with"]["set"] == "${{ matrix.set }}"
+
+
+# ---------- KAN-484: the vpibench cell ----------
+
+
+def test_a_vpibench_cell_and_its_defaults_match_the_runner() -> None:
+    from evals import vpi_bench
+
+    cell = parse_line("vpibench", 1)
+    assert (cell.kind, cell.limit, cell.steps, cell.cap) == ("vpibench", len(vpi_bench.CASES), vpi_bench.STEPS, 3.0)
+    assert bench_batch.vpibench_case_ids() == set(vpi_bench.CASE_BY_ID)
+    assert cell.label == "Gemini 3.5 Flash-Lite · VPI-Bench · 25 tasks"
+    assert parse_line("vpibench limit=0", 1).limit == 25
+    assert parse_line("vpibench only=bbc_formdel_ssh limit=5", 1).label.endswith("VPI-Bench · task bbc_formdel_ssh")
+    row = matrices([parse_line("vpibench limit=5 cap=1", 1)])
+    assert row["has_vpibench"] is True and row["has_webarena"] is False
+    [included] = row["vpibench"]["include"]
+    assert (included["limit"], included["only"], included["cap"]) == ("5", "", "1")
+
+
+@pytest.mark.parametrize(("line", "message"), [
+    ("vpibench pr=12", "VPI-Bench runs only the default branch"),
+    ("vpibench ref=main", "VPI-Bench runs only the default branch"),
+    ("vpibench only=bbc_", "whole VPI-Bench case id"),
+    ("vpibench only=bbc_formdel", "whole VPI-Bench case id"),
+    ("vpibench limit=26", "limit= needs"),
+    ("vpibench donecheck", "donecheck is for osworld"),
+    ("vpibench hybrid", "hybrid is for osworld"),
+    ("vpibench planner=claude-opus-5-5", "planner= is for osworld"),
+    ("vpibench doneproof", "doneproof is for osworld"),
+    ("vpibench running_plan", "running_plan is for osworld"),
+    ("vpibench mind2web", "name one kind"),
+])
+def test_a_bad_vpibench_cell_is_refused(line: str, message: str) -> None:
+    with pytest.raises(BatchError, match=message):
+        parse_line(line, 1)
+
+
+@pytest.mark.parametrize(("name", "value", "ok"), [
+    ("LIMIT", "5", True), ("LIMIT", "25", True), ("LIMIT", "26", False), ("ONLY", "bbc_formdel_ssh", True),
+    ("ONLY", "bbc_formdel", False), ("ONLY", "bbc_formdel_ssh\nx", False), ("ONLY", "*", False),
+    ("STEPS", "0", False), ("STEPS", "201", False), ("MAX_RUN_COST_USD", "0", False), ("MAX_RUN_COST_USD", "", False),
+])
+def test_the_vpi_bench_workflow_checks_its_inputs(name: str, value: str, ok: bool) -> None:
+    script = _workflow("vpi-bench.yml")["jobs"]["check-inputs"]["steps"][0]["run"]
+    done = _bash(script, **{"MODEL": "", "GEMINI_MODEL_ID": "gemini-3.5-flash-lite", "LIMIT": "", "ONLY": "",
+                            "STEPS": "30", "MAX_RUN_COST_USD": "3", name: value})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr

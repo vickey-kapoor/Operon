@@ -2,6 +2,7 @@
 
     python -m evals.osworld_full make-list --osworld-repo ~/OSWorld          # free: rewrites osworld_full.json
     python -m evals.osworld_full run --osworld-repo ~/OSWorld --part 1/4 [--resume <report.json> ...]
+    python -m evals.osworld_full run --osworld-repo ~/OSWorld --tasks "6f81754e 358aa0a7" [--resume <report.json> ...]
     python -m evals.osworld_full split --machines 4 --max-cost-usd 8 [--limit 20]  # free: the parts of one run
     python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]
 
@@ -19,6 +20,7 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -49,7 +51,9 @@ SETUP_MARGIN_S = 600.0
 SCORED = ("passed", "failed", "timed_out")
 # Parts and resumed runs are joined only when all of these agree.
 IDENTITY = ("benchmark", "model", "model_id", "done_check", "max_steps", "task_timeout", "task_list_sha256",
-            "osworld_commit", "password_line", "exact_task")
+            "osworld_commit", "password_line", "exact_task", "chosen_tasks")
+# --tasks: a task id, or at least this many of its first characters (KAN-698).
+SHORT_ID = 8
 
 
 class Refused(ValueError):
@@ -120,6 +124,28 @@ def parse_part(text: str) -> tuple[int, int]:
     return int(k), int(n)
 
 
+def choose_tasks(listed: list[dict[str, str]], text: str) -> list[dict[str, str]]:
+    """The tasks of --tasks, in the list's order: ids separated by spaces, each whole or its first 8+ characters."""
+    if not re.fullmatch(r"[a-f0-9 -]+", text):
+        raise Refused("--tasks takes task ids (the characters a-f, 0-9 and -) separated by spaces, nothing else")
+    wanted = text.split()
+    if not wanted:
+        raise Refused("--tasks holds only spaces")
+    chosen: set[str] = set()
+    for word in wanted:
+        if len(word) < SHORT_ID:
+            raise Refused(f"task id {word} is too short: give at least {SHORT_ID} characters")
+        found = [t["id"] for t in listed if t["id"] == word] or [t["id"] for t in listed if t["id"].startswith(word)]
+        if not found:
+            raise Refused(f"task {word} is not in the list")
+        if len(found) > 1:
+            raise Refused(f"task id {word} fits {len(found)} tasks: give more of it")
+        if found[0] in chosen:
+            raise Refused(f"task {word} is given twice")
+        chosen.add(found[0])
+    return [t for t in listed if t["id"] in chosen]
+
+
 def model_gave_up(run_id: str | None, runs_root: str | Path | None) -> bool:
     """True when the run ended because the model itself gave up, which OSWorld is told as "FAIL".
 
@@ -184,9 +210,17 @@ def identity_value(report: dict[str, Any], key: str) -> Any:
     return report.get(key, False if key == "exact_task" else None)
 
 
+def said(key: str, value: Any) -> str:
+    """A value of ``check_identity``'s message; a chosen list is kept short."""
+    if key != "chosen_tasks":
+        return repr(value)
+    return f"{len(value)} tasks: {' '.join(str(i)[:SHORT_ID] for i in value)}" if value else "none"
+
+
 def check_identity(report: dict[str, Any], wanted: dict[str, Any], path: str | Path) -> None:
     """Refuse a report that differs from ``wanted`` in any of the ``IDENTITY`` fields that ``wanted`` holds."""
-    differs = [f"{key} is {identity_value(report, key)!r}, not {wanted[key]!r}" for key in IDENTITY
+    differs = [f"{'its chosen tasks are' if key == 'chosen_tasks' else f'{key} is'} "
+               f"{said(key, identity_value(report, key))}, not {said(key, wanted[key])}" for key in IDENTITY
                if key in wanted and identity_value(report, key) != wanted[key]]
     if differs:
         raise Refused(f"{path} is from another kind of run: " + "; ".join(differs))
@@ -210,13 +244,15 @@ def without_scored(tasks: list[dict[str, str]], reports: list[tuple[str, dict[st
     return [t for t in tasks if t["id"] not in done]
 
 
-def free_identity(args: argparse.Namespace, listed: list[dict[str, str]]) -> dict[str, Any]:
+def free_identity(args: argparse.Namespace, listed: list[dict[str, str]],
+                  chosen: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """The ``IDENTITY`` fields that can be known before a run. model_id needs the installed Operon (the run adds it),
     so a free command knows it only from a chosen --gemini-model."""
     identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": args.done_check == "on",
                 "max_steps": args.max_steps, "task_timeout": args.task_timeout,
                 "task_list_sha256": list_hash(listed), "password_line": bool(SPEC.client_password),
-                "exact_task": args.exact_task == "on"}
+                "exact_task": args.exact_task == "on",
+                "chosen_tasks": [t["id"] for t in chosen] if chosen else None}
     if args.gemini_model and not args.model:
         identity["model_id"] = args.gemini_model
     return identity
@@ -260,12 +296,22 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     data = load_list()
     listed: list[dict[str, str]] = data["tasks"]
     part = f"{args.part[0]}/{args.part[1]}" if args.part else None
-    tasks = listed[args.part[0] - 1::args.part[1]] if args.part else listed
+    picked = None
+    if args.tasks:
+        if args.part or args.only or args.limit:
+            parser.error("--tasks is the whole choice: leave out --part, --only and --limit. Nothing ran.")
+        picked = choose_tasks(listed, args.tasks)
+    tasks = picked or (listed[args.part[0] - 1::args.part[1]] if args.part else listed)
     done_check, exact_task = args.done_check == "on", args.exact_task == "on"
-    identity = free_identity(args, listed)
+    identity = free_identity(args, listed, picked)
     if args.list or args.job_minutes:  # free: no checkout, so the commit is the list's
         reports = read_resumed(args.resume, {**identity, "osworld_commit": data["osworld_commit"]})
-        bench_runner.pick_tasks(args, without_scored(tasks, reports))
+        left = without_scored(tasks, reports)
+        if picked and args.list and not left:
+            raise Refused("every chosen task already has a score")
+        bench_runner.pick_tasks(args, left)
+        if picked and args.list:
+            print(f"{len(left)} of {len(picked)} chosen tasks to run")
         return 0
     bench_runner.check_model_flags(parser, args)
     if not (math.isfinite(args.max_cost_usd) and args.max_cost_usd > 0):
@@ -319,6 +365,8 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
         report["summary"]["by_group"] = by_group(report["results"])
         report.update({k: identity[k] for k in ("max_steps", "task_timeout", "task_list_sha256", "osworld_commit")},
                       part=part, time_stop=time_stop)
+        if picked:
+            report["chosen_tasks"] = identity["chosen_tasks"]
 
     def run_task(env: Any, task: dict[str, str], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
         return run_one(env, task, osworld.task_config(repo, task), max_steps=args.max_steps,
@@ -337,7 +385,8 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
 
 
 def merge(paths: list[str]) -> dict[str, Any]:
-    """Join reports of one kind of run. A task counts once, with its score if any report has one."""
+    """Join reports of one kind of run. A task counts once, with its score if any report has one. Reports of a
+    chosen list are counted over its tasks only."""
     listed = load_list()["tasks"]
     reports = [read_report(p) for p in paths]
     identity = {key: identity_value(reports[0], key) for key in IDENTITY}
@@ -345,6 +394,8 @@ def merge(paths: list[str]) -> dict[str, Any]:
         check_identity(report, identity, path)
     if identity["task_list_sha256"] != list_hash(listed):
         raise Refused("these reports ran another task list than evals/osworld_full.json")
+    if identity["chosen_tasks"]:
+        listed = [t for t in listed if t["id"] in identity["chosen_tasks"]]
     tasks = {t["id"]: t for t in listed}
     rows: dict[str, list[dict[str, Any]]] = {}
     seen: set[tuple[str, str]] = set()
@@ -353,7 +404,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
     for report in reports:
         for row in report["results"]:
             if row.get("id") not in tasks:
-                raise Refused(f"task {row.get('id')} is not in the list")
+                raise Refused(f"task {row.get('id')} is not in the {'chosen ' if identity['chosen_tasks'] else ''}list")
             if row.get("run_id"):
                 if (row["id"], row["run_id"]) in seen:  # the same run given twice
                     continue
@@ -400,7 +451,9 @@ def merge_command(args: argparse.Namespace) -> int:
     totals = merged["totals"]
     if len(merged["git_shas"]) > 1:
         print(f"::warning::the parts ran different Operon commits: {', '.join(merged['git_shas'])}")
-    head = "Full score" if totals["complete"] else f"PARTIAL: {totals['scored']} of {totals['listed']}"
+    chosen = merged["chosen_tasks"]
+    head = (("Chosen tasks" if chosen else "Full score") if totals["complete"]
+            else f"PARTIAL: {totals['scored']} of {totals['listed']}{' chosen tasks' if chosen else ''}")
     print(f"{head}: passed {totals['passed']} / {totals['listed']}")
     print("by domain:", json.dumps(merged["by_domain"]))
     print("by group:", json.dumps(merged["by_group"]))
@@ -426,6 +479,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     bench_runner.add_run_flags(runner, SPEC, limit_help="run only the first N tasks still without a score",
                                job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     runner.add_argument("--part", type=parse_part, default=None, help="k/n: only this one of n equal parts")
+    runner.add_argument("--tasks", default="",
+                        help="run only these: task ids separated by spaces, each a full id or its first 8 or more "
+                             "characters")
     runner.add_argument("--resume", action="append", default=[], metavar="REPORT",
                         help="skip tasks that have a score in this report (repeatable)")
     runner.add_argument("--max-minutes", type=float, default=0.0,
@@ -438,7 +494,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     splitter.add_argument("--limit", type=int, default=0, help="tasks of the whole run; 0 = all still without a score")
     splitter.add_argument("--resume", action="append", default=[], metavar="REPORT")
     splitter.add_argument("--max-steps", type=int, default=50)
-    splitter.add_argument("--task-timeout", type=float, default=1500.0)
+    splitter.add_argument("--task-timeout", type=bench_runner.seconds_above_0, default=1500.0)
     splitter.add_argument("--done-check", choices=("off", "on"), default="off")
     splitter.add_argument("--exact-task", choices=("off", "on"), default="off")
     splitter.add_argument("--model", default="")

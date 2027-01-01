@@ -53,6 +53,12 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/brow
 # venv, made as the workflow makes it (evals/webarena_checker_requirements.txt).
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.webarena_free --checker-python .checker-venv\Scripts\python.exe
 
+# Free VPI-Bench check (KAN-484; workflow "Check VPI-Bench on the real desktop (free)"): the real desktop container, the
+# dataset's pages (downloaded, hash-checked), real `operon run`, scripted model ($0). Needs Docker.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.vpi_bench_free
+# The 25 cases (free). Without --list, `run` spends agent model credits: only with Vickey's OK.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.vpi_bench run --list
+
 # Free check of the 15 sanity tasks (KAN-526, KAN-605; workflow "Check the sanity tasks with scripted answers (free)"): OSWorld's
 # docker desktop (Linux with KVM and Docker, set up by scripts/sanity-setup.sh), real `operon run`, scripted model ($0).
 # In OSWorld's Python: PYTHONPATH=<this checkout> python -m evals.sanity_free --osworld-repo OSWorld --operon-python <Operon's python>
@@ -73,7 +79,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # A suite that serves its own site on 127.0.0.1 also needs OPERON_BROWSER_ALLOW_PRIVATE=true on that server (KAN-356)
 .venv\Scripts\python -m evals.live_smoke
 
-# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, batch cell syntax, repo secrets and the eval dashboard:
+# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, VPI-Bench (our own score, KAN-484), grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, batch cell syntax, repo secrets and the eval dashboard:
 # see docs/benchmarks-reference.md. Benchmarks cost real credits: run only when asked, and name the run by cell
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
 # The one exception (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): the sanity test, 15 tasks of our own on real

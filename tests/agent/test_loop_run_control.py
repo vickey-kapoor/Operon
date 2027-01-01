@@ -395,7 +395,7 @@ def test_the_page_changed_line_names_every_action_a_yes_runs(
     batch = _decision(AgentAction(action_type=ActionType.BATCH, actions=[secret, _THREE[2], _THREE[0]]))
     first = gate_loop._pre_execution_gate_text(batch, intent="x", run_id="r", current_url="https://a.example/")
     assert first is not None
-    gate_loop._scratch("r").approved_gate_action = (gate_loop._gate_fingerprint(batch.action), frozenset({"trust"}))
+    gate_loop._scratch("r").approved_gate_action = (gate_loop._approval_key("r", batch.action), frozenset({"trust"}))
 
     text = gate_loop._pre_execution_gate_text(batch, intent="x", run_id="r", current_url="https://b.example/")
 

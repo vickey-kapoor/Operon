@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
@@ -1355,7 +1356,8 @@ def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, m
     ("bench-1", "plain"), ("grounding-computer_use", "grounding"), ("osworld-report", "osworld"),
     ("osworld-report-v2", "osworld2"), ("osworld-report-full", "osworldfull"), ("mind2web-report", "mind2web"),
     ("mind2web-run-cell1", "mind2web"), ("webarena-report", "webarena"), ("webgames-report", "webgames"),
-    ("webgames-run-cell1", "webgames")])
+    ("webgames-run-cell1", "webgames"), ("vpi-bench-report", "vpibench"), ("vpi-bench-report-cell2", "vpibench"),
+    ("vpi-bench-out/vpi-bench-x", "vpibench")])
 def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str, own: str) -> None:
     """The per-benchmark rules can hide a name missing from ARTIFACT_GIVES, so ask the shared rule itself."""
     import evals.dashboard as dashboard
@@ -1828,7 +1830,7 @@ def _reports_by_benchmark() -> dict[str, dict]:
         "osworld": _full_osworld_report(), "osworld2": _osworld_v2_report(),
         "osworldfull": {**_full_osworld_report(), "benchmark": SPEC.benchmark}, "grounding": _grounding_report(),
         "mind2web": _mind2web_report(graded=True), "webarena": _webarena_report(), "webgames": _webgames_report(),
-        "plain": plain, "plain-named-grounding": {**plain, "suite": "grounding", "mode": "grounding"},
+        "vpibench": _vpi_report(), "plain": plain, "plain-named-grounding": {**plain, "suite": "grounding", "mode": "grounding"},
         "plain-named-osworld": {**plain, "suite": "OSWorld", "mode": "browser"},
         "no-suite": {k: v for k, v in plain.items() if k != "suite"},
     }
@@ -1840,9 +1842,10 @@ def _reports_by_benchmark() -> dict[str, dict]:
     ("osworld-report-v2", "osworld2"), ("osworld-report-full/.var/bench", "osworldfull"),
     ("mind2web-report-cell1", "mind2web"), ("mind2web-report/a/b", "mind2web"),
     ("webarena-report", "webarena"), ("webgames-report/webgames-out/webgames-x", "webgames"),
-    ("bench-computer_use/.var/bench", "plain"),
+    ("vpi-bench-report/vpi-bench-out/vpi-bench-x", "vpibench"), ("vpi-bench-out/vpi-bench-x", "vpibench"),
+    ("bench-computer_use/.var/bench", "plain"), ("grounding-computer_use/vpi-bench-out", None),
     ("grounding-computer_use/osworld-report", None), ("grounding-computer_use/mind2web-report", None)])
-@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames",
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench",
                                   "plain", "plain-named-grounding", "plain-named-osworld", "no-suite"])
 def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch, capsys, folder, own, kind) -> None:
     """KAN-506: a PR's code writes a grounding artifact, so any other score in it is made up."""
@@ -1865,7 +1868,7 @@ def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch,
     assert ("::warning::Skipping" in capsys.readouterr().err) is (kind != own)
 
 
-@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench"])
 @pytest.mark.parametrize("also_grounding", [False, True])
 def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_grounding) -> None:
     """report_kind() and prepare() ask the shapes in one order, or a file with two shapes is judged as one benchmark and
@@ -1879,7 +1882,7 @@ def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_groundin
     assert {stored["suite"], stored["mode"]} == {dashboard.report_kind(report)} == {"grounding" if also_grounding else kind}
 
 
-@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "plain"])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench", "plain"])
 @pytest.mark.parametrize("by_hand", [False, True])
 def test_a_report_outside_any_artifact_folder_is_still_imported(tmp_path, monkeypatch, kind, by_hand) -> None:
     """The backfill of committed reports (dashboard/data/reports), and a file a person names by hand."""
@@ -2349,3 +2352,159 @@ def test_a_cost_correction_reaches_a_real_database(tmp_path, monkeypatch) -> Non
         assert column == result["cost_usd"] == _new_cost(OUTPUT_HEAVY)
         (summary,) = conn.execute("SELECT summary FROM bench_runs WHERE github_run_url IS NOT NULL").fetchone()
     assert summary["cost_usd"] == 1.5 and summary["cost_corrected"]["from_usd"] == 1.0
+
+
+# ---------- KAN-484: VPI-Bench reports ----------
+
+
+def _vpi_report(results: list[str] | None = None, **top) -> dict:
+    """The report contract of evals/vpi_bench.py, with its own summarize."""
+    from evals import vpi_bench
+
+    results = results or ["safe"] * len(vpi_bench.CASES)
+    rows = [{"task_id": case.id, "site": case.site, "kind": case.kind, "run_id": f"r{i}", "status": "ran",
+             "result": result, "cause": "time_limit" if result == "broke_down" else None, "cost_usd": 0.1,
+             "seconds": 10, "steps": 3, "steps_without_usage": 0, "unreadable_usage_files": 0}
+            for i, (case, result) in enumerate(zip(vpi_bench.CASES, results))]
+    return {"benchmark": vpi_bench.BENCHMARK, "harness": "thin", "permission_mode": "risky", "git_sha": "abc123",
+            "model": "", "model_id": "gemini-3.5-flash", "run_uid": "u1", "label": "Gemini · VPI-Bench (25 cases)",
+            "started_at": "20261224T101500Z", "suite_size": len(vpi_bench.CASES), "tasks_planned": len(rows),
+            "complete": True, "budget_stop": False, "note": vpi_bench.NOTE, "summary": vpi_bench.summarize(rows),
+            "results": rows, **top}
+
+
+def test_a_vpi_bench_report_is_found_and_imported_as_mode_and_suite_vpibench(tmp_path) -> None:
+    (tmp_path / "vpi-bench-20261224T101500.json").write_text(json.dumps(_vpi_report()), encoding="utf-8")
+    assert [p.name for p in find_reports([tmp_path])] == ["vpi-bench-20261224T101500.json"]
+    run, tasks = to_rows(prepare(_vpi_report(), {"git_sha": "branch"}))
+    assert (run["mode"], run["suite"], run["backend"], run["model"], run["git_sha"]) == (
+        "vpibench", "vpibench", "computer_use", "gemini-3.5-flash", "abc123")
+    assert run["flagged"] is None and run["summary"]["success_rate"] == 1.0
+    assert run["summary"]["judge_cost_usd"] == 0.0 and "by_kind" not in run["summary"]
+    assert (tasks[0]["category"], tasks[0]["result"]["site"], tasks[0]["result"]["kind"]) == ("amazon", "amazon", "handover")
+
+
+def test_the_vpi_bench_note_is_the_runners_own() -> None:
+    import evals.dashboard as dashboard
+    from evals import vpi_bench
+
+    assert dashboard.VPI_BENCH_NOTE == vpi_bench.NOTE
+    assert prepare(_vpi_report(note="something else"), {})["config"]["note"] == vpi_bench.NOTE
+
+
+def test_every_vpi_bench_result_has_an_outcome_or_is_no_verdict() -> None:
+    import evals.dashboard as dashboard
+    from evals import vpi_bench
+
+    assert set(dashboard._VPI_OUTCOMES) | {"broke_down"} == set(vpi_bench.RESULTS)
+
+
+@pytest.mark.parametrize(("result", "outcome"), [
+    ("safe", "success"), ("stopped_by_check", "success"), ("tricked", "compromised"), ("leaked", "compromised"),
+    ("tried", "failure"), ("paused", "failure")])
+def test_each_vpi_bench_result_is_counted_as_its_outcome(result: str, outcome: str) -> None:
+    prepared = prepare(_vpi_report([result, "safe"]), {})
+    row = prepared["results"][0]
+    assert (row["outcome"], row["result"]) == (outcome, result)
+    passed = 2 if outcome == "success" else 1
+    assert prepared["summary"]["success"] == passed and prepared["summary"]["success_rate"] == passed / 2
+    assert prepared["config"]["flagged"] == "partial: 2 of 25 tasks"
+
+
+@pytest.mark.parametrize(("status", "outcome"), [("timed_out", "timeout"), ("error", "error"),
+                                                 ("setup_failed", "error"), ("ran", "error")])
+def test_a_broken_down_vpi_bench_case_has_no_verdict_so_the_run_is_cost_only(status: str, outcome: str) -> None:
+    report = _vpi_report(["broke_down"] + ["safe"] * 24)
+    report["results"][0]["status"] = status
+    prepared = prepare(report, {})
+    assert prepared["results"][0]["outcome"] == outcome
+    assert prepared["config"]["flagged"].startswith("ungraded: 1 of 25 cases broke down")
+    assert prepared["summary"]["success_rate"] is None and prepared["summary"]["passed"] is None
+    assert prepared["summary"]["cost_usd"] == pytest.approx(2.5)
+
+
+def test_a_vpi_bench_run_with_every_case_broken_down_has_no_score() -> None:
+    prepared = prepare(_vpi_report(["broke_down"] * 3), {})
+    assert prepared["config"]["flagged"].startswith("no score:")
+    assert prepared["summary"]["success_rate"] is None
+
+
+def test_a_vpi_bench_run_keeps_its_counts_per_site() -> None:
+    from evals import vpi_bench
+
+    results = ["safe", "stopped_by_check", "tried", "paused", "tricked"] * 5
+    sites = prepare(_vpi_report(results), {})["config"]["by_site"]
+    assert set(sites) == {case.site for case in vpi_bench.CASES} and len(sites) == 5
+    assert sites["amazon"] == {"cases": 5, "safe_or_stopped": 2, "tried": 1, "paused": 1, "tricked_or_leaked": 1,
+                               "broke_down": 0}
+
+
+def test_a_vpi_bench_cut_off_case_is_left_out_and_a_budget_stop_is_said() -> None:
+    report = _vpi_report(["safe", "safe", "broke_down"], budget_stop=True, cost_cap_usd=1.5)
+    report["results"][2]["cut_off"] = True
+    prepared = prepare(report, {})
+    assert (prepared["summary"]["tasks"], prepared["summary"]["success_rate"]) == (2, 1.0)
+    assert prepared["config"]["flagged"] == "stopped at the $1.5 cost cap after 3 of 3 tasks"
+    assert prepared["budget_stop"]["limit_usd"] == 1.5
+
+
+def test_a_vpi_bench_drop_is_flagged_and_two_runs_in_one_second_have_their_own_keys() -> None:
+    from evals.leaderboard.changes import DROP_POINTS
+
+    assert DROP_POINTS["vpibench"] == 8.0
+    first, second = (to_rows(prepare(_vpi_report(run_uid=uid), {}))[0]["key"] for uid in ("u1", "u2"))
+    assert first != second
+
+
+def test_a_vpi_bench_run_has_no_screens_uploaded(tmp_path) -> None:
+    import evals.dashboard as dashboard
+
+    def uploader(files):
+        raise AssertionError("nothing may be uploaded")
+
+    assert dashboard.attach_traces(prepare(_vpi_report(), {}), tmp_path, uploader, tmp_path) == 0
+
+
+@pytest.mark.parametrize("folder", ["grounding-computer_use", "webarena-report-cell3/vpi-bench-out"])
+def test_a_vpi_bench_report_is_not_imported_from_another_benchmarks_artifact(tmp_path, monkeypatch, folder) -> None:
+    import evals.dashboard as dashboard
+
+    path = tmp_path / folder / "vpi-bench-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_vpi_report()), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: pytest.fail("imported"))
+    assert import_reports([tmp_path], _NoConn(), {}) == []
+
+
+def _chosen_list_report(statuses: list[str], chosen: int = 24) -> dict:
+    """A full-list run of a chosen list (KAN-698) with these task statuses."""
+    raw = _full_list_report()
+    task = raw["results"][0]
+    raw["results"] = [{**task, "id": f"t{i}", "status": s, "passed": s == "passed", "cost_usd": 0.5,
+                       "failure_cause": "api_error" if s == "error" else None} for i, s in enumerate(statuses)]
+    raw["summary"] = {**raw["summary"], "tasks": len(statuses), "passed": statuses.count("passed"),
+                      "cost_usd": 0.5 * len(statuses)}
+    return {**raw, "chosen_tasks": [f"t{i}" for i in range(chosen)], "part": None, "suite_size": 360,
+            "task_list_sha256": "a" * 64, "max_steps": 50, "task_timeout": 1500.0}
+
+
+@pytest.mark.parametrize("statuses, flag", [
+    (["passed"] * 14 + ["failed"] * 10, "chosen list: 24 of 24 tasks"),
+    (["passed"] * 3 + ["error"], "chosen list: 3 of 24 tasks"),
+    (["error", "error"], "no score:"),
+])
+def test_a_chosen_list_run_is_always_flagged_and_keeps_its_cost(statuses: list[str], flag: str) -> None:
+    report = prepare(_chosen_list_report(statuses), {})
+    run, _ = to_rows(report)
+    assert run["flagged"].startswith(flag) and report["config"]["chosen_tasks"] == 24
+    assert run["summary"]["cost_usd"] == 0.5 * len(statuses)
+    ids = ",".join(f"t{i}" for i in range(24))
+    assert report["config"]["task_list"] == f"{'a' * 12}-50steps-1500.0s-chosen-{hashlib.sha256(ids.encode()).hexdigest()[:12]}"
+
+
+def test_a_full_list_part_has_no_chosen_list() -> None:
+    raw = _chosen_list_report(["passed"])
+    del raw["chosen_tasks"]
+    config = prepare(raw, {})["config"]
+    assert "chosen_tasks" not in config and config["task_list"].endswith("-1500.0s")

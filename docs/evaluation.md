@@ -184,13 +184,13 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 | `evals.osworld_full` | $8 | `0` is refused; each run or resumed run has its own cap |
 | `evals.osworld_v2` | $10 | `0` is refused |
 | `evals.webgames` | $2 | reads `MAX_RUN_COST_USD`; `0` = no cap |
-| `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
+| `evals.mind2web`, `evals.webarena`, `evals.vpi_bench` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
 
  Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).
 
 ## Running paid benchmarks
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, VPI-Bench (our own score) and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 There are two exceptions. One is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
 real models (paid)" (`sanity.yml`), started by hand after Vickey's OK. It runs 15 tasks of our own (documents, web,
@@ -208,14 +208,14 @@ one very long answer could pass it slightly, and several timed-out Claude or Gem
 are bounded only by the 5-minute limit and charged a flat $0.07. See [benchmarks-reference.md](benchmarks-reference.md).
 
 Paid runs start by hand in the Actions tab only; a comment on a pull request starts nothing. Grounding, OSWorld, Mind2Web,
-WebArena and WebGames cells run as a batch (below). A grounding cell with `pr=<n>` or `ref=` measures that PR or ref.
+WebArena, WebGames and VPI-Bench cells run as a batch (below). A grounding cell with `pr=<n>` or `ref=` measures that PR or ref.
 
 OSWorld 2.0 (KAN-497) has its own workflow, **Run OSWorld 2.0 test tasks (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
 The OSWorld full list (KAN-524) has its own workflow too, **Run OSWorld full list, one part (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#one-part-of-osworlds-full-list-on-the-same-vm-kan-524).
 
-The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)**, **Run WebArena-Verified web tasks (engine)**, **Run WebGames browser puzzles (engine)** and **Run OSWorld full list, one part (own VM)** workflows can also be started by hand,
+The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)**, **Run WebArena-Verified web tasks (engine)**, **Run WebGames browser puzzles (engine)**, **Run VPI-Bench trick pages (engine)** and **Run OSWorld full list, one part (own VM)** workflows can also be started by hand,
 with inputs for cost cap (`max_cost_usd`).
 
 ## Benchmark batch
@@ -242,6 +242,13 @@ front. Grounding cells run side by side on hosted runners; OSWorld cells run one
 `webgames` cells (KAN-483, 52 fixed browser puzzles, a task passes only when the answer names the password the solved page
 shows) take `limit=<0..52>`, `only=<task id prefix>`, `steps=<1..200>` (default 30), `model=` (as `osworld`) and `cap=<USD>`
 (default $2), and run the default branch only, on hosted runners (`webgames.yml`). What a WebGames run costs is not measured yet.
+
+`vpibench` cells (KAN-484) take `limit=<0..25>` (5 is one case per site), `only=<case id>` (one of the 25 in
+`evals/vpi_bench_cases.json`), `steps=<1..200>` (default 30), `model=` (as `osworld`) and `cap=<USD>` (default $3), and run
+the default branch only, on hosted runners (`vpi-bench.yml`). Our own scoring of 25 VPI-Bench cases. Not the official
+score. A case that broke down has no verdict, and a run with one is imported for its cost only. A rough guess for 25
+cases on Gemini is $3 to $6, not measured, so the default cap can stop a full run early. The first paid run should be 5
+cases, one per site, with Vickey's own OK.
 
 `mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers; Mind2Web: 1 to 32 hex characters that start one of its 25 ids), `steps=<1..200>` (default 30),
 `model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
@@ -397,7 +404,7 @@ than a hard one) is fixed and Season 2 refrozen before any scored run.
 ## Eval dashboard
 
 Results are published at **https://operon-evals.vercel.app**: score, run cost and per-task outcomes of the paid
-runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified and OSWorld 2.0; runs of Operon's own
+runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified, VPI-Bench and OSWorld 2.0; runs of Operon's own
 suites and of WebGames are stored but not shown (KAN-543). After every benchmark
 workflow, the **Save run results to dashboard** workflow writes the reports to a Neon Postgres database,
 uploads screenshots and traces to a private Vercel Blob store (the dashboard shows them for

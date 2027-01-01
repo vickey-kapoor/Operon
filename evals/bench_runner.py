@@ -644,6 +644,24 @@ def usd(text: str) -> float:
     return value
 
 
+def whole_number(text: str) -> int:
+    """A ``--limit``: 0 (all) or a number above it. A negative one would cut the list's end and run nearly all of it."""
+    if not (text.isascii() and text.isdigit()):
+        raise argparse.ArgumentTypeError(f"must be 0 or a whole number above 0, not {text!r}")
+    return int(text)
+
+
+def seconds_above_0(text: str) -> float:
+    """A task's time limit. "nan" or "inf" would mean no limit."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a number of seconds above 0, not {text!r}")
+    return value
+
+
 def add_task_cap_flag(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-task-cost-usd", type=usd, default=0.0,
                         help="stop one task's operon at this spend (0 = no separate task cap; --max-cost-usd still holds)")
@@ -1577,10 +1595,10 @@ def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_hel
     """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan``,
     ``--planner``, ``--done-proof`` and ``--exact-task`` only if the spec has them. ``task_cap_flag`` off is for a
     runner with its own reserve rule, which gets no ``--max-task-cost-usd``."""
-    parser.add_argument("--limit", type=int, default=0, help=limit_help)
+    parser.add_argument("--limit", type=whole_number, default=0, help=limit_help)
     parser.add_argument("--only", default="", help="run only the task whose id starts with this")
     parser.add_argument("--max-steps", type=int, default=50)
-    parser.add_argument("--task-timeout", type=float, default=1500.0, help="seconds per task")
+    parser.add_argument("--task-timeout", type=seconds_above_0, default=1500.0, help="seconds per task")
     parser.add_argument("--max-cost-usd", type=usd, default=8.0,
                         help="stop the run at this spend; a task is stopped when it would pass it (0 = no cap)")
     if task_cap_flag:

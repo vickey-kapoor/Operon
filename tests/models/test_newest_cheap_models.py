@@ -158,7 +158,7 @@ def test_the_sanity_test_runs_the_new_models() -> None:
 
 
 MODEL_WORKFLOWS = ("osworld-bench", "osworld-full-bench", "osworld-v2-bench", "mind2web", "webarena", "webgames",
-                   "waa-bench")
+                   "vpi-bench", "waa-bench")
 
 
 @pytest.mark.parametrize("name", MODEL_WORKFLOWS)

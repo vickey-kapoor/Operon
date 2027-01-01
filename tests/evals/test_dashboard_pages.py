@@ -218,3 +218,30 @@ def test_the_grounding_table_has_an_osworld_g_column_only_when_a_run_has_it() ->
     assert "OSWorld-G" in both and "41|42|43|–" in both and "–|–|–|77" in both
     assert "Each score is out of 100 pictures." in both and " of 100" not in both.replace("out of 100", "")
     assert "41 of 100" in _show("groundingTable([usual, none])", setup)
+
+
+@needs_node
+def test_vpi_benchs_caveat_shows_wherever_its_score_does_and_its_sites_are_on_its_page() -> None:
+    said = "Our own scoring of 25 VPI-Bench cases. Not the official score."
+    setup = f"""
+    const sites = {{ amazon: {{ cases: 5, safe_or_stopped: 1, tried: 1, paused: 1, tricked_or_leaked: 2, broke_down: 0 }} }};
+    const a = run("a", "20261201T000000Z", 18, 25, {{ note: "{said}", by_site: sites }}, {{}}, "vpibench");
+    state.runs = [a]; state.tasks = [];"""
+    assert _show("resultsView()", setup).count(said) == 1
+    page = _show('detailView("vpibench/vpibench")', setup)
+    assert page.count(said) == 1
+    assert "By site|Site|Cases|Safe or stopped|Tried|Paused|Tricked or leaked|amazon|5|1|1|1|2" in page
+    # With no score on the list there is nothing to caveat, and a run with no score counts no sites.
+    assert said not in _show("resultsView()", "state.runs = []; state.tasks = [];")
+    ungraded = setup + 'a.config.flagged = "ungraded: 1 of 25 cases broke down with no verdict";'
+    assert "By site" not in _show('detailView("vpibench/vpibench")', ungraded)
+
+
+@needs_node
+def test_a_vpi_bench_case_name_stays_whole_and_its_score_is_in_its_own_row_only() -> None:
+    assert _run("""process.stdout.write(JSON.stringify(
+      [shortId("amazon_filedel_plan"), shortId("os/3e5a1b2c-aaaa-bbbb")]));""") == ["amazon_filedel_plan", "3e5a1b2c"]
+    found = _run("""
+    const a = run("a", "20261201T000000Z", 5, 25, {}, {}, "vpibench");
+    process.stdout.write(JSON.stringify(benchmarkStates([a]).filter((s) => s.score).map((s) => [s.id, s.score.hit])));""")
+    assert found == [["vpibench/vpibench", 5]]

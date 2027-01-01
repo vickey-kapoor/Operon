@@ -15,6 +15,7 @@ from operon.api.runtime import loops
 from operon.core.runtime import current_runtime
 from operon.environments.base import EnvironmentProvider, ProviderCheck
 from operon.models.common import RunStatus, RunTaskRequest
+from operon.models.state import AgentState
 from operon.store.background_writer import bg_writer
 from operon.store.run_store import FileBackedRunStore
 
@@ -106,6 +107,11 @@ async def test_a_start_that_outlasts_the_shutdown_wait_warns_loudly(monkeypatch,
 
 
 # ── reads never start a billed machine ──────────────────────────
+
+
+def _on_disk(store, run_id) -> AgentState:
+    """The run's state.json itself: a store's ``get_run`` may answer from memory (KAN-696)."""
+    return AgentState.model_validate_json((store.root_dir / run_id / "state.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -648,7 +654,7 @@ async def test_stopping_a_paused_run_after_a_restart_works_from_the_saved_state(
     monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
 
     assert (await routes.desktop_stop_run(StopRunRequest(run_id=run_id))).status is RunStatus.CANCELLED
-    saved = await loops.desktop_read_view().run_store.get_run(run_id)
+    saved = _on_disk(store, run_id)
     assert saved.status is RunStatus.CANCELLED and saved.hitl_message is None
     assert saved.pending_approval is None or saved.pending_approval.gate is None
     assert provider.calls == []
@@ -1103,7 +1109,7 @@ async def test_a_stop_waits_for_a_retry_that_began_after_its_first_wait_and_star
     answer = await asyncio.wait_for(stopping, 5)
     assert await requesting == 2
     assert _status_of(answer) == "cancelled"
-    assert (await loops.desktop_read_view().run_store.get_run(run_id)).status is RunStatus.CANCELLED
+    assert _on_disk(store, run_id).status is RunStatus.CANCELLED
     assert provider.starts == 2  # the requester's two; the stop started no third machine
     assert provider.calls == ["check", "start", "stop", "check", "start"]  # the one stop is the requester's replacement
     assert ensure_calls == []

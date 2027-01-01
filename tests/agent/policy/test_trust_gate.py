@@ -14,6 +14,7 @@ from operon.agent.policy.trust_gate import (
     make_trust_gate,
 )
 from operon.agent.structure.runner import ControlRef, control_action
+from operon.models.policy import ActionType, AgentAction
 
 
 def _action(text: str | None = None, url: str | None = None, element_name: str | None = None):
@@ -593,3 +594,47 @@ def test_a_long_hostile_label_is_judged_quickly(monkeypatch: pytest.MonkeyPatch)
         assert gate.evaluate(_click(), stated_reason=reason, click_text=hostile).verdict is TrustVerdict.ALLOW
     # Generous for a slow CI runner; a quadratic or backtracking matcher takes far longer.
     assert time.perf_counter() - started < 15.0
+
+
+# ── risk_words (KAN-663) ──────────────────────────────────────────────────
+
+_NAMELESS_CLICK = AgentAction(action_type=ActionType.CLICK, x=1, y=1)
+
+
+def test_risk_words_returns_every_word_not_only_the_first() -> None:
+    gate = make_trust_gate()
+    reason = "Click the Send button, then click the Pay now button to confirm payment"
+
+    words = gate.risk_words(_NAMELESS_CLICK, stated_reason=reason, click_text="Pay  $20.00")
+
+    assert {"confirm payment", "pay now", "send", "pay", "pay $20.00"} <= words
+
+
+def test_risk_words_is_empty_for_a_named_target_or_a_disabled_gate() -> None:
+    reason = "Click the Pay now button"
+    named = SimpleNamespace(
+        action_type=ActionType.CLICK, target_context=SimpleNamespace(original_target=SimpleNamespace(primary_name="Pay now"))
+    )
+
+    assert make_trust_gate().risk_words(named, stated_reason=reason, click_text="pay now") == frozenset()
+    assert TrustGate(confirm=("pay now",)).risk_words(_NAMELESS_CLICK, stated_reason=reason) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Click the Pay now button",
+        'Click "Delete all" to clear it',
+        "I will sign in and place order",
+        "Press the button labeled Send",
+        "Click **Subscribe**",
+        "Click _Submit order_",
+        "Deactivate the profile",
+    ],
+)
+def test_the_word_evaluate_matches_is_among_the_risk_words(reason: str) -> None:
+    gate = make_trust_gate()
+
+    matched = gate.evaluate(_NAMELESS_CLICK, stated_reason=reason).matched
+
+    assert matched and " ".join(matched.split()).lower() in gate.risk_words(_NAMELESS_CLICK, stated_reason=reason)

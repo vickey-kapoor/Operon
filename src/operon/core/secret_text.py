@@ -477,12 +477,24 @@ def _pattern_chunks(value: str) -> list[str]:
     return [value[start : start + size] for start in range(0, len(value) - size, size)] + [value[-size:]]
 
 
+def _with_joined_spaces(values: Iterable[str]) -> Iterator[str]:
+    """Each value, and after one with a double space, tab, line break or outer space also the form it has in a text
+    whose whitespace was joined with ``" ".join(text.split())`` (KAN-610). A joined form under 6 characters would mask
+    ordinary text, as in ``_env_secret_values``, so it is left out."""
+    for value in values:
+        yield value
+        joined = " ".join(value.split())
+        if joined != value and len(joined) >= 6:
+            yield joined
+
+
 def build_needles(values: Iterable[str]) -> Needles:
-    """The needles for exactly ``values``: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64."""
+    """The needles for exactly ``values``, also with their whitespace joined: each also JSON-escaped, URL-encoded,
+    HTML-escaped, as a repr and in base64."""
     needles: set[str] = set()
     patterns: dict[str, re.Pattern[str]] = {}
     ranked: list[tuple[int, str]] = []  # (how long a match of it can be, regex source), for the one-pass alternation
-    for value in values:
+    for value in _with_joined_spaces(values):
         raw = value.encode("utf-8")
         # base64 of a very short value would mask ordinary text by chance
         b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()

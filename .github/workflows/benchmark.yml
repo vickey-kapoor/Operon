@@ -3,14 +3,14 @@ run-name: Paid run · started by hand
 
 # The one place paid runs start. Every run spends model credits, so nothing runs on a push.
 # Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web,
-# WebArena-Verified and WebGames. Operon's own suites (browser, desktop, hybrid) no longer run on paid runs; they stay free
+# WebArena-Verified, WebGames and VPI-Bench. Operon's own suites (browser, desktop, hybrid) no longer run on paid runs; they stay free
 # (offline evals, replay, e2e tests).
 #
 # Start it by hand (Actions > Run Operon on test tasks (paid) > Run workflow) and give cells to run a batch (KAN-105).
 #
 # A batch is a list of cells, one per line or separated by ";" (evals/bench_batch.py):
 #
-#   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1; mind2web limit=5 cap=1; webarena limit=5 cap=1; webgames limit=5 cap=1
+#   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1; mind2web limit=5 cap=1; webarena limit=5 cap=1; webgames limit=5 cap=1; vpibench limit=5 cap=1
 #
 # grounding cells take zoom, per_set=<n>, set=<v2-desktop|v2-web|pro|osworld-g>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
@@ -31,18 +31,21 @@ run-name: Paid run · started by hand
 # run on hosted runners and need only the model's key. webgames cells (KAN-483, 52 fixed browser puzzles, passed by
 # naming the solved page's password, webgames.yml) take limit=<0..52>, only=<task id prefix>, steps=<n> (default 30),
 # model=<as osworld> and cap=<USD> (default $2), always run the default branch (pr= and ref= are refused) and run on
-# hosted runners. Grounding cells run side by side on hosted runners; OSWorld cells run one after another
+# hosted runners. vpibench cells (KAN-484, 25 VPI-Bench trick pages on a Linux desktop with no internet, scored by our
+# own rules, not the official score, vpi-bench.yml) take limit=<0..25> (5 is one case per site), only=<case id>,
+# steps=<n> (default 30), model=<as osworld> and cap=<USD> (default $3), always run the default branch (pr= and ref= are
+# refused) and run on hosted runners. Grounding cells run side by side on hosted runners; OSWorld cells run one after another
 # on the OSWorld VM (the OSWorld workflow starts and stops it). The batch is refused before anything
 # starts when the cells' caps add up to more than the batch cap, so the most it can spend is known up front.
 #
-# The engines it calls (grounding.yml, osworld-bench.yml, mind2web.yml, webarena.yml, webgames.yml) are also startable by hand. pr=<n> of a
+# The engines it calls (grounding.yml, osworld-bench.yml, mind2web.yml, webarena.yml, webgames.yml, vpi-bench.yml) are also startable by hand. pr=<n> of a
 # PR from a fork is refused: the run has the repository's API key.
 
 on:
   workflow_dispatch:
     inputs:
       cells:
-        description: "Cells, separated by ';', e.g. grounding zoom pr=242; osworld limit=5 cap=1; mind2web limit=5; webarena limit=5; webgames limit=5"
+        description: "Cells, separated by ';', e.g. grounding zoom pr=242; osworld limit=5 cap=1; mind2web limit=5; webarena limit=5; webgames limit=5; vpibench limit=5"
         required: true
       max_total_usd:
         description: "Batch cost cap: refuse the batch if its cells' caps add up to more (0: no cap)"
@@ -78,6 +81,8 @@ jobs:
       has_webarena: ${{ steps.read.outputs.has_webarena }}
       webgames: ${{ steps.read.outputs.webgames }}
       has_webgames: ${{ steps.read.outputs.has_webgames }}
+      vpibench: ${{ steps.read.outputs.vpibench }}
+      has_vpibench: ${{ steps.read.outputs.has_vpibench }}
     steps:
       # The parser always comes from the default branch, never from a benchmarked PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -240,13 +245,40 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
+  # VPI-Bench (KAN-484): 25 trick pages, scored by our own rules. Cells run side by side on hosted runners; the called
+  # workflow's run job waits for Vickey's Approve.
+  batch-vpibench:
+    name: ${{ matrix.label }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_vpibench == 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.vpibench) }}
+    uses: ./.github/workflows/vpi-bench.yml
+    with:
+      limit: ${{ matrix.limit }}
+      only: ${{ matrix.only }}
+      steps: ${{ matrix.steps }}
+      model: ${{ matrix.model }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash-lite' }}
+      max_cost_usd: ${{ matrix.cap }}
+      artifact_suffix: ${{ matrix.suffix }}
+    # Named, never inherited, as for WebArena above.
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
   # Mind2Web videos are left out (KAN-408, Vickey): they record live sites, so they must not become permanent public
   # release files; mind2web.yml keeps them as artifacts for 14 days.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.
   publish-videos:
     name: Keep the run videos
-    # WebGames is left out on purpose: it makes no videos, because a solved page shows its password.
+    # WebGames is left out on purpose: it makes no videos, because a solved page shows its password. So is VPI-Bench:
+    # its screens show the dataset's fake secrets and pages.
     needs: [batch-osworld, batch-webarena]
     # Only when an OSWorld or WebArena cell ran (grounding makes no videos).
     if: ${{ !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure')) }}

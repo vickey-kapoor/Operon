@@ -48,7 +48,7 @@ and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to 
 `ACTIONS_RUNNER_INPUT_JITCONFIG` variable, never on its command line).
 
 Inputs: `limit` (first N tasks; 5 = the pilot, 25 or 0 = all), `only` (one task id prefix),
-`max_cost_usd` (stop starting tasks past this; use 8 for all 25), `max_steps`, `model` (a model profile besides Gemini,
+`max_cost_usd` (stop starting tasks past this; use 8 for all 25), `max_steps` (1 to 200), `model` (a model profile besides Gemini,
 see `docs/configuration.md`; empty = Gemini) and `gemini_model` (`gemini-3.5-flash-lite` default, `gemini-3.6-flash`, `gemini-3.8-flash` or
 `gemini-4-carbon`; only when `model` is empty). The report
 (`osworld-*.json`, per-task pass/fail, cost, seconds), the log and each task's Operon run folder
@@ -244,7 +244,7 @@ The first real approved run (with Vickey's OK for its cost) should go through th
 and confirm the "Check the secrets" step passes, which shows the keys arrive. A run left waiting holds its queue for
 up to 30 days, so Reject the runs you do not want.
 
-A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `sanity.yml` or `run-room-live.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
+A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `vpi-bench.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `sanity.yml` or `run-room-live.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
 a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs one Approve click per OSWorld cell,
 and its cells run one after another.
 
@@ -255,8 +255,13 @@ It spends model credits, so it needs Vickey's OK for that run and its cost. It r
 the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full list".
 
 - **Inputs.** `part` (`k/n`, `n` at most 24), `resume_run_ids`, `limit` (default 5; 0 = all of the part),
-  `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),
-  `gemini_model`, `done_check`, `machines` (default 1). No `only` and no hybrid.
+  `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50, 1 to 200), `model` (`gemini` for Gemini),
+  `gemini_model`, `done_check`, `exact_task`, `machines` (default 1), `tasks` (default empty). No `only` and no hybrid;
+  `tasks` picks a list.
+- **Chosen list (KAN-698).** `tasks` takes task ids separated by spaces, each whole or its first 8 or more characters
+  (lowercase, no commas or new lines). Leave `part` at 1/4 and `machines` at 1, and set `limit` to 0 (it starts at 5).
+  The tasks run in the list's order, not the typed one. To resume, give the same list and the earlier run ids. The
+  dashboard shows the run's own result and never counts it toward OSWorld-Verified.
 - **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
   again. The free `earlier` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
   VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free
@@ -294,7 +299,7 @@ spends model credits, so it needs Vickey's OK for that run and its cost. It runs
   (or an `only` that matches nothing) stops the run before the VM starts.
 - **Approve.** One click, as for OSWorld: it approves the VM start and the task job together.
 - **Inputs.** `limit`, `only` (a task number, or the start of one), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
-  (default 2) and `max_steps` (150; OSWorld and WAA keep 50). Vision only: there is no hybrid. In this workflow and in
+  (default 2) and `max_steps` (150, 1 to 200; OSWorld and WAA keep 50). Vision only: there is no hybrid. In this workflow and in
   `waa-bench.yml`, `model` is `gemini` for Gemini (the default); in `osworld-bench.yml` it is empty.
 - **Cost.** Each task's Operon is stopped at `max_task_cost_usd`, and a task starts only while `max_cost_usd` can still
   cover it, so the default of 2 and 2 covers one task. The OSWorld 2.0 paper is quoted as $2.40 to $75 per task

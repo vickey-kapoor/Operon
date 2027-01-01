@@ -1,0 +1,75 @@
+# KAN-484: the real desktop container, the real VPI-Bench pages and the real operon run, scripted model. $0, no secrets.
+name: Check VPI-Bench on the real desktop (free)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - evals/vpi_bench*
+      - evals/bench_runner.py
+      - evals/gemini_stub.py
+      - evals/mind2web.py
+      - src/operon/environments/linux_container.py
+      - src/operon/environments/docker_guest.py
+      # The child patches or calls these.
+      - src/operon/core/settings.py
+      - src/operon/agent/loop.py
+      - src/operon/agent/done_proof.py
+      - src/operon/cli.py
+      - src/operon/api/runtime/**
+      - docker/linux-desktop/**
+      - .github/workflows/vpi-bench-free.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vpi-bench-free-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Run twelve cases on the VPI-Bench pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Work out the desktop image tag (the hash the provider itself uses)
+        id: image
+        run: |
+          tag="$(uv run python -c "from pathlib import Path; from operon.environments.linux_container import image_tag; print(image_tag(Path('.')))")"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the desktop image (layers cached between runs)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/linux-desktop/Dockerfile
+          tags: ${{ steps.image.outputs.tag }}
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run the check
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        run: uv run python -m evals.vpi_bench_free

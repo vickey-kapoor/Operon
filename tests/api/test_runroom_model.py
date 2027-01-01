@@ -231,6 +231,17 @@ const later = () => sent(() => { $("schedule-at").value = "2999-01-04T08:00"; ct
   out.again_none = [$("model-select").value, note()];
   ctx.clearAgain();
 
+  // KAN-624: the note that the dollar limit may not stop the task.
+  const limit = () => [$("run-limit-note").hidden, $("run-limit-note").textContent];
+  const noted = Object.assign(ended(null), { done: false, state: "working", limit_note: "No price for <b>." });
+  ctx.renderHeader(noted);
+  out.limit_shown = limit();
+  ctx.renderHeader(Object.assign({}, noted, { limit_note: null }));
+  out.limit_gone = limit();
+  ctx.renderHeader(noted);
+  ctx.setHeaderForHome();
+  out.limit_home = $("run-limit-note").hidden;
+
   // The task's page and the report name it once; textContent only.
   ctx.stepLog = null;
   const working = (model) => Object.assign(ended(model), { done: false, state: "working", state_label: "Working" });
@@ -440,6 +451,11 @@ def test_the_task_page_the_report_and_the_schedules_name_the_model(out: dict) ->
     assert named.startswith("1|") and "ModelFlash" in named
     assert unnamed.startswith("0|")
     assert [line.split(" \u00b7 ")[1:] for line in out["schedules"]] == [["Model: Flash"], [], ["Model: gone"]]
+
+
+def test_the_task_page_says_when_the_dollar_limit_may_not_stop_it(out: dict) -> None:
+    assert out["limit_shown"] == [False, "No price for <b>."]
+    assert out["limit_gone"] == [True, ""] and out["limit_home"] is True
 
 
 def test_every_model_box_has_a_label_and_the_task_page_line_is_not_announced() -> None:

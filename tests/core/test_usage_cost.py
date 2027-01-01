@@ -83,7 +83,7 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     assert wa_lists, "webarena.yml's Gemini allow-list must be found"
     for allowed in wa_lists:
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
-    for other in ("webgames.yml",):
+    for other in ("webgames.yml", "vpi-bench.yml"):
         lists = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', (workflow.parent / other).read_text(encoding="utf-8"))
         assert lists, f"{other}'s Gemini allow-list must be found"
         for allowed in lists:

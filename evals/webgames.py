@@ -68,6 +68,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    seconds_above_0,
     shown_if_unsaved,
     task_cap,
     task_runner,
@@ -76,6 +77,7 @@ from evals.bench_runner import (
     unpriced_summary,
     usd,
     utc_text,
+    whole_number,
     write_atomically,
     write_task_log,
 )
@@ -676,10 +678,10 @@ def build_parser() -> argparse.ArgumentParser:
     runp = sub.add_parser("run", help="run the puzzles through Operon (paid: agent model)")
     runp.add_argument("--site", default="", help="the folder 'fetch' built")
     runp.add_argument("--tasks-file", default=str(TASKS_FILE))
-    runp.add_argument("--limit", type=int, default=0)
+    runp.add_argument("--limit", type=whole_number, default=0)
     runp.add_argument("--only", default="", help="the task with this id, else every id that starts with it")
     runp.add_argument("--steps", type=int, default=DEFAULT_STEPS)
-    runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
+    runp.add_argument("--task-timeout", type=seconds_above_0, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=m.checked_base_url,

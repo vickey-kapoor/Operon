@@ -40,7 +40,7 @@ INPUTS = {
     "waa-bench.yml": {"task", "limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps", "model", "gemini_model", "done_check",
                       "dry_run"},
     "osworld-full-bench.yml": {"part", "resume_run_ids", "limit", "max_cost_usd", "max_minutes", "max_steps", "model",
-                               "gemini_model", "done_check", "exact_task", "dry_run", "machines"},
+                               "gemini_model", "done_check", "exact_task", "dry_run", "machines", "tasks"},
 }
 FULL = "osworld-full-bench.yml"
 NAMES = {"osworld-v2-bench.yml": "Run OSWorld 2.0 test tasks (own VM)",
@@ -376,7 +376,8 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner",
                                 "DONE_PROOF": "done_proof", "EXACT_TASK": "exact_task"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
                      "waa-bench.yml": {"TASK": "task"},
-                     FULL: {"PART": "part", "MAX_MINUTES": "max_minutes", "MACHINES": "machines", "EXACT_TASK": "exact_task"}}[file])
+                     FULL: {"PART": "part", "MAX_MINUTES": "max_minutes", "MACHINES": "machines", "EXACT_TASK": "exact_task",
+                            "TASKS": "tasks"}}[file])
     if file == FULL:
         del expected["ONLY"]
     if file in (OSWORLD, "waa-bench.yml"):
@@ -442,7 +443,7 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
 # The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.
 FULL_GOOD = {"PART": "1/24", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
              "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off", "MACHINES": "1",
-             "EXACT_TASK": "off"}
+             "EXACT_TASK": "off", "TASKS": ""}
 FULL_LIST = json.loads((ROOT / "evals" / "osworld_full.json").read_text(encoding="utf-8"))
 
 
@@ -462,7 +463,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     assert {k: v["default"] for k, v in inputs.items()} == {
         "part": "1/4", "resume_run_ids": "", "limit": "5", "max_cost_usd": "2", "max_minutes": "840",
         "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.5-flash-lite", "done_check": "off",
-        "exact_task": "off", "dry_run": "false", "machines": "1"}
+        "exact_task": "off", "dry_run": "false", "machines": "1", "tasks": ""}
     assert inputs["machines"]["options"] == ["1", "2", "4", "8"]
     cap = inputs["max_cost_usd"]["description"]
     assert "up to N tasks" in cap
@@ -1004,8 +1005,10 @@ def test_the_split_job_runs_on_free_machines_and_only_its_run_step_holds_keys() 
     assert split["permissions"] == {"contents": "read"} and split["timeout-minutes"] == 360
     assert split["strategy"] == {"fail-fast": False, "matrix": "${{ fromJSON(needs.check.outputs.matrix) }}"}
     assert split["name"] == "Run a split part of the OSWorld full list"
-    assert split["env"] == {**bench["env"], "PART": "${{ matrix.part }}", "LIMIT": "${{ matrix.limit }}",
-                            "MAX_COST": "${{ matrix.max_cost_usd }}"}
+    # A chosen list runs with machines 1 only (KAN-698), so only TASKS may be missing here.
+    assert {**split["env"], "TASKS": "${{ inputs.tasks }}"} == {
+        **bench["env"], "PART": "${{ matrix.part }}", "LIMIT": "${{ matrix.limit }}",
+        "MAX_COST": "${{ matrix.max_cost_usd }}"}
     assert split["steps"][0] == bench["steps"][0]
     run = _step(split["steps"], "Run the tasks")
     assert run["env"] == _step(bench["steps"], "Run the tasks")["env"] and run["id"] == "tasks"
@@ -1155,3 +1158,87 @@ def test_no_other_job_may_write_actions(file: str) -> None:
 def test_the_callers_of_osworld_bench_grant_what_its_cancel_job_asks_for(caller: str, job: str) -> None:
     # A called workflow that asks for more than its caller grants ends in startup_failure.
     assert _wf(caller)["jobs"][job]["permissions"] == {"contents": "write", "actions": "write", "id-token": "write"}
+
+
+# KAN-698: a chosen list of tasks instead of a part.
+CHOSEN_24 = ("6f81754e 358aa0a7 bb83cab4 68a25bd4 af23762e 8e116af7 347ef137 dd60633f 3b27600c 185f29bd 7ff48d5b "
+             "d1acdb87 7aeae0e2 9656a811 b8adbc24 c82632a4 f5c13cdd 415ef462 82e3c869 4c26e3f3 12382c62 6a33f9b9 "
+             "9d425400 3299584d")
+CHOSEN_GOOD = {**FULL_GOOD, "PART": "1/4", "TASKS": CHOSEN_24}
+LEFT_STEP = "Check there is a task of this part left to run"
+
+
+def test_a_good_chosen_list_passes_the_free_check() -> None:
+    done = _bash(_full_step("check", "Check the inputs"), **CHOSEN_GOOD)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("odd, said", [
+    ({"TASKS": "6f81754e\n358aa0a7"}, "tasks must be task ids"), ({"TASKS": "6F81754E"}, "tasks must be task ids"),
+    ({"TASKS": "6f81754e,358aa0a7"}, "tasks must be task ids"), ({"TASKS": "$(id)"}, "tasks must be task ids"),
+    ({"TASKS": "::warning::x"}, "tasks must be task ids"), ({"PART": "2/4"}, "leave part at 1/4"),
+    ({"PART": "1/1"}, "leave part at 1/4"), ({"MACHINES": "2"}, "machines"), ({"LIMIT": "5"}, "must be set to 0"),
+    ({"LIMIT": "00"}, "must be set to 0"),
+])
+def test_a_bad_chosen_list_setting_is_refused_by_the_free_check(odd: dict[str, str], said: str) -> None:
+    env = {**CHOSEN_GOOD, **odd}
+    done = _bash(_full_step("check", "Check the inputs"), **env)
+    assert done.returncode != 0 and "::error::" in done.stdout and said in done.stdout, (done.stdout, done.stderr)
+    assert env["TASKS"] not in done.stdout
+
+
+def _left_of_the_chosen(tmp_path: Path, tasks: str) -> subprocess.CompletedProcess[str]:
+    return _bash(_full_step("check", LEFT_STEP), **{**CHOSEN_GOOD, "TASKS": tasks}, RUNNER_TEMP=str(tmp_path / "check"),
+                 PATH=f"{Path(sys.executable).parent}:/usr/bin:/bin")
+
+
+def test_the_free_check_prints_the_chosen_tasks_and_fails_on_a_bad_id(tmp_path: Path) -> None:
+    done = _left_of_the_chosen(tmp_path, CHOSEN_24)
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    assert lines[-1] == "24 of 24 chosen tasks to run" and len(lines) == 25
+    assert {line.split()[1][:8] for line in lines[:-1]} == set(CHOSEN_24.split())
+    bad = _left_of_the_chosen(tmp_path, f"{CHOSEN_24} 00000000")
+    assert bad.returncode != 0 and "00000000 is not in the list" in bad.stderr
+
+
+def test_a_chosen_lists_earlier_report_keeps_the_list_through_earlier(tmp_path: Path) -> None:
+    ids = [t["id"] for t in osworld_full.choose_tasks(FULL_LIST["tasks"], CHOSEN_24)]
+    rows = [i for i, t in enumerate(FULL_LIST["tasks"]) if t["id"] in ids[:4]]
+    done, data = _fetch(tmp_path, _earlier(tmp_path, rows, chosen_tasks=ids))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _unpack(data, tmp_path / "check").returncode == 0
+    (saved,) = (tmp_path / "check" / "resume").iterdir()
+    assert json.loads(saved.read_text(encoding="utf-8"))["chosen_tasks"] == ids
+    left = _left_of_the_chosen(tmp_path, CHOSEN_24)
+    assert left.returncode == 0, left.stdout + left.stderr
+    assert left.stdout.splitlines()[-1] == "20 of 24 chosen tasks to run"
+
+
+@pytest.mark.parametrize("tasks", [CHOSEN_24, ""])
+def test_the_bench_step_passes_the_chosen_list_instead_of_the_part(tmp_path: Path, tasks: str) -> None:
+    home, work, args, up = tmp_path / "home", tmp_path / "work", tmp_path / "args", tmp_path / "uptime"
+    _script(home / "osw-venv" / "bin", "python", f'printf "%s\\n" "$@" > "{args}"')
+    work.mkdir()
+    up.write_text("600.0 1.0\n", encoding="utf-8")
+    env = {**CHOSEN_GOOD, "TASKS": tasks, "RESUME": "", "HOME": str(home), "RUNNER_TEMP": str(tmp_path),
+           "UPTIME_FILE": str(up), "PATH": "/usr/bin:/bin"}
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    done = subprocess.run(["bash", "-e", "-c", _full_step("bench", "Run the tasks")], env=env, cwd=work,
+                          capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    said = args.read_text(encoding="utf-8").splitlines()
+    assert "--limit" not in said
+    if tasks:
+        assert f"--tasks={tasks}" in said and "--part" not in said
+    else:
+        assert said[said.index("--part") + 1] == "1/4" and not any(a.startswith("--tasks") for a in said)
+
+
+@pytest.mark.parametrize("tasks, title", [(CHOSEN_24, "chosen tasks"), ("", "part 1/4")])
+def test_the_summary_names_what_ran(tmp_path: Path, tasks: str, title: str) -> None:
+    summary = tmp_path / "summary"
+    done = _bash(_full_step("bench", "Summary"), PART="1/4", TASKS=tasks, GITHUB_STEP_SUMMARY=str(summary))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert summary.read_text(encoding="utf-8").startswith(f"### OSWorld full list, {title}\n")

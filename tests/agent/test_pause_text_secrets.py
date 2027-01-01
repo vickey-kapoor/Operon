@@ -186,7 +186,7 @@ def test_a_redirect_after_the_approval_asks_again_without_the_typed_secret(
     executor.current_url_for_run = lambda _run_id: None
     action = _type(f"{{{{secret:pw}}}} {VALUE}")
     loop._scratch("r").secret_site_approved = "a.example"
-    loop._scratch("r").approved_gate_action = (loop._gate_fingerprint(action), frozenset({"trust"}))
+    loop._scratch("r").approved_gate_action = (loop._approval_key("r", action), frozenset({"trust"}))
 
     text = loop._pre_execution_gate_text(
         SimpleNamespace(action=action, rationale="", confidence=0.9),
@@ -239,4 +239,5 @@ async def test_after_a_restart_a_yes_covers_the_same_action_once_and_no_other(
     assert await approve_then_step(_type("login as someone else")) == []
     await bg_writer.flush()
     (tmp_path / run_id / "state.json").write_text(before, encoding="utf-8")
-    assert [a.text for a in await approve_then_step(_type())] == [f"login {VALUE}"]
+    # An older version did not save where the action was, so its yes is asked for once more (KAN-663).
+    assert [a.text for a in await approve_then_step(_type())] == ([] if raw else [f"login {VALUE}"])

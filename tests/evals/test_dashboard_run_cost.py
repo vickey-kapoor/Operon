@@ -72,13 +72,13 @@ def test_an_unknown_part_is_never_zero() -> None:
 def test_modes_without_a_vm_cost_nothing_there_and_the_mind2web_grader_is_unknown() -> None:
     found = _run(SETUP + """
     costs();
-    const all_ = ["grounding", "mind2web", "webarena", "webgames"].map((m) => bare(m, m, 9));
+    const all_ = ["grounding", "mind2web", "webarena", "webgames", "vpibench"].map((m) => bare(m, m, 9));
     state.vmRuns = all_;
     const judged = bare("j", "browser", 9, { judge_cost_usd: 0.2 });
     const unjudged = { ...bare("u", "browser", 9), judge_model: "gemini-x" };
     out([all_.map((r) => [runCost(r).vm, runCost(r).other]), runCost(judged).other, runCost(unjudged).other,
          runCost(bare("n", "browser", 9)).other]);""")
-    assert found == [[[0, 0], [0, None], [0, 0], [0, 0]], 0.2, None, 0]
+    assert found == [[[0, 0], [0, None], [0, 0], [0, 0], [0, 0]], 0.2, None, 0]
 
 
 def test_a_recorded_mind2web_grader_cost_shows_and_a_free_grading_is_zero() -> None:

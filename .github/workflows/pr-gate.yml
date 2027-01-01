@@ -29,6 +29,7 @@
 # them when the head's own pull_request run of ci.yml is queued, running or passed (a person's push).
 # A dropped reply (KAN-678) does not skip what follows: an unanswered update-branch waits for the new head as a good one
 # does, a failed start still sends the others and ends that job red, and a later sweep adds a missing trial label.
+# A merge GitHub showed late is finished by a later sweep: branch delete, auto-merged label, tests on main (KAN-697).
 name: Label and merge PRs
 
 on:
@@ -213,6 +214,32 @@ jobs:
           # Open, non-draft PRs labelled low-risk or risky; needs-vickey is never listed (and merge-ready refuses it anyway).
           gh_retry gh pr list --repo "$REPO" --state open --draft=false --label low-risk --limit 100 --json number --jq '.[].number' > "$work/prs"
           gh_retry gh pr list --repo "$REPO" --state open --draft=false --label risky --limit 100 --json number --jq '.[].number' >> "$work/prs"
+          # KAN-697: a merge GitHub showed only after its sweep stopped looking got no label, no branch delete and no
+          # tests on main. Finish it here. The label goes last, so a sweep cut off half-way is finished by the next one.
+          cutoff=$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          : > "$work/late"
+          if ! { gh api "repos/$REPO/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" > "$work/closed.json" &&
+            [ -s "$work/closed.json" ] &&
+            jq -r --arg c "$cutoff" '.[] | select((.merged_at // "") >= $c
+                and any(.labels[]?; .name == "low-risk" or .name == "risky")
+                and (any(.labels[]?; .name == "auto-merged") | not)) | .number' "$work/closed.json" > "$work/late"; }; then
+            echo "::warning::could not read the closed PRs, so an earlier merge may not be finished"
+            : > "$work/late"
+          fi
+          while read -r n; do
+            [ -n "$n" ] || continue
+            f="$work/late-$n.json"
+            if ! { gh api "repos/$REPO/pulls/$n" > "$f" < /dev/null && [ -s "$f" ] &&
+              jq -e '(.merged | type) == "boolean"' "$f" > /dev/null; }; then
+              echo "::warning::PR $n: could not read the closed PR, so an earlier merge may not be finished"
+              continue
+            fi
+            jq -e '.merged == true and .merged_by.login == "github-actions[bot]"' "$f" > /dev/null || continue
+            merged=1
+            timeout 60 python3 scripts/pr_gate.py delete-branch --pr "$f" < /dev/null || echo "::warning::PR $n: merged, but its branch may not have been deleted"
+            gh pr edit "$n" --repo "$REPO" --add-label auto-merged < /dev/null || echo "::warning::PR $n: merged, but adding the auto-merged label failed"
+            echo "PR $n: finished an earlier merge"
+          done < "$work/late"
           while read -r n; do
             [ -n "$n" ] || continue
             d="$work/$n"
@@ -376,7 +403,7 @@ jobs:
                   merged)
                     landed=1
                     echo "PR $n: the merge reply was lost, but GitHub shows the gate merged it" ;;
-                  open) echo "::warning::PR $n: merge refused (head moved or branch rules); next sweep retries" ;;
+                  open) echo "::warning::PR $n: merge refused (head moved or branch rules); next sweep retries, and a merge GitHub shows later is finished by a later sweep" ;;
                   *)
                     # Start the tests on main to be safe (free, and skipped when already covered). No label, no delete.
                     merged=1

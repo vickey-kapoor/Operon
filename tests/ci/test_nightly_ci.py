@@ -140,11 +140,12 @@ case "$*" in
   "api repos/"*) printf '%s\\n' "$STUB_MAIN_SHA" ;;
   "issue list"*) printf '%s' "$STUB_OPEN" ;;
   "label create"*) exit "${STUB_LABEL_RC:-0}" ;;
+  "issue close"*) [ "$3" != "${STUB_LOSE_CLOSE:-}" ] || exit 1 ;;
 esac
 """
 
 
-def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = "", **extra: str) -> list[str]:
+def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = "", rc: int = 0, **extra: str) -> list[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     gh = bin_dir / "gh"
@@ -168,8 +169,9 @@ def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = 
     }
     # Only the failure-issue step: the free score steps (KAN-247) run on a schedule only and have their own tests.
     script = "\n".join(s.get("run", "") for s in REPORT["steps"] if "if" not in s)
-    done = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=True, timeout=30,
+    done = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=False, timeout=30,
                           capture_output=True, text=True)
+    assert done.returncode == rc, done.stderr
     (tmp_path / "stdout.txt").write_text(done.stdout, encoding="utf-8")
     return log.read_text(encoding="utf-8").splitlines()
 
@@ -188,6 +190,14 @@ def test_green_run_on_mains_head_closes_the_open_issue(tmp_path: Path) -> None:
     calls = _run_report(tmp_path, "success success", main_sha="abc123", open_issues="7\n")
     assert any(c.startswith("issue close 7") for c in calls)
     assert not any(c.startswith(("issue create", "issue comment")) for c in calls)
+
+
+@needs_bash
+def test_a_lost_close_reply_still_closes_the_other_issues_and_ends_red(tmp_path: Path) -> None:
+    calls = _run_report(tmp_path, "success success", main_sha="abc123", open_issues="7\n8\n", rc=1,
+                        STUB_LOSE_CLOSE="7")
+    assert [c.split()[2] for c in calls if c.startswith("issue close")] == ["7", "8"]
+    assert "::warning::Closing issue 7 failed" in (tmp_path / "stdout.txt").read_text(encoding="utf-8")
 
 
 @needs_bash
@@ -235,7 +245,8 @@ def test_free_score_steps_run_on_a_schedule_only_and_never_fail_the_report() -> 
     for step in FREE_STEPS:
         # Only the comment is also limited to the first attempt: a re-run failed job re-runs this job.
         once = " && github.run_attempt == 1" if "gh issue comment" in step.get("run", "") else ""
-        assert step["if"] == "github.event_name == 'schedule'" + once, step["name"]
+        # KAN-697: !cancelled(), so a failed issue step does not skip them.
+        assert step["if"] == "github.event_name == 'schedule' && !cancelled()" + once, step["name"]
         assert step["continue-on-error"] is True, step["name"]
     assert "if" not in REPORT["steps"][0]  # the failure issue step still runs on every report
 

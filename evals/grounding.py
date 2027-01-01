@@ -80,6 +80,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_words,
     merge_usage,
+    message_text,
     require_price,
     run_prices,
     task_timing,
@@ -635,7 +636,7 @@ async def run_samples(
             try:
                 image = await asyncio.to_thread(dataset.image, sample)
             except Exception as exc:
-                print(f"  {sample.id}: could not fetch the screenshot: {exc}", file=sys.stderr)
+                print(f"  {sample.id}: could not fetch the screenshot: {message_text(exc)}", file=sys.stderr)
                 continue
             result = await run_sample(sample, image, make_backend, work_dir)
             results.append(result)
@@ -770,7 +771,7 @@ def season_for(args: argparse.Namespace):
             sys.exit(f"season {args.season} has no grounding suite")
         run = check(manifest, suite)
     except (SeasonError, SuiteMismatchError) as exc:
-        sys.exit(str(exc))
+        sys.exit(message_text(exc))
     config = manifest["suites"][suite]["config"]
     if args.set and sorted(args.set) != sorted(config["sets"]) or args.per_set not in (DEFAULT_PER_SET, config["per_set"]):
         sys.exit("--season fixes the sets and samples per set: drop --set / --per-set")

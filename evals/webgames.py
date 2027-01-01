@@ -56,6 +56,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    message_text,
     parse_run_id,
     print_saved,
     record_stopped_task,
@@ -236,7 +237,7 @@ def _fetch_source(folder: Path, run: Callable[..., subprocess.CompletedProcess])
             busy = stalled or (FETCH_BUSY.search(str(error)) and not FETCH_FINAL.search(str(error)))
             if wait is None or not busy or time.monotonic() + wait >= deadline:
                 raise
-            print(f"{error}; trying again in {wait:.0f} s", file=sys.stderr)
+            print(f"{message_text(error)}; trying again in {wait:.0f} s", file=sys.stderr)
             time.sleep(wait)
     raise AssertionError("unreachable: the last try returns or raises")
 
@@ -567,11 +568,11 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         try:
             cap = usd(os.environ.get("MAX_RUN_COST_USD") or str(DEFAULT_CAP_USD))
         except argparse.ArgumentTypeError as exc:
-            parser.error(f"MAX_RUN_COST_USD {exc}. Nothing ran.")
+            parser.error(f"MAX_RUN_COST_USD {message_text(exc)}. Nothing ran.")
     try:
         passwords = load_site(Path(args.site))
     except (WebGamesError, OSError, ValueError, KeyError) as exc:
-        parser.error(f"{exc}. Nothing ran.")
+        parser.error(f"{message_text(exc)}. Nothing ran.")
     missing = [t["task_id"] for t in tasks if not passwords.get(t["task_id"])]
     if missing:
         parser.error(f"the site's task file has no password for: {', '.join(missing)}. Nothing ran.")
@@ -648,7 +649,7 @@ def cmd_fetch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         fetch_site(Path(args.site))
     except (WebGamesError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {message_text(exc)}", file=sys.stderr)
         return 2
     print(f"built the WebGames page in {args.site}")
     return 0

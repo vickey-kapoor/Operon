@@ -24,6 +24,7 @@ from evals.bench_runner import (
     STOPPED_NOTE,
     _run_folders,
     cost_text,
+    error_text,
     is_unpriced,
     print_saved,
     run_prices,
@@ -83,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             line = keep_cost(note)
         except Exception as exc:  # this must never fail the job: the report is uploaded next
-            print(f"::warning::The cost of a task that was cut off could not be added: {type(exc).__name__}: {exc}")
+            print(f"::warning::The cost of a task that was cut off could not be added: {error_text(exc, sys.maxsize)}")
             continue
         if line:
             print(line)

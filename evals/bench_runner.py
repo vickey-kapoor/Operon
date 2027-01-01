@@ -84,7 +84,7 @@ NO_MODEL_CALL = "No model call"
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 # KAN-572: no lesson is written or read, so one task never helps or misleads the next.
 # KAN-417: nor does a task go to Vertex AI (the shell's Google project and credentials), or take the shell's change
-# note, batch hint, loop flag or screenshot limit (other switches are still inherited: KAN-638).
+# note, batch hint, loop flag or screenshot limit.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
@@ -128,13 +128,30 @@ SHARED_SETTINGS: dict[str, str] = {
     # action and makes no model call.
     "OPERON_FRESH_LOOK": "watch",
     "OPERON_KEEP_SCREENSHOTS": "0",
+    # KAN-638: nor the thinking levels, zoom or the other model settings: each is Operon's own default.
+    "OPERON_DESKTOP_THINKING": "low",
+    "OPERON_BROWSER_THINKING": "low",
+    "OPERON_ZOOM": "dense",
+    "OPERON_ZOOM_MIN_SIDE": "2000",
+    "OPERON_ZOOM_FACTOR": "2.0",
+    "OPERON_CLAUDE_ZOOM": "off",
+    "OPERON_SMART_CAPTURE": "off",
+    "OPERON_GEMINI_SAFETY": "default",
+    "OPERON_SETTLE_DETECT": "off",
+    "OPERON_CLICK_TEXT": "off",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
 _KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_ROOTS": ""},
                                              # KAN-356: benchmarks and dry runs serve sites on 127.0.0.1
                                              # (Mind2Web, on public sites, turns it off again).
-                                             "browser": {"OPERON_BROWSER_ALLOW_PRIVATE": "true"}}
+                                             "browser": {"OPERON_BROWSER_ALLOW_PRIVATE": "true",
+                                                         "BROWSER_WIDTH": "1920", "BROWSER_HEIGHT": "1080"}}
+
+
+def use_shared_settings() -> None:
+    """``SHARED_SETTINGS`` for a runner that calls the model in its own process (KAN-638)."""
+    os.environ.update(SHARED_SETTINGS)
 
 
 # Saved and printed error texts (KAN-504): the masker matches whole values, so the text is masked before it is cut.

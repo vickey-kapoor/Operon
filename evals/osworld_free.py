@@ -227,7 +227,7 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
                 wait: Callable[..., bool] = wait_for_desktop, clock: Callable[[], float] = time.monotonic,
                 sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
     """One attempt: fresh desktop, replay, settle, OSWorld's evaluator. Never raises, even for an unreadable
-    recording. The baseline is ``expected_score`` (KAN-252, in the recording or its ``osworld`` block) when
+    recording. A result with no steps means nothing was replayed: an error, never judged by score (KAN-667). The baseline is ``expected_score`` (KAN-252, in the recording or its ``osworld`` block) when
     there is one, else the score the paid run earned."""
     row: dict[str, Any] = {"task": recording.stem, "recorded_score": 0.0, "score": 0.0, "matched_steps": 0,
                            "total_steps": 0, "model_view_changes": None, "verdict": "diverged", "seconds": 0}
@@ -246,7 +246,10 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
         row["score"] = float(env.evaluate())
         row.update(matched_steps=result.get("matched_steps", 0), total_steps=result.get("total_steps", 0),
                    model_view_changes=result.get("model_view_changes"), message=result.get("message", ""))
-        row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
+        if row["total_steps"]:
+            row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
+        else:
+            row["error"] = row["message"] or "the replay gave no result"
     except Exception as exc:  # one task must not stop the others
         row["error"] = error_text(exc)
     row["seconds"] = round(clock() - started)

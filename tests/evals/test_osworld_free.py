@@ -358,6 +358,41 @@ def test_kan_667_a_budget_stop_warns_and_keeps_the_exit_code(tmp_path: Path, cap
     assert "::warning::Time budget used: 1 of 3 tasks replayed" in capsys.readouterr().out.splitlines()
 
 
+_CANNOT = {"ok": False, "matched_steps": 0, "total_steps": 0, "message": "cannot replay osw_a.json: bad"}
+
+
+def _main_over(tmp_path: Path, env: _Env, run) -> int:
+    return osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                             replay_fn=lambda *a, **k: _replay(tmp_path, env, run))
+
+
+@pytest.mark.parametrize("broken", ["hangs", "cannot replay"])
+def test_kan_667_a_task_that_was_not_replayed_fails_even_when_saved_at_zero(tmp_path: Path, monkeypatch, capsys,
+                                                                            broken: str) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_a", 0.0)
+    _recording(tmp_path / "rec", "osw_b", 0.0)
+
+    def run(args, **kw):
+        if not args[4].endswith("osw_a.json"):
+            reply = _play_ok()
+        elif broken == "hangs":
+            raise subprocess.TimeoutExpired(args, 1)
+        else:
+            reply = _CANNOT
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(reply) + "\n", stderr="")
+
+    assert _main_over(tmp_path, _Env(0.0, 0.0, 0.0), run) == 1
+    assert "::error::Could not replay: osw_a" in capsys.readouterr().out.splitlines()
+
+
+def test_kan_667_a_real_diverged_row_saved_at_zero_stays_green(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_a", 0.0)
+    assert _main_over(tmp_path, _Env(0.0), _play_run(_play_ok(1, False))) == 0
+    assert '{"diverged": 1}' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(("verdicts", "code"), [
     (["same", "worse", "worse"], 1),
     (["same", "better", "diverged"], 0),

@@ -409,7 +409,7 @@ _LONG_SHELL = "echo " + "a" * 120 + "; rm -rf /tmp/x"
     ("action", "line"),
     [
         (AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4, press_enter=True), "type text 'hi' at (3, 4) and press Enter"),
-        (AgentAction(action_type=ActionType.TYPE, text="a\n; click", x=3, y=4), "type text 'a\\n; click' at (3, 4)"),
+        (AgentAction(action_type=ActionType.TYPE, text="a\n; click", x=3, y=4), "type text 'a\\n; click' at (3, 4) and press Enter"),
         (AgentAction(action_type=ActionType.TYPE, text="b" * 507, x=3, y=4), f"type text '{'b' * 500}… (7 more characters)' at (3, 4)"),
         (AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40), "drag at (1, 2) to (30, 40)"),
         (AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=300), "scroll up 300 at (1, 2)"),

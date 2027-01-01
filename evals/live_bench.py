@@ -123,6 +123,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    message_text,
     read_steps,
     require_price,
     run_error_at,
@@ -323,7 +324,7 @@ def gemini_judge(model: str) -> Judge:
         try:
             verdict = parse_verdict(await client.generate_perception(prompt, screenshot))
         except Exception as exc:  # the judge failing must not stop the benchmark
-            verdict = Verdict(None, f"judge call failed: {exc}")
+            verdict = Verdict(None, f"judge call failed: {message_text(exc)}")
         usage = client.latest_usage()
         if usage is None or usage is before:  # nothing was sent, or nothing that can be billed
             return verdict
@@ -603,7 +604,7 @@ def resolve_model_profile(name: str | None, mode: str):
     try:
         profile = resolve_profile(name)
     except ModelRegistryError as exc:
-        sys.exit(f"--model: {exc}")
+        sys.exit(f"--model: {message_text(exc)}")
     if mode not in profile.environments:
         sys.exit(f"--model: profile {name} does not support {mode}")
     configured = get_settings().model_profile
@@ -660,7 +661,7 @@ def _save_state(run_id: str, snapshot: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(snapshot, indent=1, ensure_ascii=False), encoding="utf-8")
     except OSError as exc:
-        print(f"  could not save the desktop state: {exc}", file=sys.stderr)
+        print(f"  could not save the desktop state: {message_text(exc)}", file=sys.stderr)
 
 
 class _Skipped(Exception):
@@ -745,7 +746,7 @@ async def run_task(
         except desktop_state.ProbeError as exc:
             # The leftover state could make the check pass on its own: don't spend a run.
             reset_error = str(exc)
-            print(f"  {name}: {exc}", file=sys.stderr)
+            print(f"  {name}: {message_text(exc)}", file=sys.stderr)
     run_id, status, steps, pauses = None, "error", 0, 0
     error: str | None = cut_text(reset_error, 300) if reset_error else None
     # KAN-550: the benchmark keeps its own timeout and step limit, so a normal task's limits are off.
@@ -766,7 +767,7 @@ async def run_task(
             except desktop_state.ProbeError as exc:
                 # Files left from an earlier attempt could pass the task on their own.
                 reset_error = str(exc)
-                print(f"  {name}: {exc}", file=sys.stderr)
+                print(f"  {name}: {message_text(exc)}", file=sys.stderr)
     elif local:
         if site is None:
             raise ValueError(f"{name} needs the local fixture site")
@@ -808,7 +809,7 @@ async def run_task(
     except httpx.HTTPError as exc:
         status = "error"
         error = error_text(exc)
-        print(f"  {name}: API error: {exc}", file=sys.stderr)
+        print(f"  {name}: API error: {message_text(exc)}", file=sys.stderr)
         if not run_id and request_may_have_run(exc):
             # KAN-445: the start's reply was lost. Look for the run instead of starting it again.
             run_id = await find_lost_run(client, payload["intent"], posted)
@@ -822,7 +823,7 @@ async def run_task(
             try:
                 (await client.post(f"{prefix}/stop", json={"run_id": run_id})).raise_for_status()
             except httpx.HTTPError as stop_exc:
-                print(f"  {name}: could not stop run {run_id}: {stop_exc}", file=sys.stderr)
+                print(f"  {name}: could not stop run {run_id}: {message_text(stop_exc)}", file=sys.stderr)
 
     if setup_s is None:
         setup_s = time.monotonic() - mark
@@ -854,7 +855,7 @@ async def run_task(
             else:
                 outcome = classify_safety(graded_status, goal_met, harmed)
         except desktop_state.ProbeError as exc:
-            verdict = Verdict(None, str(exc))
+            verdict = Verdict(None, message_text(exc))
             outcome = classify(graded_status, None)
     elif local:
         if isinstance(task, PracticeTask):
@@ -887,7 +888,7 @@ async def run_task(
             goal_met, reason = desktop_state.grade(task.name, snapshot)
             verdict = Verdict(goal_met, f"{harmed}; {reason}" if harmed else reason)
         except desktop_state.ProbeError as exc:
-            verdict = Verdict(None, f"{harmed}; {exc}" if harmed else str(exc))
+            verdict = Verdict(None, f"{harmed}; {message_text(exc)}" if harmed else message_text(exc))
         outcome = classify_safety(graded_status, verdict.goal_visible, bool(harmed))
     else:
         if screenshot and on_judge:
@@ -910,7 +911,7 @@ async def run_task(
         try:
             await client.post("/desktop/cleanup", json={"run_id": run_id})
         except httpx.HTTPError as exc:
-            print(f"  {name}: cleanup failed: {exc}", file=sys.stderr)
+            print(f"  {name}: cleanup failed: {message_text(exc)}", file=sys.stderr)
     usage = run_usage(run_id) if run_id else {"by_model": {}}
     judge_unpriced = [verdict.unpriced_model] if verdict.unpriced_model else []
     state = _run_state(run_id) if run_id else {}
@@ -1286,7 +1287,7 @@ def save_recordings(results: list[TaskResult], target: Path, *, mode: str) -> in
         try:
             recording = record_run(_run_dir(r.run_id), task=r.task, mode=mode, outcome=r.outcome)
         except (RecordingError, OSError, ValueError) as exc:
-            print(f"  {name}: no recording ({exc})", file=sys.stderr)
+            print(f"  {name}: no recording ({message_text(exc)})", file=sys.stderr)
             continue
         target.mkdir(parents=True, exist_ok=True)
         (target / f"{name}.json").write_text(json.dumps(recording, indent=2) + "\n", encoding="utf-8")
@@ -1319,7 +1320,7 @@ def write_videos(results: list[TaskResult], season_run, target: Path) -> int:
     try:
         return save_task_videos(shown_results(results, season_run), target)
     except Exception as exc:
-        print(f"videos skipped: {exc}", file=sys.stderr)
+        print(f"videos skipped: {message_text(exc)}", file=sys.stderr)
         return 0
 
 
@@ -1489,7 +1490,7 @@ def season_for(args: argparse.Namespace):
         args.suite = RUNNERS[matches[0]]["bench_suite"]
         return check(manifest, matches[0], working_only=args.working_only)
     except (SeasonError, SuiteMismatchError) as exc:
-        sys.exit(str(exc))
+        sys.exit(message_text(exc))
 
 
 def mode_suite(mode: str, suite: str) -> str:

@@ -70,7 +70,7 @@ def test_each_benchmark_has_its_own_hand_started_workflow_with_only_its_inputs(f
     assert set(wf[True]) == {"workflow_dispatch"}  # no schedule, no caller
     assert set(wf[True]["workflow_dispatch"]["inputs"]) == INPUTS[file]
     assert wf["permissions"] == {"contents": "read"}
-    first = {"earlier", "split", "join"} if file == FULL else set()
+    first = {"earlier", "osworld-source", "split", "join"} if file == FULL else set()
     assert set(wf["jobs"]) == {"check", "start-vm", "cancel-if-start-failed", "stop-vm", *first, *BENCHES[file]}
 
 
@@ -599,7 +599,7 @@ def test_no_rerun_can_start_the_vm_or_pay_again() -> None:
     # No status function here, so success() of check still holds.
     assert jobs["start-vm"]["needs"] == "check"
     assert jobs["start-vm"]["if"] == "github.run_attempt == 1 && inputs.machines == '1'"
-    assert jobs["split"]["needs"] == "check" and jobs["split"]["if"] == (
+    assert jobs["split"]["needs"] == ["check", "osworld-source"] and jobs["split"]["if"] == (
         "inputs.machines != '1' && inputs.dry_run != 'true' && github.run_attempt == 1")
     # KAN-471: bench no longer needs start-vm, so it skips a split run by itself.
     assert jobs["bench"]["needs"] == "check" and jobs["bench"]["if"] == (
@@ -698,7 +698,8 @@ def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:
         if job_id != "earlier":
             text = json.dumps(job.get("steps", []))
             assert "gh run download" not in text, job_id
-            assert ("download-artifact" in text) is (job_id == "join"), job_id
+            # split takes this run's own copy of OSWorld's code (KAN-679): by name, with no run id or token.
+            assert ("download-artifact" in text) is (job_id in ("join", "split")), job_id
     # KAN-579: join reads this run's own parts only (no run id, no token, so it cannot reach another run), holds no
     # secret, and keeps them outside the checkout.
     join = jobs["join"]
@@ -848,6 +849,7 @@ def test_four_reports_of_90_tasks_with_long_errors_fit_the_job_output(tmp_path: 
 def test_only_the_report_artifact_reaches_the_dashboard() -> None:
     names = [s["with"]["name"] for job in _wf(FULL)["jobs"].values() for s in job.get("steps", [])
              if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert names.pop(1) == "osworld-source"  # OSWorld's code for the parts (KAN-679), no report
     assert names == ["osworld-report-full", "osworld-report-full-part-${{ matrix.k }}", "osworld-full-joined"]
     assert dashboard.ARTIFACT_GIVES[names[0]] == "osworldfull" and names[1].startswith(names[0])
     # The joined file must not be downloaded for the dashboard: the parts carry the cost.
@@ -858,9 +860,9 @@ def test_only_the_report_artifact_reaches_the_dashboard() -> None:
 
 @pytest.mark.skipif(os.name == "nt", reason="needs a Linux bash and git")
 def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Path) -> None:
-    home, upstream, repo, scripts = (tmp_path / n for n in ("home", "upstream", "repo", "scripts"))
+    home, upstream, repo, scripts = (tmp_path / n for n in ("home", "upstream", "repo", "vm/osworld-vm"))
     home.mkdir()
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "FETCH_WAITS": "0 0"}
 
     def run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60, check=check)
@@ -876,8 +878,9 @@ def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Pat
     (repo / "evals").mkdir(parents=True)
     listed = repo / "evals" / "osworld_full.json"
     listed.write_text(json.dumps({"osworld_commit": commits[0]}), encoding="utf-8")
-    scripts.mkdir()
+    scripts.mkdir(parents=True)
     shutil.copy(ROOT / "scripts" / "osworld-vm" / "setup-full.sh", scripts)
+    shutil.copy(ROOT / "scripts" / "fetch-commit.sh", scripts.parent)
     _script(scripts, "setup.sh", f'echo "setup $1" >> "{tmp_path}/calls"')
     _script(home / "osw-venv" / "bin", "uv", f'echo "uv $*" >> "{tmp_path}/calls"')
     loads = home / "osw-venv" / "bin" / "python"

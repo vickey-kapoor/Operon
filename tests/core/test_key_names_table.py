@@ -19,6 +19,7 @@ from operon.core.key_names import (
     KNOWN_KEYS,
     PLAYWRIGHT_KEY_NAMES,
     normalize_key,
+    presses_enter,
 )
 from operon.executor.desktop import _normalize_key_pyautogui as desktop_key
 from tests.core.key_surfaces import snapshot
@@ -103,3 +104,13 @@ def test_every_name_means_the_same_key_on_every_surface() -> None:
             "a surface refuses a name another accepts: add this name to core/key_names.py (KEYS) so all "
             "surfaces map it, or list the allowed difference in this test:\n" + "\n".join(problems)
         )
+
+
+@pytest.mark.parametrize("name", next(("enter", *key.aliases) for key in KEYS if key.canonical == "enter"))
+def test_every_spelling_of_enter_presses_enter(name: str) -> None:
+    assert presses_enter(name) and presses_enter(f"ctrl+{name.upper()}")
+
+
+@pytest.mark.parametrize("key", (None, "", "ctrl+s"))
+def test_other_keys_do_not_press_enter(key: str | None) -> None:
+    assert not presses_enter(key)

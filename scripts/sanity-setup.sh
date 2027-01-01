@@ -9,6 +9,7 @@
 #                     and sanity-build.lock
 #   operon-venv/      Python 3.14 with Operon, the exact versions of uv.lock
 #   docker_vm_data/   OSWorld's desktop image (run evals from $RUNNER_TEMP to use it)
+# OSWORLD_SAVED: a saved copy of OSWorld's code, used before the download (scripts/fetch-commit.sh, KAN-679).
 # SANITY_APP_ONLY=1 stops after operon-venv and its Chromium: the browser tasks run through the app and need no
 # OSWorld, Docker or KVM.
 set -euo pipefail
@@ -48,9 +49,7 @@ lsmod | grep -E '^(ip_tables|iptable_nat)' || { echo "::error::NAT modules did n
 sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 df -h /
 
-git init -q "$osworld"
-git -C "$osworld" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld "$osworld_commit"
-git -C "$osworld" checkout -q FETCH_HEAD
+"$repo/scripts/fetch-commit.sh" https://github.com/xlang-ai/OSWorld "$osworld_commit" "$osworld" ${OSWORLD_SAVED:+"$OSWORLD_SAVED"}
 echo "OSWorld commit: $(git -C "$osworld" rev-parse HEAD)"
 
 uv venv --python 3.11 "$RUNNER_TEMP/osw-venv"

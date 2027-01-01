@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.evals.database_roles import make_role
+
 SCHEMA_SQL = Path(__file__).resolve().parents[2] / "dashboard" / "schema" / "run_reviews.sql"
 
 
@@ -16,10 +18,7 @@ def test_the_run_reviews_schema_applies_twice_and_the_site_may_only_read() -> No
     sql = SCHEMA_SQL.read_text(encoding="utf-8")
     # A role belongs to the whole server and other test files grant to it when it exists, so it is left in place.
     with psycopg.connect(base) as conn:
-        conn.execute(
-            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro') "
-            "THEN CREATE ROLE dashboard_ro; END IF; END $$"
-        )
+        make_role(conn, "dashboard_ro")
         conn.execute("DROP SCHEMA IF EXISTS run_reviews_test CASCADE")
         conn.execute("CREATE SCHEMA run_reviews_test")
     try:

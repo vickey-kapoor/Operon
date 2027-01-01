@@ -48,6 +48,7 @@ on:
       - 'scripts/osworld-vm/setup.sh'
       - 'scripts/osworld-vm/setup-full.sh'
       - 'scripts/osworld-vm/setup-runner.sh'
+      - 'scripts/fetch-commit.sh'
       - 'evals/osworld_full.json'
       - 'infra/gcp/startup.sh'
 
@@ -96,6 +97,7 @@ jobs:
                 scripts/osworld-vm/setup.sh | scripts/osworld-vm/setup-full.sh | evals/osworld_full.json)
                   debian=true runner=true known=true ;;
                 scripts/osworld-vm/setup-runner.sh) runner=true known=true ;;
+                scripts/fetch-commit.sh) probe=true debian=true runner=true known=true ;;
                 infra/gcp/startup.sh) v2_debian=true debian=true known=true ;;
               esac
             done <<<"$files"
@@ -128,6 +130,17 @@ jobs:
       EVENT_NAME: ${{ github.event_name }}
       PROBE_ONLY: ${{ inputs.probe_only }}
     steps:
+      # Before the checkout, so a bad cache cannot overwrite checked-out files (KAN-679).
+      - name: Restore the saved copy of OSWorld's code
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/osworld-source/osworld.pack
+          key: osworld-source-824274da89357f35f0be3d2dcb5c1f568c0ebf80
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -182,9 +195,8 @@ jobs:
       - name: Clone OSWorld at the pinned commit
         run: |
           start=$(date +%s)
-          git init -q "$OSWORLD_REPO"
-          git -C "$OSWORLD_REPO" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld "$OSWORLD_COMMIT"
-          git -C "$OSWORLD_REPO" checkout -q FETCH_HEAD
+          scripts/fetch-commit.sh https://github.com/xlang-ai/OSWorld "$OSWORLD_COMMIT" "$OSWORLD_REPO" \
+            "$RUNNER_TEMP/osworld-source/osworld.pack"
           echo "OSWorld commit: $(git -C "$OSWORLD_REPO" rev-parse HEAD)"
           echo "step seconds: $(( $(date +%s) - start ))"
 
@@ -473,6 +485,15 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Restore the saved copy of OSWorld's code
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/osworld-source/osworld.pack
+          key: osworld-source-61d031b59b60e8fa350181fbcb522d116552a789
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -483,4 +504,6 @@ jobs:
       - name: Set up the runner
         run: scripts/osworld-vm/setup-runner.sh
       - name: Set up OSWorld and Operon
+        env:
+          OSWORLD_SAVED: ${{ runner.temp }}/osworld-source/osworld.pack
         run: scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"

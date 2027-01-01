@@ -174,11 +174,10 @@ def build_prompt(
 
 def _clean(value: str, limit: int) -> str:
     line = one_line(value)
-    # A stored secret with a line break or two spaces no longer matches once it is on one line, so no later mask
-    # would find it: only then is it masked here.
-    masked = masked_for_model(value)
-    if masked != value and masked_for_model(line) == line:
-        line = one_line(masked)
+    # The joined line is kept in the planner's prompts, which are not masked on the way to the model: a stored secret
+    # with a line break or two spaces must be masked before joining whenever joining changes the text.
+    if line != value:
+        line = one_line(masked_for_model(value))
     return safe_cut(line, limit, cut_without_fragment)
 
 

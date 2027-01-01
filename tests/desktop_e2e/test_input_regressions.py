@@ -29,6 +29,7 @@ READY_FILE = "/tmp/inp-ready.json"
 EVENT_LOG = "/tmp/inp-events.log"
 FIXTURE_PATTERN = "python3 /tmp/in[p].py"  # the [p] keeps pkill from matching itself
 SCREEN_W, SCREEN_H = 1280, 800  # OPERON_SCREEN in the guest
+WAIT_LIMIT_S = 15  # for a ready file or for logged events
 
 # A window that appends one line per X11 wheel notch (Button-4 up, Button-5 down) and, in
 # "flat" mode, per left press. In "type" mode, log the entry on Return. Solid grey (equal RGB channels, so the servo sees zero variance) with one big text label.
@@ -94,27 +95,36 @@ def stop_window(desktop) -> None:
     sh(desktop, f"pkill -f '{FIXTURE_PATTERN}'; rm -f {READY_FILE} {EVENT_LOG}")
 
 
-def start_window(desktop, mode: str) -> dict:
-    """Start the fixture window and wait for its ready file (the points to act on, in pixels)."""
-    stop_window(desktop)
-    time.sleep(0.5)
+def write_source(desktop, name: str, source: str) -> None:
     written = subprocess.run(
-        ["docker", "exec", "-i", desktop.container, "sh", "-c", "cat > /tmp/inp.py"],
-        input=WINDOW_SOURCE.encode(), capture_output=True, timeout=30, check=False,
+        ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
+        input=source.encode(), capture_output=True, timeout=30, check=False,
     )
     assert written.returncode == 0, written.stderr.decode(errors="replace")
+
+
+def start_source(desktop, source: str, *args: str) -> dict:
+    """Start a fixture window from ``source`` and wait for its ready file."""
+    write_source(desktop, "inp.py", source)
     started = subprocess.run(
-        ["docker", "exec", "-d", "-e", "DISPLAY=:1", desktop.container, "python3", "/tmp/inp.py", mode],
+        ["docker", "exec", "-d", "-e", "DISPLAY=:1", desktop.container, "python3", "/tmp/inp.py", *args],
         capture_output=True, timeout=30, check=False,
     )
     assert started.returncode == 0, started.stderr.decode(errors="replace")
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + WAIT_LIMIT_S
     while time.monotonic() < deadline:
         proc = sh(desktop, f"cat {READY_FILE}")
         if proc.returncode == 0 and proc.stdout.strip():
             return json.loads(proc.stdout)
         time.sleep(0.3)
     raise AssertionError("the fixture window never wrote its ready file (is tkinter in the image?)")
+
+
+def start_window(desktop, mode: str) -> dict:
+    """Start the fixture window and wait for its ready file (the points to act on, in pixels)."""
+    stop_window(desktop)
+    time.sleep(0.5)
+    return start_source(desktop, WINDOW_SOURCE, mode)
 
 
 def grid(point: list[int]) -> dict:
@@ -134,6 +144,15 @@ def events(desktop) -> list[str]:
     return sh(desktop, f"cat {EVENT_LOG} 2>/dev/null").stdout.split()
 
 
+def settled_events(desktop, count: int) -> list[str]:
+    """The log once it holds ``count`` events (or the limit passed), then a little later to catch extras."""
+    deadline = time.monotonic() + WAIT_LIMIT_S
+    while len(events(desktop)) < count and time.monotonic() < deadline:
+        time.sleep(0.1)
+    time.sleep(0.3)
+    return events(desktop)
+
+
 def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_path):
     """Regression for KAN-171: scroll_at sent the pixel amount as wheel clicks, so a ~300 px scroll
     became 300 notches. 300 px must reach the app as 3 wheel-down events."""
@@ -150,10 +169,34 @@ def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_pa
     assert log == ["wheel-down"] * 3
 
 
+# For the guest windows below: write the ready file only once each (window, x, y) shows that window on the real screen.
+WHEN_SHOWN_SOURCE = '''\
+import os
+import tkinter as tk
+
+
+def when_shown(spots):
+    def shows(window, x, y):
+        try:
+            found = window.winfo_containing(x, y)
+            return found is not None and str(found.winfo_toplevel()) == str(window) and bool(window.winfo_viewable())
+        except KeyError:  # a window Tkinter did not make
+            return False
+
+    def check():
+        if not all(shows(*spot) for spot in spots):
+            spots[0][0].after(50, check)
+            return
+        with open("/tmp/inp-ready.json.tmp", "w") as handle:
+            handle.write("{}")
+        os.replace("/tmp/inp-ready.json.tmp", "/tmp/inp-ready.json")
+
+    spots[0][0].after(50, check)
+'''
+
 # Two windows side by side that log each wheel notch, and a run of a real scroll (the desktop's or OSWorld's) that goes back and
 # forth between them, so each scroll lands on the window that is not active yet.
-TWO_WINDOWS_SOURCE = '''\
-import tkinter as tk
+TWO_WINDOWS_SOURCE = WHEN_SHOWN_SOURCE + '''\
 
 left = tk.Tk()
 left.geometry("400x300+50+150")
@@ -161,6 +204,7 @@ right = tk.Toplevel(left)
 right.geometry("400x300+650+150")
 for window in (left, right):
     window.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("wheel-down\\n"))
+when_shown([(left, 250, 300), (right, 850, 300)])
 left.mainloop()
 '''
 SCROLL_ROUNDS = 60
@@ -183,7 +227,10 @@ counts = []
 for i in range({SCROLL_ROUNDS}):
     open("/tmp/inp-events.log", "w").close()
     turn(*{SCROLL_SPOTS!r}[i % 2])
-    time.sleep(0.2)
+    time.sleep(0.2)  # extra clicks show
+    late = time.monotonic() + 2  # for slow ones; not after a short count, which has failed the test already
+    while min(counts, default=3) >= 3 and len(open("/tmp/inp-events.log").read().split()) < 3 and time.monotonic() < late:
+        time.sleep(0.02)
     counts.append(len(open("/tmp/inp-events.log").read().split()))
 print(json.dumps(counts))
 '''
@@ -195,14 +242,8 @@ def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window, 
     activated the window, so 60 scrolls in a row almost always show it (0.95 ** 60 is 5%).
     KAN-463: the OSWorld command sent them the same way. This is the XFCE desktop, not the OSWorld machine's own."""
     stop_window(desktop)
-    for name, source in (("inp.py", TWO_WINDOWS_SOURCE), ("inp-scroll.py", scroll_source + SCROLL_LOOP)):
-        written = subprocess.run(
-            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
-            input=source.encode(), capture_output=True, timeout=30, check=False,
-        )
-        assert written.returncode == 0, written.stderr.decode(errors="replace")
-    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
-    time.sleep(2)
+    write_source(desktop, "inp-scroll.py", scroll_source + SCROLL_LOOP)
+    start_source(desktop, TWO_WINDOWS_SOURCE)
     ran = subprocess.run(
         ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
          "python", "/tmp/inp-scroll.py"],
@@ -213,8 +254,7 @@ def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window, 
 
 
 # A borderless window over the top-left corner that logs each wheel notch, and one scroll each way at (0, 0).
-CORNER_WINDOW_SOURCE = '''\
-import tkinter as tk
+CORNER_WINDOW_SOURCE = WHEN_SHOWN_SOURCE + '''\
 
 root = tk.Tk()
 root.overrideredirect(True)
@@ -224,6 +264,7 @@ root.attributes("-topmost", True)
 root.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("down\\n"))
 root.bind("<Shift-Button-4>", lambda e: open("/tmp/inp-events.log", "a").write("left\\n"))
 root.bind("<Button-1>", lambda e: open("/tmp/inp-events.log", "a").write("press\\n"))
+when_shown([(root, 0, 0), (root, 100, 100)])
 root.mainloop()
 '''
 CORNER_SCROLLS = '''\
@@ -244,22 +285,15 @@ def test_a_scroll_in_the_top_left_corner_sends_every_click(desktop, window):
     """Regression for KAN-475: pyautogui's emergency stop refused every click after the one that put the pointer
     in the corner."""
     stop_window(desktop)
-    for name, source in (("inp.py", CORNER_WINDOW_SOURCE), ("inp-scroll.py", CORNER_SCROLLS)):
-        written = subprocess.run(
-            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
-            input=source.encode(), capture_output=True, timeout=30, check=False,
-        )
-        assert written.returncode == 0, written.stderr.decode(errors="replace")
-    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
-    time.sleep(2)
+    write_source(desktop, "inp-scroll.py", CORNER_SCROLLS)
+    start_source(desktop, CORNER_WINDOW_SOURCE)
     ran = subprocess.run(
         ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
          "python", "/tmp/inp-scroll.py"],
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert ran.returncode == 0, ran.stderr
-    time.sleep(0.3)
-    assert events(desktop) == ["down"] * 3 + ["left"] * 3
+    assert settled_events(desktop, 6) == ["down"] * 3 + ["left"] * 3
 
 
 # Drags that start and end at (0, 0), then a scroll with nothing moving the pointer away in between.
@@ -282,22 +316,15 @@ def test_a_drag_from_and_to_the_top_left_corner_happens_and_leaves_input_allowed
     """Regression for KAN-494: pyautogui's emergency stop refused a drag that started in the corner, and every
     action after one that left the pointer there."""
     stop_window(desktop)
-    for name, source in (("inp.py", CORNER_WINDOW_SOURCE), ("inp-drag.py", CORNER_DRAGS)):
-        written = subprocess.run(
-            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
-            input=source.encode(), capture_output=True, timeout=30, check=False,
-        )
-        assert written.returncode == 0, written.stderr.decode(errors="replace")
-    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
-    time.sleep(2)
+    write_source(desktop, "inp-drag.py", CORNER_DRAGS)
+    start_source(desktop, CORNER_WINDOW_SOURCE)
     ran = subprocess.run(
         ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
          "python", "/tmp/inp-drag.py"],
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert ran.returncode == 0, ran.stderr
-    time.sleep(0.3)
-    assert events(desktop) == ["press", "press"] + ["down"] * 3
+    assert settled_events(desktop, 5) == ["press", "press"] + ["down"] * 3
 
 
 def _drag_script(start: list[int], end: list[int]) -> list[dict]:

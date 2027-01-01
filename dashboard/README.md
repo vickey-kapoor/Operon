@@ -210,7 +210,8 @@ month):
 - the limits of the other runs whose cost is not known yet;
 - this run's limit.
 
-A run's Gemini calls can be counted twice, by the run and in Google's bill: this is on purpose.
+A run's Gemini calls can be counted twice, by the run and in Google's bill, and so can its machine time: this is on
+purpose.
 
 It does not fit, too, when it cannot tell: no database after three tries, a missing table, no recent Google bill, a
 typed bill that cannot be read, a run of the month with no full cost and no limit on record, or a bad `lost_calls`

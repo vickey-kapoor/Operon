@@ -144,18 +144,27 @@ def billed(run: Mapping[str, Any], days: Mapping[str, set[date]]) -> bool:
         first + timedelta(days=n) in have for n in range((last - first).days + 1))
 
 
-def machine_cost(run: Mapping[str, Any], days: Mapping[str, set[date]]) -> Decimal:
+def machine_cost(run: Mapping[str, Any]) -> Decimal:
+    """What the run's machine cost in full."""
     if not run["recorded"]:
         return GOOGLE_VM_USD if run["google_vm"] else Decimal(0)
     usd = None if run["vm_cost_usd"] is None else cost(run["vm_cost_usd"])
-    if (run["vm"] is None and usd == 0) or billed(run, days):
+    if run["vm"] is None and usd == 0:
         return Decimal(0)
     return GOOGLE_VM_USD if usd is None else usd
 
 
+def unbilled_machine_cost(run: Mapping[str, Any], days: Mapping[str, set[date]]) -> Decimal:
+    """What to add next to the clouds' records: 0 once they hold the run's machine."""
+    return Decimal(0) if run["recorded"] and billed(run, days) else machine_cost(run)
+
+
 def run_sums(runs: list[dict], month: str, days: Mapping[str, set[date]], typed_at: datetime | None,
              now: datetime) -> tuple[Decimal, Decimal, Decimal]:
-    """(the month's settled runs, those of them the typed bill cannot hold, the limits set aside for the others)."""
+    """(the month's settled runs, what to add to the Cost tab's total, the limits set aside for the other runs).
+
+    The Cost tab may show a typed amount in place of the records, so what is added to it takes a machine in full, even
+    one the records hold: counted twice rather than not at all."""
     settled = since_bill = others = Decimal(0)
     for run in runs:
         lost = lost_cost(run)
@@ -173,14 +182,17 @@ def run_sums(runs: list[dict], month: str, days: Mapping[str, set[date]], typed_
             continue
         if model is None and not run["set_aside"]:
             raise Unknown(f"run {run['run_id']} has no full cost and no limit on record")
-        machine = machine_cost(run, days)
+        unbilled = unbilled_machine_cost(run, days)
+        after_bill = typed_at is None or run["finished_at"] is None or run["finished_at"] > typed_at
         if model is None:
             known = cost(run["model_cost_usd"] or 0) + (lost or 0)
-            others += max(cost(run["limit_usd"]), known) + machine
+            others += max(cost(run["limit_usd"]), known) + unbilled
+            if after_bill and of_month == month:
+                since_bill += machine_cost(run) - unbilled  # what ``others`` leaves out
         else:
-            settled += model + machine
-            if typed_at is None or run["finished_at"] is None or run["finished_at"] > typed_at:
-                since_bill += model + machine
+            settled += model + unbilled
+            if after_bill:
+                since_bill += model + machine_cost(run)
     return settled, since_bill, others
 
 

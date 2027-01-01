@@ -182,17 +182,41 @@ def test_the_machine_counts_until_the_clouds_records_hold_it() -> None:
     vm = {"vm": "operon-osworld (n2-standard-4)", "vm_cost_usd": Decimal("0.75")}
     day = NOW.date() - timedelta(days=5)
     enough = {"google": {day, day + timedelta(2)}}
-    assert mb.machine_cost(run_row(**vm), {}) == Decimal("0.75")
-    assert mb.machine_cost(run_row(**vm, in_cloud=True), {}) == 0
-    assert mb.machine_cost(run_row(**vm), enough) == 0
-    assert mb.machine_cost(run_row(**vm), {"google": {day, day + timedelta(1)}}) == Decimal("0.75")
-    assert mb.machine_cost(run_row(**vm), {"google": {day + timedelta(2)}}) == Decimal("0.75")
-    assert mb.machine_cost(run_row(**vm), {"azure": enough["google"]}) == Decimal("0.75")
-    assert mb.machine_cost(run_row(vm="Azure VM", vm_cost_usd=Decimal(1)), {"azure": enough["google"]}) == 0
-    assert mb.machine_cost(run_row(vm=vm["vm"], vm_cost_usd=None), {}) == mb.GOOGLE_VM_USD
-    assert mb.machine_cost(run_row(), {}) == 0
-    assert mb.machine_cost(run_row(recorded=False, google_vm=True), {}) == mb.GOOGLE_VM_USD
-    assert mb.machine_cost(run_row(recorded=False, google_vm=False), {}) == 0
+    assert mb.unbilled_machine_cost(run_row(**vm), {}) == Decimal("0.75")
+    assert mb.unbilled_machine_cost(run_row(**vm, in_cloud=True), {}) == 0
+    assert mb.unbilled_machine_cost(run_row(**vm), enough) == 0
+    assert mb.unbilled_machine_cost(run_row(**vm), {"google": {day, day + timedelta(1)}}) == Decimal("0.75")
+    assert mb.unbilled_machine_cost(run_row(**vm), {"google": {day + timedelta(2)}}) == Decimal("0.75")
+    assert mb.unbilled_machine_cost(run_row(**vm), {"azure": enough["google"]}) == Decimal("0.75")
+    assert mb.unbilled_machine_cost(run_row(vm="Azure VM", vm_cost_usd=Decimal(1)), {"azure": enough["google"]}) == 0
+    assert mb.unbilled_machine_cost(run_row(vm=vm["vm"], vm_cost_usd=None), {}) == mb.GOOGLE_VM_USD
+    assert mb.unbilled_machine_cost(run_row(), {}) == 0
+    assert mb.unbilled_machine_cost(run_row(recorded=False, google_vm=True), {}) == mb.GOOGLE_VM_USD
+    assert mb.unbilled_machine_cost(run_row(recorded=False, google_vm=False), {}) == 0
+    # In full, whatever the records hold.
+    assert mb.machine_cost(run_row(**vm, in_cloud=True)) == Decimal("0.75")
+    assert mb.machine_cost(run_row(vm=vm["vm"], vm_cost_usd=None, in_cloud=True)) == mb.GOOGLE_VM_USD
+    assert mb.machine_cost(run_row(in_cloud=True)) == 0
+
+
+def test_what_is_added_to_the_cost_tab_takes_a_machine_the_records_hold() -> None:
+    vm = {"vm": "operon-osworld (n2-standard-4)", "vm_cost_usd": Decimal(2)}
+    gap = {"model_cost_gaps": ["cells_without_report"]}
+    before = NOW - timedelta(days=10)  # the bill was typed before the run ended
+
+    def all_three(run: dict, typed_at: datetime | None = before) -> tuple[Decimal, Decimal, Decimal]:
+        return mb.run_sums([run], "2026-12", {}, typed_at, NOW)
+
+    # (the records' side, added to the Cost tab, set aside)
+    assert all_three(run_row(**vm, in_cloud=True)) == (4, 6, 0)
+    assert all_three(run_row(**vm, in_cloud=True), None) == (4, 6, 0)
+    assert all_three(run_row(**vm)) == (6, 6, 0)
+    assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True)) == (0, 2, 30)
+    assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True), None) == (0, 2, 30)
+    assert all_three(run_row(**aside(), **vm, **gap)) == (0, 0, 32)
+    assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True), NOW) == (0, 0, 30)  # over before it was typed
+    # An earlier month's run is not added to this month's bill.
+    assert all_three(run_row(**aside(month="2026-11"), **vm, conclusion=None, in_cloud=True)) == (0, 0, 30)
 
 
 def test_an_earlier_months_run_that_may_still_be_going_counts() -> None:
@@ -452,8 +476,21 @@ def test_cloud_cost_and_a_runs_vm(capsys, db: Db) -> None:
     assert not db.ask(capsys, "98.01")
     db("INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (7, 1.5, now())")
     db.cloud(date(2026, 12, 21), 1.5, sku="N2 Instance Core", grain="hour")
-    assert db.ask(capsys, "98.5")
-    assert not db.ask(capsys, "98.51")
+    # The records' side has 1.5, once. The Cost tab's side has it and the run's machine in full: twice, on purpose.
+    assert db.ask(capsys, "96.5")
+    assert not db.ask(capsys, "96.51")
+    assert db.last()[3]["used"] == "3.50"
+
+
+def test_a_hole_in_the_records_does_not_lose_a_later_runs_machine(capsys, db: Db) -> None:
+    db.typed(0, items=[{"group": "Cloud", "item": "Google Cloud", "usd": 70, "counted": True}])
+    db.cloud(date(2026, 12, 21), 2, sku="N2 Instance Core", grain="hour")  # most days are missing: 70 stays
+    db.run(7, model_cost_usd=5, vm="operon-osworld (n2-standard-4)", vm_cost_usd=2,
+           finished_at=datetime(2026, 12, 25, 12, tzinfo=timezone.utc))  # after the bill was typed
+    db("INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (7, 2, now())")
+    assert db.ask(capsys, "23")
+    assert Decimal(db.last()[3]["used"]) == 77
+    assert not db.ask(capsys, "23.01")
 
 
 def test_december_26_has_room_for_10_and_not_for_29(capsys, db: Db) -> None:

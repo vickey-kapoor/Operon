@@ -224,15 +224,20 @@ def match_risk_category(text: str, categories: tuple[str, ...]) -> tuple[str, st
     """``(category, phrase)`` for the first enabled category whose phrase appears in the
     short button-like label ``text``, else ``("", "")``. Longer text, labels that start
     with a negation (don't / do not / cancel) and ``_HARMLESS_LABELS`` never match."""
+    return next(_risk_category_matches(text, categories), ("", ""))
+
+
+def _risk_category_matches(text: str, categories: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    """Every ``(category, phrase)`` of ``match_risk_category``, its pick first."""
     lowered = text.lower().strip()
     if not lowered or len(lowered.split()) > _MAX_LABEL_WORDS or _NEGATED_LABEL.match(lowered):
-        return "", ""
+        return
     if " ".join(lowered.split()) in _HARMLESS_LABELS:
-        return "", ""
+        return
     for name, pattern in _CATEGORY_PATTERNS.items():
-        if name in categories and (found := pattern.search(lowered)):
-            return name, found.group(0)
-    return "", ""
+        if name in categories:
+            for found in pattern.finditer(lowered):
+                yield name, found.group(0)
 
 
 # The model's prose (no element list under computer-use backends) is far noisier than a label
@@ -262,17 +267,21 @@ def match_reason_category(reason: str, categories: tuple[str, ...]) -> tuple[str
     """``(category, phrase)`` for the model's stated reason when it names a risky target:
     first a quoted target phrase (judged like a label), else a multi-word risk phrase, else
     an unquoted button name (``_unquoted_category``, KAN-551)."""
+    return next(_reason_category_matches(reason, categories), ("", ""))
+
+
+def _reason_category_matches(reason: str, categories: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    """Every ``(category, phrase)`` of ``match_reason_category``, its pick first."""
     lowered = reason.lower().strip()
     if not lowered:
-        return "", ""
+        return
     for quoted in _QUOTED.finditer(lowered):
-        category, phrase = match_risk_category(next(g for g in quoted.groups() if g), categories)
-        if category:
-            return category, phrase
+        yield from _risk_category_matches(next(g for g in quoted.groups() if g), categories)
     for name, pattern in _REASON_PATTERNS.items():
-        if name in categories and (found := pattern.search(lowered)):
-            return name, found.group(0)
-    return _unquoted_category(reason, categories)
+        if name in categories:
+            for found in pattern.finditer(lowered):
+                yield name, found.group(0)
+    yield from _unquoted_category_matches(reason, categories)
 
 
 def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]:
@@ -280,15 +289,19 @@ def _starts_category(label: str, categories: tuple[str, ...]) -> tuple[str, str]
     be a button name, else ``("", "")``. A label that runs over the end of a sentence or holds
     "the" or "then" is prose ("post title, then the back" button), not a name. One of
     ``_HARMLESS_LABELS`` never matches."""
+    return next(_starts_category_matches(label, categories), ("", ""))
+
+
+def _starts_category_matches(label: str, categories: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    """Every ``(category, phrase)`` of ``_starts_category``, its pick first."""
     words = label.split(" ")
     if label in _HARMLESS_LABELS or len(words) > _MAX_LABEL_WORDS or "the" in words or "then" in words:
-        return "", ""
+        return
     if any(word.endswith(tuple(_TRAILING_PUNCTUATION)) for word in words[:-1]):
-        return "", ""
+        return
     for name, pattern in _CATEGORY_PATTERNS.items():
         if name in categories and (found := pattern.match(label)):
-            return name, found.group(0)
-    return "", ""
+            yield name, found.group(0)
 
 
 def _opens_a_list(label: str) -> bool:
@@ -322,13 +335,17 @@ def _unquoted_category(reason: str, categories: tuple[str, ...]) -> tuple[str, s
     """``(category, phrase)`` for a button the reason names without quotes (KAN-551: Gemini's
     ``intent`` is "Click the Send button"). Lines are read as in ``match_reason_payment_button``.
     A negated name ("the Don't allow button", "Do not send button") is not one."""
+    return next(_unquoted_category_matches(reason, categories), ("", ""))
+
+
+def _unquoted_category_matches(reason: str, categories: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    """Every ``(category, phrase)`` of ``_unquoted_category``, its pick first."""
     for text in dict.fromkeys(" ".join(part.split()).lower() for part in (reason, *reason.splitlines())):
         line = _strip_marks(text)
         for start, label in _unquoted_labels(line):
-            category, phrase = _starts_category(label, categories)
-            if category and not _NEGATION_BEFORE.search(line, max(0, start - 12), start):
-                return category, phrase
-    return "", ""
+            for category, phrase in _starts_category_matches(label, categories):
+                if not _NEGATION_BEFORE.search(line, max(0, start - 12), start):
+                    yield category, phrase
 
 
 # Conservative default high-risk phrases (used when the gate is enabled and no
@@ -500,10 +517,15 @@ def match_reason_payment_button(reason: str) -> str:
 
     Each line is judged on its own, so the next line (the plan's doing-now step) does not run
     on from a label, and the whole text too, so a wrapped sentence still counts."""
+    return next(_reason_payment_buttons(reason), "")
+
+
+def _reason_payment_buttons(reason: str) -> Iterator[str]:
+    """Every label of ``match_reason_payment_button``, its pick first."""
     texts = dict.fromkeys(" ".join(part.split()).lower() for part in (reason, *reason.splitlines()))
     marked = (next(g for g in found.groups() if g) for text in texts for found in _MARKED.finditer(text))
     named = chain(marked, chain.from_iterable(_named_labels(_strip_marks(text)) for text in texts))
-    return next((label for name in named if (label := match_payment_button(name))), "")
+    return (label for name in named if (label := match_payment_button(name)))
 
 
 @dataclass
@@ -663,16 +685,42 @@ class TrustGate:
                 return TrustResult(TrustVerdict.CONFIRM, "http_get to a host the task does not name", host or "(unparseable url)")
         if not names_no_target(action):
             return TrustResult(TrustVerdict.ALLOW)
-        reason = (stated_reason or "").lower()
-        seen = (click_text or "").lower()
-        if self.payment_buttons:
-            reason = f"{reason}\n{_strip_marks(reason)}" if reason else ""  # "_Submit order_"
+        reason, seen = self._keyword_texts(stated_reason, click_text)
         for keyword in (*self.deny, *self.confirm):
             if seen and self._mentions(keyword, seen):
                 return TrustResult(TrustVerdict.CONFIRM, "the screen under the click reads a high-risk action", keyword)
             if reason and self._mentions(keyword, reason):
                 return TrustResult(TrustVerdict.CONFIRM, "the model says this step does a high-risk action", keyword)
         return TrustResult(TrustVerdict.ALLOW)
+
+    def _keyword_texts(self, stated_reason: str | None, click_text: str | None) -> tuple[str, str]:
+        """The reason and the screen text as the deny and confirm keywords read them."""
+        reason = (stated_reason or "").lower()
+        if self.payment_buttons and reason:
+            reason = f"{reason}\n{_strip_marks(reason)}"  # "_Submit order_"
+        return reason, (click_text or "").lower()
+
+    def risk_words(
+        self, action: object, *, stated_reason: str | None = None, click_text: str | None = None
+    ) -> frozenset[str]:
+        """Every risk word the stated reason and the screen text hold for an action that names no
+        target, lower-cased with whitespace collapsed: all that ``evaluate`` could report as
+        ``matched`` from either text, not only its first (KAN-663). Empty for a named target or
+        a disabled gate."""
+        if not self.enabled or not names_no_target(action):
+            return frozenset()
+        found: list[str] = []
+        if self.categories and not _key_that_cannot_submit(action):
+            found += [phrase for _, phrase in _risk_category_matches(click_text or "", self.categories)]
+            found += [phrase for _, phrase in _reason_category_matches(stated_reason or "", self.categories)]
+        if self.payment_buttons and (not _key_that_cannot_submit(action) or _enter_combo(action)):
+            found.append(match_payment_button(click_text or ""))
+            found += _reason_payment_buttons(stated_reason or "")
+        texts = [text for text in self._keyword_texts(stated_reason, click_text) if text]
+        found += [
+            keyword for keyword in (*self.deny, *self.confirm) if any(self._mentions(keyword, text) for text in texts)
+        ]
+        return frozenset(word for raw in found if (word := " ".join(raw.split()).lower()))
 
     def _category_result(
         self, action: object, stated_reason: str | None, click_text: str | None = None

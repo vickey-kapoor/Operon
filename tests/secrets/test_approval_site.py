@@ -215,7 +215,7 @@ def test_approved_desktop_batch_types_the_secret() -> None:
     )
     text = loop._pre_execution_gate_text(_decision(batch), intent="x", run_id="r")
     assert text is not None and "{{secret:pw}}" in text and "site" not in text
-    loop._scratch("r").approved_gate_action = (loop._gate_fingerprint(batch), frozenset({"trust"}))
+    loop._scratch("r").approved_gate_action = (loop._approval_key("r", batch), frozenset({"trust"}))
     assert loop._pre_execution_gate_text(_decision(batch), intent="x", run_id="r") is None
     loop._install_batch_child_check("r", batch)
     assert asyncio.run(desktop.run(batch)) == (None, None)
@@ -249,10 +249,10 @@ def test_redirect_after_approval_repauses_naming_the_new_host() -> None:
         _decision(TYPE), intent="x", run_id="r", current_url="https://a.example/login"
     )
     assert first is not None and "on a.example" in first
-    loop._scratch("r").approved_gate_action = (loop._gate_fingerprint(TYPE), frozenset({"trust"}))
+    loop._scratch("r").approved_gate_action = (loop._approval_key("r", TYPE), frozenset({"trust"}))
     ok = loop._pre_execution_gate_text(_decision(TYPE), intent="x", run_id="r", current_url="https://a.example/x")
     assert ok is None  # still on A: runs
-    loop._scratch("r").approved_gate_action = (loop._gate_fingerprint(TYPE), frozenset({"trust"}))
+    loop._scratch("r").approved_gate_action = (loop._approval_key("r", TYPE), frozenset({"trust"}))
     again = loop._pre_execution_gate_text(
         _decision(TYPE), intent="x", run_id="r", current_url="https://b.example/login"
     )

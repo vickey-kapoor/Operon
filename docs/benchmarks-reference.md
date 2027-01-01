@@ -699,7 +699,11 @@ adds its row, so its finish and error times are that step's, not the kill's.
   generated from `models.yaml`). These leave out the Mind2Web grader's cost, which is recorded apart (`grader_cost_usd`, KAN-543).
 - **A fallback model's answer** (KAN-708). When a model other than the one asked answers a call (Anthropic hands on a
   declined turn), the usage has `answered_by` (model id: requests), the summary and OSWorld full-list merge totals add
-  `tasks_with_other_model`, the run's label and a `::warning::` say so, and the dashboard shows it beside the score.
+  `tasks_with_other_model`, and the dashboard shows it beside the score of a run it imports.
+  The report's label and a `::warning::` in the log also say so for OSWorld, its full list, Windows Agent Arena and the
+  sanity test; for OSWorld 2.0 only the label does, and for the full list's joined parts only the log. Mind2Web,
+  WebArena, WebGames and VPI-Bench say it in neither, and a killed run's log does not say it, nor does its label for the
+  task it was on: a label without it proves nothing there, so look at the summary or the dashboard.
   The run is not flagged and still resumes and merges. With no such call, none of these keys exists.
 - **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
   thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `calls_without_count`, `tasks_without_usage`

@@ -453,7 +453,17 @@ def _post(repo: str, item: dict[str, Any], run_id: int) -> bool:
             os.unlink(name)
         except OSError:
             pass
-    return proc is not None and proc.returncode == 0
+    if proc is not None and proc.returncode == 0:
+        return True
+    # KAN-697: the reply may be lost after GitHub took the comment. Look for it; never post it again.
+    for look in range(3):
+        if look:
+            time.sleep(5)
+        text = gate_common.gh_text(["api", "--paginate", f"repos/{repo}/issues/{item['number']}/comments"])
+        comments = _json_arrays(text) if text is not None else None
+        if comments is not None and run_id in _backup_run_ids(comments, str(item["commit_sha"])):
+            return True
+    return False
 
 
 def cmd_due() -> int:
@@ -498,10 +508,15 @@ def cmd_run() -> int:
     run_id = os.environ.get("RUN_ID", "")
     if re.fullmatch(r"[0-9]+", run_id) is None:
         return 1
+    posted = 0
     for item in verdicts:
-        if not _post(repo, item, int(run_id)):
-            return 1
-    return 0
+        if _post(repo, item, int(run_id)):
+            posted += 1
+        else:
+            print(f"::warning::PR {item['number']}: the backup review comment was not posted")
+    # KAN-697: red only when nothing was posted, because a red run makes the gate ignore the good reviews too.
+    # A PR with no marker is retried next run.
+    return 0 if posted else 1
 
 
 def main(argv: list[str] | None = None) -> int:

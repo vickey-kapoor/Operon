@@ -23,6 +23,7 @@ from evals import (
     osworld,
     osworld_free,
     practice_desktop,
+    replay,
     run_room_live,
     run_room_person,
     sanity,
@@ -565,3 +566,17 @@ def test_the_whole_message_is_masked_and_an_unreadable_one_withheld() -> None:
     long = "x" * 5000 + " " + VALUE
     assert br.message_text(ValueError(long)) == "x" * 5000 + " [secret]"
     assert br.message_text(Unreadable()) == secret_text.WITHHELD
+
+
+def test_the_replay_command_masks_an_exception(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(replay, "record_run", _raises(replay.RecordingError(SAID)))
+    assert replay.main(["record", str(tmp_path), "--task", "t"]) != 0
+    err = capsys.readouterr().err
+    assert f"cannot record: {SHOWN}\n" in err
+    _clean(err)
+
+
+def test_a_replay_error_is_withheld_when_the_store_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(secret_text, "saved_text", _raises(ValueError(VALUE)))
+    assert replay.message_text(ValueError(SAID)) == secret_text.WITHHELD

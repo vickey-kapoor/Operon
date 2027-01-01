@@ -596,7 +596,6 @@ def _signals_stop_group() -> Iterator[Callable[[subprocess.Popen], None]]:
         while held:
             stop(held.pop(0), None)
 
-    number: int  # the loops below use it for a Signals member and for a saved number
     for number in (signal.SIGTERM, signal.SIGHUP):
         handler = signal.getsignal(number)
         if handler is not None and handler != signal.SIG_IGN:
@@ -880,7 +879,7 @@ def _timing_of(runs_root: str | Path | None, ids: list[str | None], started: flo
             **call_counts(runs_root, ids),
             "error_at": utc_text(error_at) if seen else None,
             "error_step": last_step(runs_root, ids) if seen else None,
-            "error_after_s": round(max(0.0, error_at - started), 1) if error_at is not None and started is not None else None}
+            "error_after_s": round(max(0.0, error_at - started), 1) if seen and started is not None else None}
 
 
 def _empty_bucket() -> dict[str, Any]:

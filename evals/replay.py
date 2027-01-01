@@ -61,8 +61,6 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from evals.bench_runner import message_text
-
 RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
 FORMAT = 2
 FORMATS = (1, 2)  # format 1 (before KAN-251) is Gemini only and has no model_view
@@ -123,6 +121,17 @@ _UNRECORDED_MODEL_CALLS = {
     "OPERON_LESSONS": "the lesson writer",
 }
 _ON = frozenset({"1", "true", "on", "yes"})
+
+
+def message_text(exc: BaseException) -> str:
+    """The whole masked message of ``exc``, as ``bench_runner.message_text``: a report helper may not import that module
+    (a test in ``tests/ci/test_pr_gate.py``). Never raises; if it cannot be masked, it is withheld (KAN-689)."""
+    from operon.core.secret_text import WITHHELD, saved_text
+
+    try:
+        return saved_text(str(exc))
+    except Exception:  # fail closed: the raw text must not get out
+        return WITHHELD
 
 
 def require_no_unrecorded_model_calls(settings: dict) -> None:

@@ -14,7 +14,13 @@ from operon.api import frontdoor, ws_stream
 from operon.api.routes import browser, desktop, observer
 from operon.api.runtime import loops, tasks
 from operon.core.runtime import current_runtime
-from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopRunRequest
+from operon.models.common import (
+    ResumeRequest,
+    RunStatus,
+    RunTaskRequest,
+    StepRequest,
+    StopRunRequest,
+)
 from operon.store import background_writer
 from operon.store.background_writer import bg_writer
 from operon.store.run_store import FileBackedRunStore
@@ -297,6 +303,11 @@ def _saved_desktop_run(monkeypatch, root, intent="Open Notepad") -> str:
     return run_id
 
 
+def _on_disk(root, run_id) -> dict:
+    """The run's state.json itself: a store's ``get_run`` may answer from memory (KAN-696)."""
+    return json.loads((root / run_id / "state.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("kind", ["front_door", "desktop"])
 async def test_two_stops_of_a_saved_run_announce_it_once_while_its_save_is_queued(
     monkeypatch, tmp_path, events, kind
@@ -346,8 +357,7 @@ async def test_a_desktop_stop_of_a_saved_run_returns_once_its_save_is_on_disk(mo
     try:
         asyncio.get_running_loop().call_later(0.2, release.set)
         await asyncio.wait_for(STOPS["desktop"](run_id), 10)
-        saved = await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)
-        assert saved.status is RunStatus.CANCELLED
+        assert _on_disk(tmp_path, run_id)["status"] == "cancelled"
     finally:
         release.set()
         await asyncio.wait_for(busy, 10)
@@ -373,8 +383,7 @@ async def test_a_second_stop_waits_for_the_save_the_first_is_still_waiting_on(mo
         await asyncio.wait_for(announced.wait(), 10)  # the first stop now waits for its save
         asyncio.get_running_loop().call_later(0.2, release.set)
         await asyncio.wait_for(STOPS["desktop"](run_id), 10)
-        saved = await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)
-        assert saved.status is RunStatus.CANCELLED
+        assert _on_disk(tmp_path, run_id)["status"] == "cancelled"
     finally:
         release.set()
         await asyncio.wait_for(busy, 10)
@@ -401,8 +410,7 @@ async def test_a_second_stop_saves_again_when_the_first_save_was_lost(monkeypatc
     monkeypatch.setattr(background_writer, "_replace", real)
     await STOPS[kind](run_id)
 
-    saved = await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)
-    assert saved.status is RunStatus.CANCELLED
+    assert _on_disk(tmp_path, run_id)["status"] == "cancelled"
     assert _endings(events) == [(run_id, "cancelled")]
     assert (tmp_path / run_id / "run.jsonl").read_text(encoding="utf-8").count('"run_end"') == 1
 
@@ -594,3 +602,105 @@ async def test_a_look_tries_the_lost_save_again_until_the_disk_takes_it(monkeypa
 
     assert await _look(page, run_id) == "succeeded"
     assert _run_ends(tmp_path, run_id) == ["finished"]
+
+
+COMEBACKS = {
+    "step": lambda run_id: desktop.desktop_step_run(StepRequest(run_id=run_id)),
+    "resume": lambda run_id: desktop.desktop_resume_run(ResumeRequest(run_id=run_id)),
+    "approve": frontdoor.approve,
+    "answer": lambda run_id: frontdoor.answer(run_id, "blue"),
+}
+
+
+async def _stopped_with_a_lost_save(monkeypatch, root, how) -> str:
+    """A saved desktop run, running (for a step) or waiting, stopped while the disk lost the save."""
+    run_id = _saved_desktop_run(monkeypatch, root)
+    store = FileBackedRunStore(root, environment="desktop")
+    record = await store.get_run(run_id)
+    record.status = RunStatus.RUNNING if how == "step" else RunStatus.WAITING_FOR_USER
+    record.model_question = "Which one?" if how == "answer" else None
+    await store.save_state(record)
+    real = _lose_state_saves(monkeypatch)
+    await STOPS["desktop"](run_id)
+    monkeypatch.setattr(background_writer, "_replace", real)
+    assert _on_disk(root, run_id)["status"] != "cancelled"
+    return run_id
+
+
+def _start_desktop(monkeypatch, root):
+    loop, executor = build_loop(monkeypatch, root, [CLICK_SAVE])
+    monkeypatch.setattr(current_runtime(), "desktop_loop", loop)
+    return loop, executor
+
+
+async def _come_back(how, run_id) -> None:
+    """Try to bring the run back; a refusal is a fine answer."""
+    try:
+        await COMEBACKS[how](run_id)
+    except (HTTPException, frontdoor.FrontDoorError):
+        pass
+
+
+@pytest.mark.parametrize("how", COMEBACKS)
+async def test_a_stopped_saved_run_stays_stopped_in_a_desktop_loop_started_later(
+    monkeypatch, tmp_path, events, how
+):
+    """KAN-696."""
+    run_id = await _stopped_with_a_lost_save(monkeypatch, tmp_path, how)
+    loop, executor = _start_desktop(monkeypatch, tmp_path)
+
+    await _come_back(how, run_id)
+    task = tasks.auto_run_task(run_id)
+    if task is not None:
+        await asyncio.wait_for(task, 10)
+
+    assert task is None
+    assert (await loop.run_store.get_run(run_id)).status is RunStatus.CANCELLED
+    assert executor.executed == []
+    assert _endings(events) == [(run_id, "cancelled")]
+    assert _run_ends(tmp_path, run_id) == ["cancelled"]
+
+
+@pytest.mark.parametrize("how", COMEBACKS)
+async def test_a_stopped_saved_run_starts_no_machine_when_asked_to_go_on(monkeypatch, tmp_path, events, how):
+    """KAN-696."""
+    run_id = await _stopped_with_a_lost_save(monkeypatch, tmp_path, how)
+    starts = []
+
+    async def no_machine():
+        starts.append(how)
+        raise ValueError("no machine in this test")
+
+    monkeypatch.setattr(loops, "ensure_desktop_provider", no_machine)
+    try:
+        await _come_back(how, run_id)
+    except ValueError:
+        pass
+
+    assert starts == []
+    assert current_runtime().desktop_loop is None
+
+
+@pytest.mark.parametrize("kind", ["front_door", "desktop"])
+async def test_a_second_stop_with_the_desktop_loop_started_only_saves_again(monkeypatch, tmp_path, events, kind):
+    """KAN-696."""
+    run_id = await _stopped_with_a_lost_save(monkeypatch, tmp_path, "step")
+    _start_desktop(monkeypatch, tmp_path)
+
+    await STOPS[kind](run_id)
+
+    assert _endings(events) == [(run_id, "cancelled")]
+    assert _run_ends(tmp_path, run_id) == ["cancelled"]
+    assert _on_disk(tmp_path, run_id)["status"] == "cancelled"
+
+
+async def test_a_second_front_door_stop_keeps_who_stopped_the_run(monkeypatch, tmp_path, events):
+    """KAN-696."""
+    run_id = _saved_desktop_run(monkeypatch, tmp_path)
+    real = _lose_state_saves(monkeypatch)
+    await frontdoor.stop(run_id, by_person=True)
+    monkeypatch.setattr(background_writer, "_replace", real)
+
+    await frontdoor.stop(run_id)
+
+    assert _on_disk(tmp_path, run_id)["stopped_by_person"] is True

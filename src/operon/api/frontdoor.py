@@ -1237,8 +1237,11 @@ async def stop(run_id: str, *, by_person: bool = False) -> dict[str, Any]:
     loop, record = await _require_run(
         run_id, drive_if=lambda r: r.status not in TERMINAL and not _loops.nothing_started_here(),
         check_environment=False, wait_for_start=True)
-    if record.status not in TERMINAL:
-        record.stopped_by_person = by_person  # saved by the stop's write
+    # KAN-696: a run already stopped from its saved state reads as ended, but its save may need repeating.
+    stopped_here = run_id in current_runtime().stopped_saved_runs
+    if record.status not in TERMINAL or stopped_here:
+        if not stopped_here:  # a second stop keeps what the first one said
+            record.stopped_by_person = by_person  # saved by the stop's write
         await _tasks.stop_run(loop, run_id)
         if isinstance(loop, _loops._StoredDesktopRuns):
             await bg_writer.flush()  # run_status reads the saved file: let the write land first

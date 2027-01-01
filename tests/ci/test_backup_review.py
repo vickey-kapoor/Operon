@@ -176,6 +176,17 @@ def test_review_diff_a_small_python_change_is_clean() -> None:
     assert br.review_diff(diff) == []
 
 
+@pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\r"])
+def test_review_diff_reads_an_added_line_past_an_odd_line_mark(mark: str) -> None:
+    line = f"x = 1{mark}subprocess.run(cmd, shell=True)"
+    assert br.review_diff(_added("a.py", line)) == ["a.py: shell true"]
+
+
+def test_review_diff_does_not_take_text_after_an_odd_line_mark_as_an_added_line() -> None:
+    diff = "+++ b/a.py\n@@ -1,2 +1,2 @@\n x = 1\u2028+subprocess.run(cmd, shell=True)\n-a\n+b\n"
+    assert br.review_diff(diff) == []
+
+
 def test_review_diff_flags_a_binary_patch() -> None:
     assert "diff: binary file" in br.review_diff("diff --git a/a.bin b/a.bin\nGIT binary patch\n")
     assert br.review_diff("Binary files a/a.png and b/a.png differ\n") == ["diff: binary file"]

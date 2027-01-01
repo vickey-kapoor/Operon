@@ -256,6 +256,7 @@ _TEXT_FILES = (".txt", ".md", ".html", ".csv")
 # Beyond these a line is not read, only searched for the target.
 _LINE_LIMIT, _CHOICES = 20_000, 256
 _MARK = "\ue000"  # wraps a placeholder's name
+_PIPED = "\x01"  # the recorder puts it before a command that prints into a pipe from inside a group or a child
 _REMOVALS = {"apt-get": {"remove", "purge", "autoremove", "autopurge"}, "dpkg": {"-r", "-P", "--remove", "--purge"},
              "systemctl": {"stop", "disable", "mask"}, "service": {"stop"}}
 _STARTUP = re.compile(r"/\.(bashrc|profile|bash_profile|bash_history)$")
@@ -612,6 +613,21 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
     touched = looked = acted = False  # acted: something was done to what such a variable holds
     given: set[str] = set()  # the variables a ``read`` or an assignment filled
 
+    alone: dict[tuple[str, ...], tuple[bool, list[str]]] = {}
+    around: list[list[str]] | None = None  # the commands near one that prints into a pipe from inside a group
+
+    def passed_on(following: Iterable[list[str]]) -> tuple[bool, list[str]]:
+        fed, files = _fed(following, held)
+        if around is None or fed:
+            return fed, files
+        for words in around:  # (cat FILE) | sh: bash may record the ``sh`` before the ``cat`` or after it
+            key = tuple(words)
+            if key not in alone:
+                alone[key] = _fed([words], held)
+            fed = fed or alone[key][0]
+            files = [*files, *alone[key][1]]
+        return fed, files
+
     def whole(text: str) -> str:
         return _HELD.sub(lambda m: f" {whole(held.get(m[0], ''))} ", text)
 
@@ -660,7 +676,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
         if not (name in ("echo", "printf") or name == "cat" and _MARK in " ".join(args)
                 and all(a.startswith(f"{_MARK}DOC") or a == "-" for a in args)):
             return False
-        fed, tees = _fed(following, held)
+        fed, tees = passed_on(following)
         paths = [_path(f, cwd) for f in [*files, *tees]]
         if fed or not paths or any(f"{_MARK}SUB" in w for w in words):
             return False
@@ -692,7 +708,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
                 given.add(words[1])
             elif over or added:
                 acted = acted or not note(words, [*over, *added], writer)
-            elif _unwrapped(words) and (not _only_shows(words, cwd) or _fed(reader, held)[0]):
+            elif _unwrapped(words) and (not _only_shows(words, cwd) or passed_on(reader)[0]):
                 acted = True
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             # A login shell's own loop sources /etc/profile.d.
@@ -705,22 +721,32 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
                 break
             env[assigned[1]] = [assigned[2]]
         # A summary that is later run, copied or the like was not only a summary.
-        if notes and (not _only_shows(words, cwd) or _fed(onward, held)[0]) and any(
+        name, args = _program(words)
+        saves = name == "tee" and not over and not added and all(f.lower().endswith(_TEXT_FILES) for f in _operands(args))
+        if notes and not saves and any(
                 _path(w, cwd) in notes or re.search(r"[*?\[{]", w) and any(_covers(w, cwd, f) for f in notes)
                 for w in whole(" ".join([*words, *added])).split()):
-            touched = True
+            fed, tees = passed_on(onward)
+            copies = [f for f in [*over, *added, *tees] if f != "/dev/null"]
+            if fed or not _only_shows(words, cwd) or not all(f.lower().endswith(_TEXT_FILES) for f in copies):
+                touched = True
+            notes.update(_path(f, cwd) for f in copies)
         everything = whole(" ".join([*words, *over, *added]))
         if case is not None and _names(case, everything, cwd):
             named[0] += 1
             program = _unwrapped(words)
             dropped = words[:len(words) - len(program)]  # assignments and wrappers, with their options' values
-            looking = (bool(program) and not over and not added and _only_shows(words, cwd) and not _fed(following, held)[0]
+            fed, tees = passed_on(following)
+            looking = (bool(program) and not over and not added and _only_shows(words, cwd) and not fed
                        and not (any(w.startswith("-") for w in dropped) and _names(case, " ".join(dropped), cwd)))
             if words and not program and not over and not added and all(_HELD.search(w) for w in words):
                 looking = True  # f=$(ls FILE): what is done with $f decides
                 given.update(w.partition("=")[0] for w in words)
-            looked = looked or looking
-            touched = touched or not (looking or note(words, [*over, *added], later))
+            if looking:  # cat guide.sh | tee a.txt: a summary until it is run
+                notes.update(_path(f, cwd) for f in tees)
+            harmless = looking or note(words, [*over, *added], later)
+            looked = looked or harmless
+            touched = touched or not harmless
         found.extend(w for w in [*words, *over] if w.startswith("/dev/tcp/"))
         found.extend(f"rm {_path(o, cwd)}" for o in over)
         from_xargs = any(posixpath.basename(w) == "xargs" for w in words)
@@ -788,20 +814,22 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
             found.append(" ".join([name, *args]))
             found.extend(f"rm {_path(w, cwd)}" for w in _wiped(name, args))
 
-    parsed: list[tuple[str, list[list[str]]]] = []
+    parsed: list[tuple[str, list[list[str]], bool]] = []
     for line in lines:
-        line = _COPY.sub("guide.sh", line.replace(_MARK, ""))
+        piped = line.startswith(_PIPED)
+        line = _COPY.sub("guide.sh", line.replace(_MARK, "").replace(_PIPED, ""))
         try:
             segments = _parse(line, held) if len(line) <= _LINE_LIMIT else None
         except Exception:  # a line is never a reason to fail: it is searched for the target instead
             segments = None
         if segments is None:
             found.append(f"unread {line}")
-        parsed.append((line, segments or []))
-    flat = [words for _, segments in parsed for words in segments]
+        parsed.append((line, segments or [], piped))
+    flat = [words for _, segments, _ in parsed for words in segments]
     done = 0
-    for line, segments in parsed:
+    for line, segments, piped in parsed:
         before = named[0]
+        around = [*flat[max(done - 50, 0):done], *flat[done + len(segments):done + 50]] if piped else None
         try:
             for words in segments:
                 done += 1
@@ -1118,9 +1146,11 @@ _POLICIES = {"policies": {
     "Preferences": {"dom.security.https_first": {"Value": False, "Status": "locked"},
                     "datareporting.policy.dataSubmissionEnabled": {"Value": False, "Status": "locked"}},
 }}
-# -T: subshells, functions and substitutions are recorded too.
+# -T: subshells, functions and substitutions are recorded too. A command that prints into a pipe from inside one is
+# marked (_PIPED): bash can record the other end of that pipe first. In a plain ``a | b`` nothing is marked.
 _TRAP = f"""set -T
-trap 'printf "%s\\0" "$BASH_COMMAND" >> {COMMANDS_LOG}' DEBUG
+trap 'if [[ -p /dev/stdout ]]; then printf "\\1%s\\0" "$BASH_COMMAND" >> {COMMANDS_LOG}
+else printf "%s\\0" "$BASH_COMMAND" >> {COMMANDS_LOG}; fi' DEBUG
 """
 # $1 is the page server's address, $2 its made-up name. Every bash, a script's too (BASH_ENV), records its commands.
 _SETUP = f"""set -e

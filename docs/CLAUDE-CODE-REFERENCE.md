@@ -295,6 +295,10 @@ Approve), `~/.operon` and a local `.env`.
   run is capped at $0.50: a round starts only if it should end under the cap, though one very long answer (Gemini
   has no output limit) could pass it slightly, and several timed-out Claude or Gemini calls in one turn
   are bounded only by the 5-minute limit and charged a flat $0.07.
+- **Paid runs happen on the Google Cloud VM, not on GitHub's free machines (Vickey, 2027-01-01, KAN-715).** This is about the job that
+  runs the tasks; free jobs around it (checks, joining results, starting and stopping the VM) stay on GitHub. Not every paid
+  workflow follows it yet: `mind2web.yml`, `webarena.yml`, `webgames.yml`, `vpi-bench.yml`, `grounding.yml`,
+  `run-room-live.yml`, and `osworld-full-bench.yml` with `machines` above 1 still run their tasks on GitHub's machines.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Move to a dearer model only when the same tasks on both models show the extra passes are worth the extra cost; never

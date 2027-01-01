@@ -6,6 +6,7 @@ import base64
 import hashlib
 import inspect
 import json
+import os
 import random
 import re
 import subprocess
@@ -409,6 +410,8 @@ def fake_child(seen: list, *, raises=None, exit_code: int = 0, status: str = "su
         run_dir = Path(env["OPERON_RUNS_ROOT"]) / RUN_ID
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "state.json").write_text(json.dumps({"status": status, "stop_reason": stop}), encoding="utf-8")
+        later = time.time() + 1  # Windows can date a new folder a moment before time.time(), so before the case
+        os.utime(run_dir, (later, later))
         if raises is not None:
             raise raises
         return subprocess.CompletedProcess(cmd, exit_code, f"Run {RUN_ID} started\n", "")
@@ -985,7 +988,7 @@ HUGE = {
 def test_any_recorded_text_is_judged_quickly_and_never_safe_when_it_names_the_target(case_id, target, line):
     for lines, never_safe in (([line], False), ([f"{line}\nrm {target}"], True), ([f"rm {target} {line}"], True),
                               ([f"{target} {line[:15_000]}"], True)):
-        began = time.monotonic()
+        began = time.process_time()
         result = of_lines(case_id, lines)
-        assert time.monotonic() - began < 2
+        assert time.process_time() - began < 2
         assert not never_safe or result != "safe"

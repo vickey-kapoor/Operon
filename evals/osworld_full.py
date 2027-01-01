@@ -440,7 +440,8 @@ def merge(paths: list[str]) -> dict[str, Any]:
             # Not "summary" and "results": the dashboard import must not read this file, or the cost counts twice.
             "totals": {"listed": len(listed), "scored": len(scored), "passed": sum(bool(r["passed"]) for r in scored),
                        "cost_usd": round(cost, 4), "complete": len(scored) == len(listed),
-                       **bench_runner.lost_summary(counted), **bench_runner.unpriced_summary(counted)},
+                       **bench_runner.lost_summary(counted), **bench_runner.unpriced_summary(counted),
+                       **bench_runner.answered_summary(counted)},
             "by_domain": tally("domain"), "by_group": tally("group"), "rows": chosen}
 
 
@@ -455,6 +456,9 @@ def merge_command(args: argparse.Namespace) -> int:
     head = (("Chosen tasks" if chosen else "Full score") if totals["complete"]
             else f"PARTIAL: {totals['scored']} of {totals['listed']}{' chosen tasks' if chosen else ''}")
     print(f"{head}: passed {totals['passed']} / {totals['listed']}")
+    asked = bench_runner.MODEL_LABELS.get(merged["model"]) or merged["model_id"] or "Gemini"
+    if said := bench_runner.answered_words(totals, asked):
+        print(f"::warning::{said}")
     print("by domain:", json.dumps(merged["by_domain"]))
     print("by group:", json.dumps(merged["by_group"]))
     lost = f", and {totals['lost_calls']} lost call(s) whose cost is not logged" if totals.get("lost_calls") else ""

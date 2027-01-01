@@ -99,7 +99,7 @@ def test_a_model_that_ran_and_has_no_score_is_not_said_to_be_not_run() -> None:
     page = _show(COMPARE, SETUP + """
     use(ran("a", "osworld"), ran("b", "osworld", { model: "gpt-6.3-astra", flagged: "stopped at the cost cap" }, {}, 15, 25));""")
     assert "No score yet: GPT-6.3 Astra." in page
-    assert "Not run yet: GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5, Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna." in page
+    assert "Not run yet: GPT-6.1 Sol, Claude Sonnet 5.6, Claude Sonnet 5.5, Claude Opus 5.5, Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna." in page
 
 
 @needs_node
@@ -109,7 +109,7 @@ def test_the_older_openai_profile_is_gpt_6_1_sol_in_one_row() -> None:
         ran("n", "osworld", { model: "gpt-6.1-sol", from_notes: true, github_run_url: gh(9) }, {}, 19, 25, "20261115T120000Z"),
         ran("p", "osworld", { model: undefined, model_profile: "openai-computer-use" }, {}, 18, 25, "20261114T120000Z"));""")
     assert "GPT-6.1 Sol ran twice more" in page and "GPT|" not in page
-    assert "Not run yet: GPT-6.3 Astra, Claude Sonnet 5.5" in page and "Not run yet: GPT-6.3 Astra, GPT-6.1" not in page
+    assert "Not run yet: GPT-6.3 Astra, Claude Sonnet 5.6, Claude Sonnet 5.5" in page and "Not run yet: GPT-6.3 Astra, GPT-6.1" not in page
 
 
 @needs_node

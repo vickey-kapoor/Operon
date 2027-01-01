@@ -31,8 +31,8 @@ def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
     assert env["OPERON_ENVIRONMENT"] == "osworld" and env["OPERON_DESKTOP_PLATFORM"] == "linux"
 
 
-@pytest.mark.parametrize("profile", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "openai-computer-use", "gpt-6.2-sol",
-                                     "gpt-6.3-astra"])
+@pytest.mark.parametrize("profile", ["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2",
+                                     "openai-computer-use", "gpt-6.2-sol", "gpt-6.3-astra"])
 def test_a_model_run_selects_the_model_backend(profile) -> None:
     env = osworld.operon_env("http://vm:5000", "/runs", profile)
     assert env["OPERON_DESKTOP_BACKEND"] == "model" and env["OPERON_MODEL_PROFILE"] == profile

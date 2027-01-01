@@ -51,6 +51,7 @@ from evals.bench_runner import (
     SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
+    answered_summary,
     benchmark_env,
     capped_cost,
     charge_cut_off,
@@ -524,7 +525,7 @@ def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, 
         "mean_seconds": round(sum(_num(r.get("seconds")) for r in finished) / n, 2) if n else None if results else 0.0,
         "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
         "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results), **lost_summary(results),
-        **unpriced_summary(results)}
+        **unpriced_summary(results), **answered_summary(results)}
     if graded:
         passed = sum(bool(r.get("passed")) for r in finished)
         by_level = {lv: {"tasks": sum(r.get("level") == lv for r in finished),

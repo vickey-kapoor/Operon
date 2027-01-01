@@ -63,7 +63,7 @@ from GitHub's record of the run and its jobs. It is safe to repeat.
 for Model APIs and Cloud (see [Monthly bill](#monthly-bill)). It does not count test runs.
 
 The pages show Gemini runs (3.6 Flash and older as plain "Gemini"), Gemini 3.5 Flash-Lite, 3.8 Flash and 4 Carbon runs, and runs of every OSWorld model profile
-(Claude Sonnet 5.5, Opus 5.5, Fable 5.2 and Haiku 5.5; GPT, GPT-6.2 Sol, GPT-6.3 Astra and GPT-6 Luna; KAN-168, KAN-361), each as its own
+(Claude Sonnet 5.6, Sonnet 5.5, Opus 5.5, Fable 5.2 and Haiku 5.5; GPT, GPT-6.2 Sol, GPT-6.3 Astra and GPT-6 Luna; KAN-168, KAN-361), each as its own
 configuration (older Claude runs saved with a model id and no profile count as that model's). OSWorld 2.0 runs (KAN-497) under other step or task cost limits are their own configuration.
 Online-Mind2Web runs (KAN-263: 25 fixed tasks on live sites, graded by the benchmark's own WebJudge; a run the
 grader did not score, or left any task without a label, is imported flagged, for its spend only) and

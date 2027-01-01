@@ -839,14 +839,21 @@ jobs:
             fi
           elif [ "$all_success" = yes ]; then
             printf 'The tests on main passed again.\n\n' | cat - body.md > comment.md
+            # KAN-697: one lost reply does not skip the other issues; the step still ends red.
+            unclosed=0
             for n in $open_issues; do
-              gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"
+              if ! gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"; then
+                echo "::warning::Closing issue $n failed"
+                unclosed=1
+              fi
             done
+            [ "$unclosed" = 0 ] || exit 1
           fi
 
       # KAN-247: the nightly "better or worse" line. Schedule only, and no step here can fail the report.
+      # KAN-697: !cancelled() so a failed issue step above does not skip them; the job still ends red.
       - name: Free score, check out the comparison script
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && !cancelled()
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -854,7 +861,7 @@ jobs:
           persist-credentials: false
 
       - name: Free score, get tonight's and the last scorecard and the merges between
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && !cancelled()
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -878,7 +885,7 @@ jobs:
           done < "$d/earlier.txt"
 
       - name: Free score, compare and write the run summary
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && !cancelled()
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -893,7 +900,7 @@ jobs:
           cat "$d/line.txt" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Free score, keep the verdict
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && !cancelled()
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -905,7 +912,7 @@ jobs:
 
       - name: Free score, comment the line when it is not the same
         # A re-run of a failed job re-runs this job: comment once a night.
-        if: github.event_name == 'schedule' && github.run_attempt == 1
+        if: github.event_name == 'schedule' && !cancelled() && github.run_attempt == 1
         continue-on-error: true
         timeout-minutes: 2
         run: |

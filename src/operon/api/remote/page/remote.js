@@ -8,7 +8,10 @@ let question = null;
 let timer = null;
 let shownShot = "";
 
-function say(text) { $("note").textContent = text; }
+// KAN-697: words about a lost reply stay over any other text until the next press.
+let unsure = "";
+
+function say(text) { $("note").textContent = unsure || text; }
 
 function show(id) {
   for (const section of ["pair", "home", "run"]) $(section).hidden = section !== id;
@@ -53,11 +56,18 @@ function noGoodAnswer(error) {
 
 async function attempt(action) {
   try {
+    unsure = "";
     say("");
     await action();
   } catch (error) {
     say(error.message);
   }
+}
+
+// KAN-697: a poll is not a press, so it leaves the lost-reply words up.
+async function poll() {
+  say("");
+  await refresh();
 }
 
 function stopPolling() {
@@ -109,10 +119,10 @@ async function refresh() {
     if (id !== runId) return;
     render(run);
     await picture(run);
-    if (id === runId && !run.done) timer = setTimeout(() => attempt(refresh), 3000);
+    if (id === runId && !run.done) timer = setTimeout(poll, 3000);
   } catch (error) {
     say(error.message);
-    if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(() => attempt(refresh), 10000);
+    if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(poll, 10000);
   }
 }
 
@@ -177,9 +187,20 @@ function on(id, event, action) {
   });
 }
 
-async function act(path, body) {
-  await call(base() + path, body);
+// KAN-697: with no good answer the press may have gone through. Say so, look again and never send it again.
+// True only after a good answer.
+async function act(path, body, maybe) {
+  try {
+    await call(base() + path, body);
+  } catch (error) {
+    if (!noGoodAnswer(error)) throw error;
+    unsure = "Operon gave no good answer; " + maybe + ". Check the task before you try again.";
+    say(unsure);
+    await refresh();
+    return false;
+  }
   await refresh();
+  return true;
 }
 
 on("pair-form", "submit", async () => {
@@ -204,18 +225,16 @@ on("start-form", "submit", async () => {
   await open(run.run_id);
 });
 on("back", "click", home);
-on("pause", "click", () => act("/pause", {}));
-on("stop", "click", () => act("/stop", {}));
-on("approve", "click", () => act("/approve", { question }));
-on("decline", "click", () => act("/decline", { question }));
-on("end-task", "click", () => act("/end", { question }));
+on("pause", "click", () => act("/pause", {}, "the task may have been paused"));
+on("stop", "click", () => act("/stop", {}, "the task may have been stopped"));
+on("approve", "click", () => act("/approve", { question }, "your yes may have arrived"));
+on("decline", "click", () => act("/decline", { question }, "your no may have arrived"));
+on("end-task", "click", () => act("/end", { question }, "the task may have ended"));
 on("answer-form", "submit", async () => {
-  await act("/answer", { question, text: $("answer").value });
-  $("answer").value = "";
+  if (await act("/answer", { question, text: $("answer").value }, "your answer may have arrived")) $("answer").value = "";
 });
 on("message-form", "submit", async () => {
-  await act("/message", { note: $("message").value });
-  $("message").value = "";
+  if (await act("/message", { note: $("message").value }, "your note may have arrived")) $("message").value = "";
 });
 on("report-button", "click", async () => {
   const report = await json(base() + "/report");

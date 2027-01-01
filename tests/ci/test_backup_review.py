@@ -604,3 +604,60 @@ def test_collect_says_when_a_read_failed(monkeypatch: pytest.MonkeyPatch, broken
     verdicts, waits, complete = br._collect("o/r", NOW)
     assert complete is (broken is None) and waits == []
     assert bool(verdicts) is (broken is None)
+
+
+def _posting_run(
+    monkeypatch: pytest.MonkeyPatch, prs: tuple[int, ...], lost: int, seen_on_look: int | None
+) -> tuple[int, list[str], list[float], int]:
+    """``cmd_run`` over ``prs`` where the post to ``lost`` gets no reply. Returns rc, posts, sleeps and looks."""
+    posts: list[str] = []
+    looks: list[str] = []
+    slept: list[float] = []
+    verdicts = [{"number": str(n), "pr": n, "commit_sha": HEAD, "findings": [], "base": "main"} for n in prs]
+
+    def run_gh(args: list[str]) -> Any:
+        posts.append(args[2])
+        return None if args[2] == str(lost) else subprocess.CompletedProcess(args, 0)
+
+    def gh_text(args: list[str]) -> str:
+        assert args == ["api", "--paginate", f"repos/o/r/issues/{lost}/comments"]
+        looks.append(args[-1])
+        if seen_on_look is None or len(looks) < seen_on_look:
+            return "[]"
+        comment = {"user": {"login": br._BACKUP_BOT}, "body": br.comment_body(HEAD, [], 5, lost, "main")}
+        return "[]\n" + json.dumps([comment])
+
+    monkeypatch.setattr(br.gate_common, "run_gh", run_gh)
+    monkeypatch.setattr(br.gate_common, "gh_text", gh_text)
+    monkeypatch.setattr(br.time, "sleep", slept.append)
+    monkeypatch.setattr(br, "_collect", lambda repo, now: (verdicts, [], True))
+    monkeypatch.setattr(br, "_write_verdicts", lambda items: None)
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("RUN_ID", "5")
+    monkeypatch.setenv("EVENT_NAME", "schedule")
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    return br.cmd_run(), posts, slept, len(looks)
+
+
+@pytest.mark.parametrize("look", [1, 3])
+def test_a_lost_post_reply_is_looked_for_and_never_posted_twice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], look: int
+) -> None:
+    rc, posts, slept, looks = _posting_run(monkeypatch, (1, 2, 3), lost=2, seen_on_look=look)
+    assert (rc, posts, looks) == (0, ["1", "2", "3"], look)
+    assert slept == [5] * (look - 1)
+    assert "::warning::" not in capsys.readouterr().out
+
+
+def test_a_post_that_is_not_found_warns_and_the_others_still_post(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, posts, slept, looks = _posting_run(monkeypatch, (1, 2, 3), lost=2, seen_on_look=None)
+    assert (rc, posts, looks, slept) == (0, ["1", "2", "3"], 3, [5, 5])
+    assert "::warning::PR 2: " in capsys.readouterr().out
+
+
+def test_a_run_that_posted_nothing_ends_red(monkeypatch: pytest.MonkeyPatch) -> None:
+    rc, posts, _slept, looks = _posting_run(monkeypatch, (2,), lost=2, seen_on_look=None)
+    assert (rc, posts, looks) == (1, ["2"], 3)

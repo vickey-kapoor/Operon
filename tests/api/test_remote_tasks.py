@@ -466,3 +466,33 @@ def test_every_file_action_of_the_file_guard_is_refused_for_a_phone() -> None:
     assert refused <= FILE_PATH_ACTIONS
     for kind in FILE_PATH_ACTIONS - {ActionType.TOOL}:
         assert phone_refusal(AgentAction(action_type=kind, x=1, y=2, text="/etc/passwd", selector="body")), kind
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("disk gone"), frontdoor.FrontDoorError("Run not found", 404)], ids=["oserror", "404"]
+)
+async def test_a_status_read_that_fails_after_a_start_still_gives_the_run_id(monkeypatch, tmp_path, error) -> None:
+    loop, _ = _setup(monkeypatch, tmp_path, [CLICK_SAVE])
+
+    async def broken(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(frontdoor, "run_status", broken)
+    async with client(pair_device()) as c:
+        response = await c.post("/api/runs", json={"intent": "Save the form"})
+    assert response.status_code == 202, response.text
+    assert list(response.json()) == ["run_id"]
+    assert await loop.run_store.get_run(response.json()["run_id"])
+
+
+async def test_a_start_that_fails_before_there_is_a_task_keeps_its_words(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path, [CLICK_SAVE])
+
+    async def broken(*args, **kwargs):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(frontdoor, "begin_run", broken)
+    async with client(pair_device()) as c:
+        response = await c.post("/api/runs", json={"intent": "Save the form"})
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Operon could not start that task. Look at the PC."

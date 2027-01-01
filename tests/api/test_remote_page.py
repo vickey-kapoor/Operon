@@ -128,3 +128,105 @@ def test_only_a_lost_start_reply_gets_the_may_have_started_words() -> None:
     # The start went through and only opening the task failed: its own words, not "may have started".
     failed = _press_start(start=[200, {"run_id": "old"}], open="drop")
     assert failed["note"] == "Failed to fetch" and failed["typed"] == ""
+
+
+# KAN-697: a button on an open task whose reply is lost. The poll's timer is kept and run by hand.
+BUTTONS = r"""
+const vm = require("vm");
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const given = JSON.parse(process.argv[2]);
+const ids = {};
+const listeners = {};
+const $ = (id) => ids[id] || (ids[id] = {
+  textContent: "", value: "", hidden: false, checked: false,
+  replaceChildren() {}, append() {},
+  addEventListener(event, handler) { listeners[id + " " + event] = handler; },
+});
+const calls = [];
+let timer = null;
+let readable = true;
+const reply = (status, body) => ({
+  ok: status < 400, status, statusText: "Status " + status, json: async () => body,
+});
+const fetch = async (path, options) => {
+  const call = (options.method || "GET") + " " + path;
+  calls.push(call);
+  if (options.method === "POST") {
+    if (given.post === "drop") throw new TypeError("Failed to fetch");
+    return reply(given.post[0], given.post[1]);
+  }
+  if (path === "/api/runs") return reply(200, { runs: [] });
+  if (!readable) throw new TypeError("Failed to fetch");
+  return reply(200, { run_id: "old", intent: "old task", state_label: "Working", steps: [], done: false,
+                      waiting: { kind: "question", question: "q" } });
+};
+const context = {
+  document: { getElementById: $, createElement: () => ({ addEventListener() {}, append() {} }) },
+  localStorage: { getItem: () => "device-key", removeItem() {} },
+  setTimeout: (callback) => { timer = callback; return 1; }, clearTimeout() {}, URL, fetch,
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+(async () => {
+  vm.createContext(context);
+  vm.runInContext(src, context);
+  await settle();
+  context.open("old");
+  await settle();
+  $("answer").value = "blue";
+  $("message").value = "use the red one";
+  const note = () => $("note").textContent;
+  const poll = async () => { const next = timer; timer = null; next(); await settle(); return note(); };
+  listeners[given.press]({ preventDefault() {} });
+  await settle();
+  const seen = { pressed: note(), answer: $("answer").value, message: $("message").value };
+  seen.polled = await poll();
+  readable = false;
+  seen.failedPoll = await poll();
+  readable = true;
+  seen.posts = calls.filter((call) => call.startsWith("POST ")).length;
+  listeners["back click"]({ preventDefault() {} });
+  await settle();
+  seen.after = note();
+  console.log(JSON.stringify(seen));
+})();
+"""
+
+
+def _press(press: str, post: Any) -> dict[str, Any]:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    given = json.dumps({"press": press, "post": post})
+    result = subprocess.run([node, "-e", BUTTONS, str(PAGE), given],
+                            capture_output=True, text=True, encoding="utf-8", check=False, timeout=30)
+    assert result.returncode == 0, result.stderr
+    seen: dict[str, Any] = json.loads(result.stdout)
+    assert seen["posts"] == 1  # never sent again
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("press", "maybe"),
+    [
+        ("pause click", "the task may have been paused"),
+        ("stop click", "the task may have been stopped"),
+        ("approve click", "your yes may have arrived"),
+        ("decline click", "your no may have arrived"),
+        ("end-task click", "the task may have ended"),
+        ("answer-form submit", "your answer may have arrived"),
+        ("message-form submit", "your note may have arrived"),
+    ],
+)
+def test_a_dropped_reply_to_a_button_says_what_may_have_happened(press: str, maybe: str) -> None:
+    seen = _press(press, "drop")
+    words = f"Operon gave no good answer; {maybe}. Check the task before you try again."
+    assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, words)
+    assert (seen["answer"], seen["message"]) == ("blue", "use the red one")
+    assert seen["after"] == ""
+
+
+@pytest.mark.parametrize("press", ["answer-form submit", "stop click"])
+def test_a_refused_button_keeps_operons_own_words(press: str) -> None:
+    seen = _press(press, [409, {"detail": "That question is old"}])
+    assert seen["pressed"] == "That question is old"
+    assert seen["polled"] == "" and seen["answer"] == "blue"

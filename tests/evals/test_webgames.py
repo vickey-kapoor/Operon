@@ -15,6 +15,7 @@ import pytest
 from evals import bench_runner
 from evals import webgames as w
 from tests.evals.fake_operon_process import fake_operon_python, gone
+from tests.evals.test_bench_runner import full_disk_report, printed_report
 from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
 WORD_A = "alpha-Word-123"
@@ -636,3 +637,16 @@ def test_kan_507_a_task_is_stopped_at_its_cost_cap(site_dir: Path, tasks_file: P
     assert (row["cost_capped"], row["failure_cause"], row["status"]) == (True, "cost_limit", "failed")
     assert row["error"] == "stopped at the task's cost cap" and row["lost_calls"] == 1
     assert gone(int((tmp_path / "child.pid").read_text()))
+
+
+def test_kan_685_a_report_that_cannot_be_saved_prints_its_scores(
+        site_dir: Path, tasks_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    full_disk_report(monkeypatch, "webgames")
+    out = tmp_path / "out"
+    with pytest.raises(OSError, match="No space"):
+        w.main(["run", "--site", str(site_dir), "--tasks-file", str(tasks_file), "--out-dir", str(out), "--only", "one"],
+               run=fake_operon([WORD_A], cost=0.5))
+    said = capsys.readouterr().out
+    kept = printed_report(said)
+    assert kept["summary"]["cost_usd"] == 0.5 and kept["results"][0]["task_id"] == "one"
+    assert "PASSED one" in said and not list(out.rglob("*.tmp"))

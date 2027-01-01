@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import io
 import json
 import logging
@@ -769,3 +770,30 @@ async def test_a_screenspot_run_has_no_categories_and_no_osworld_g(tmp_path, mon
     assert "by_category" not in report["summary"]["by_set"]["pro"]
     assert set(report["datasets"]) == {grounding.V2_REPO, grounding.PRO_REPO}
     assert f"{'set':12} {'type':6} " in capsys.readouterr().out  # the columns as before
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+async def test_kan_685_a_grounding_report_that_cannot_be_saved_is_printed(tmp_path, monkeypatch, capsys, flags) -> None:
+    monkeypatch.chdir(tmp_path)
+    usage = type("Usage", (), {"estimated_cost_usd": 0.01})()
+    samples = [Sample("a", "pro", "30,30", "a.png", (10, 10, 50, 50), "text", "app")]
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out"), *flags])
+    real = Path.write_text
+
+    def full_disk(self, text, *args_, **kwargs):
+        if '"complete": true' in text:
+            real(self, text[: len(text) // 2], *args_, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args_, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        await grounding.run(args, make_backend=lambda s: FakeBackend(s, usage), dataset=FakeDataset(samples))
+    seen = capsys.readouterr()
+    assert "::error::the report could not be saved" in seen.err
+    if flags:
+        assert json.loads(seen.out)["summary"]["cost_usd"] == 0.01
+    else:
+        assert grounding.format_report(grounding.summarize([])).splitlines()[0] in seen.out
+        assert "$0.01" in seen.out
+    assert not list((tmp_path / "out").glob(".*.tmp"))

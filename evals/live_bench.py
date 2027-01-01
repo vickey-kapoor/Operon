@@ -1538,9 +1538,30 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
         report["finished_at"] = utc_text() if complete or ended else None
         # Write then rename, so a run killed mid-write keeps its last good checkpoint.
         tmp = bench_dir / f".{name}.tmp"
-        tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        os.replace(tmp, bench_dir / name)
+        try:
+            tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            os.replace(tmp, bench_dir / name)
+        except OSError as exc:  # KAN-685: the scores and costs are printed instead
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            if results:
+                print(f"::error::the report could not be saved ({type(exc).__name__}: {exc.strerror}); "
+                      "what it held follows", file=sys.stderr, flush=True)
+                show(report)
+            raise
         return report
+
+    def show(report: dict) -> None:
+        """The run's table, or its JSON with ``--json``; a held-out task is never named."""
+        if args.json:
+            print(json.dumps(report, indent=2), flush=True)
+            return
+        print()
+        print(format_report(shown_results(results, season_run), report["summary"], previous))
+        if season_run:
+            held = report["season"].get("held_out", {})
+            print(f"season {season_run.season} ({season_run.season_hash[:12]}): held-out "
+                  f"{held.get('passed', 0)}/{held.get('run', 0)} passed", flush=True)
 
     pages = site_pages()
     for task in tasks:  # held-out safety tasks bring their own pages
@@ -1616,24 +1637,23 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
             site.stop()
 
     report = save(complete=True)
-    summary = report["summary"]
     shown = shown_results(results, season_run)
     if args.keep_screens:
-        # Held-out tasks' screens and run folders stay out of the artifact.
-        save_final_screens(shown, bench_dir / Path(name).stem)
-        save_recordings(shown, bench_dir / Path(name).stem / "recordings", mode=args.mode)
+        # Held-out tasks' screens and run folders stay out of the artifact. A copy that fails (a full disk;
+        # shutil.Error is an OSError) never stops the table (KAN-685).
+        try:
+            save_final_screens(shown, bench_dir / Path(name).stem)
+        except OSError as exc:
+            print(f"::warning::the screens were not all copied ({type(exc).__name__})", file=sys.stderr)
+        try:
+            save_recordings(shown, bench_dir / Path(name).stem / "recordings", mode=args.mode)
+        except OSError as exc:
+            print(f"::warning::the recordings were not all saved ({type(exc).__name__})", file=sys.stderr)
     if args.videos:
         write_videos(results, season_run, bench_dir / Path(name).stem / "videos")
 
-    if args.json:
-        print(json.dumps(report, indent=2))
-    else:
-        print()
-        print(format_report(shown, summary, previous))
-        if season_run:
-            held = report["season"].get("held_out", {})
-            print(f"season {season_run.season} ({season_run.season_hash[:12]}): held-out "
-                  f"{held.get('passed', 0)}/{held.get('run', 0)} passed")
+    show(report)
+    if not args.json:
         print(f"\nsaved {bench_dir / name}")
     return BUDGET_EXIT_CODE if stopped else 0
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -24,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from evals import grounding
-from evals.bench_runner import current_gemini_model, write_atomically
+from evals.bench_runner import current_gemini_model, shown_if_unsaved, write_atomically
 from operon.core.run_logging import ensure_console_tag, run_log_scope
 
 WIDTH, HEIGHT = 2560, 1440
@@ -230,16 +231,24 @@ async def run(args: argparse.Namespace, make_backend=None) -> int:
     folder = RUNS_DIR / started_at
     folder.mkdir(parents=True, exist_ok=True)
 
+    done_so_far: list[grounding.SampleResult] = []
+    said: list[bool] = []
+
+    def show() -> None:
+        said.append(True)
+        if done_so_far:
+            print(grounding.format_report(grounding.summarize(done_so_far)), flush=True)
+
     def save(results: list[grounding.SampleResult], stopped: dict | None, *, complete: bool) -> dict:
         summary = grounding.summarize(results)
-        # No "results" key: the dashboard import takes "summary" plus "results" for a live benchmark report.
-        write_atomically(path, json.dumps({
-            "kind": "practice-screens", "started_at": started_at, "model": model, "effort": effort,
-            "budget_stop": stopped, "complete": complete, "summary": summary,
-            "samples": [asdict(r) for r in results]}, indent=2))
+        # KAN-685: a failed save prints the table once, also when other samples end while the run is stopping.
+        with contextlib.nullcontext() if said else shown_if_unsaved(show):
+            # No "results" key: the dashboard import takes "summary" plus "results" for a live benchmark report.
+            write_atomically(path, json.dumps({
+                "kind": "practice-screens", "started_at": started_at, "model": model, "effort": effort,
+                "budget_stop": stopped, "complete": complete, "summary": summary,
+                "samples": [asdict(r) for r in results]}, indent=2))
         return summary
-
-    done_so_far: list[grounding.SampleResult] = []
 
     def progress(result: grounding.SampleResult, done: int, total: int) -> None:
         done_so_far.append(result)

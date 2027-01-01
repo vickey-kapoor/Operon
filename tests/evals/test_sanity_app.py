@@ -3,7 +3,9 @@ the app does wrong is the app's fault. Offline: a stand-in page and driver, no s
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -389,3 +391,203 @@ def test_the_free_check_wants_the_app_checks_and_fills_in_the_page(tmp_path: Pat
     part = next(p for p in case.script if p.get("functionCall", {}).get("name") == "navigate")
     filled = f.fill_page(part, '{"text": "Open http://127.0.0.1:4567/button in the browser."}')
     assert filled["functionCall"]["args"]["url"] == "http://127.0.0.1:4567/button"
+
+
+KEY = "fake-test-key"
+
+
+def failing_writes(monkeypatch: pytest.MonkeyPatch, *ways: str, name: str = "") -> None:
+    """A full disk for cleaning a file: the swap ("replace"), the copy beside it ("part") or the write over it
+    ("in_place") leaves half behind and raises. ``name`` limits it to one file."""
+    full = OSError(errno.ENOSPC, "No space left on device")
+    real_replace, real_write, real_open = os.replace, Path.write_bytes, Path.open
+
+    def replace(source, target):
+        if name in str(target):
+            raise full
+        real_replace(source, target)
+
+    def write_bytes(self, data):
+        if name in self.name:
+            real_write(self, data[: len(data) // 2])
+            raise full
+        return real_write(self, data)
+
+    class Half:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def write(self, data):
+            self.handle.write(data[: len(data) // 2])
+            raise full
+
+    def opened(self, mode="r", *args, **kwargs):
+        handle = real_open(self, mode, *args, **kwargs)
+        return Half(handle) if mode == "r+b" and name in self.name else handle
+
+    if "replace" in ways:
+        monkeypatch.setattr(os, "replace", replace)
+    if "part" in ways:
+        monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    if "in_place" in ways:
+        monkeypatch.setattr(Path, "open", opened)
+
+
+LOG = f"start {KEY} and {KEY} end, and a long tail of other words"
+CLEAN = "start [key] and [key] end, and a long tail of other words"
+
+
+def keys_in(folder: Path) -> list[str]:
+    return [p.name for p in folder.rglob("*") if p.is_file() and KEY.encode() in p.read_bytes()]
+
+
+@pytest.mark.parametrize("ways", [("replace",), ("part",), ("replace", "in_place"), ("part", "in_place")])
+def test_kan_685_no_key_is_left_on_disk_however_the_cleaning_of_a_file_fails(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ways: tuple[str, ...]) -> None:
+    report = tmp_path / "sanity-1.json"
+    report.write_text(LOG, encoding="utf-8")
+    failing_writes(monkeypatch, *ways)
+    if "in_place" in ways:
+        with pytest.raises(OSError):
+            a.write_clean(report, CLEAN.encode())
+        assert list(tmp_path.iterdir()) == []
+    else:
+        a.write_clean(report, CLEAN.encode())
+        assert list(tmp_path.iterdir()) == [report] and report.read_bytes() == CLEAN.encode()
+
+
+def no_unlink(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unlink(self, missing_ok=False):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+@pytest.mark.parametrize("ways", [(), ("part",), ("unlink",), ("unlink", "in_place")])
+def test_kan_685_a_log_is_cleaned_or_gone_or_said_to_be_left(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, ways: tuple[str, ...]) -> None:
+    log = tmp_path / "serve.log"
+    log.write_text(LOG, encoding="utf-8")
+    failing_writes(monkeypatch, *ways)
+    if "unlink" in ways:
+        no_unlink(monkeypatch)
+    assert a.clean_log(log, [KEY]) == CLEAN
+    monkeypatch.undo()
+    out = capsys.readouterr().out
+    if "in_place" in ways:  # nothing could be done with the file
+        assert "::error::an uncleaned log is left" in out
+        return
+    assert keys_in(tmp_path) == [] and "::error::" not in out
+    if "part" in ways:
+        assert list(tmp_path.iterdir()) == [] and "could not be saved" in out
+    else:
+        assert log.read_bytes() == CLEAN.encode()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be removed on Windows")
+@pytest.mark.parametrize("ways", [(), ("part",)])
+def test_kan_685_a_server_still_writing_adds_nothing_to_the_folder(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ways: tuple[str, ...]) -> None:
+    log = tmp_path / "serve.log"
+    log.write_text(LOG, encoding="utf-8")
+    with log.open("ab", buffering=0) as server:
+        failing_writes(monkeypatch, *ways)
+        a.clean_log(log, [KEY])
+        monkeypatch.undo()
+        server.write(f"late {KEY}".encode())
+    assert keys_in(tmp_path) == []
+
+
+def test_kan_685_no_server_log_says_nothing_about_deleting(tmp_path: Path, capsys) -> None:
+    assert a.clean_log(tmp_path / "serve.log", [KEY]) == ""
+    assert capsys.readouterr().out == "" and list(tmp_path.iterdir()) == []
+
+
+def test_kan_685_a_log_that_cannot_be_read_is_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    log = tmp_path / "serve.log"
+    log.write_text(KEY, encoding="utf-8")
+
+    def unreadable(self, *args, **kwargs):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    assert a.clean_log(log, [KEY]) == "" and not log.exists()
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_kan_685_a_server_that_will_not_stop_still_has_its_log_cleaned(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    monkeypatch.setattr(a, "port_in_use", lambda port: False)
+    monkeypatch.setattr(a, "SERVER_START_S", 20)
+    real_stop = a.stop_server
+
+    def stuck(server):
+        real_stop(server)
+        raise subprocess.TimeoutExpired("operon serve", 10)
+
+    monkeypatch.setattr(a, "stop_server", stuck)
+    job = {"work": str(tmp_path), "runs_root": str(tmp_path), "video": str(tmp_path / "v.webm")}
+    with pytest.raises(subprocess.TimeoutExpired):
+        a.drive(job, server_command=[sys.executable, "-c", "import os; print(os.environ['GEMINI_API_KEY'])"])
+    assert (tmp_path / "serve.log").read_text(encoding="utf-8").strip() == "[key]"
+    out = capsys.readouterr().out
+    assert "=== operon serve ===" in out and KEY not in out
+
+
+# The real ``main`` with a stand-in task, on a disk that fills when the result file is written.
+UNSAVED_RESULT = """
+import errno, pathlib, sys
+from evals import sanity_app as a
+real = pathlib.Path.write_text
+def write(self, text, *args, **kwargs):
+    if self.name == "result.json":
+        real(self, text[: len(text) // 2], *args, **kwargs)
+        raise OSError(errno.ENOSPC, "No space left on device")
+    return real(self, text, *args, **kwargs)
+pathlib.Path.write_text = write
+a.drive = lambda job: {"run_id": "r1", "timed_out": False, "app_checks": {"starts": {"ok": True, "why": ""}}}
+sys.exit(a.main([sys.argv[1]]))
+"""
+
+
+def test_kan_685_a_result_that_cannot_be_saved_reaches_the_caller_in_the_output(tmp_path: Path) -> None:
+    job = {"work": str(tmp_path)}
+    done, result = a.drive_task("unused", job, env=dict(os.environ), timeout_s=60,
+                                command=[sys.executable, "-c", UNSAVED_RESULT, str(tmp_path / "job.json")])
+    assert done.returncode == 0, done.stderr
+    assert result["run_id"] == "r1" and result["app_checks"]["starts"]["ok"] is True
+    assert json.dumps(result["app_checks"]) in done.stdout.splitlines()
+
+
+@pytest.mark.parametrize("out", ["", "words", "sanity_app result: m [1]", "sanity_app result: m {",
+                                 "sanity_app result: m {}\nmore", 'sanity_app result: {"run_id": "r1"}',
+                                 'sanity_app result: other {"run_id": "r1"}'])
+def test_kan_685_only_a_whole_last_result_line_with_the_mark_is_read(out: str) -> None:
+    assert a.printed_result(out, "m") == {}
+
+
+def test_kan_685_a_line_of_the_servers_log_is_not_the_drivers_result(tmp_path: Path) -> None:
+    log_line = 'print("=== operon serve ===\\nsanity_app result: {\\"run_id\\": \\"fake\\"}"); raise SystemExit(1)'
+    done, result = a.drive_task("unused", {"work": str(tmp_path)}, env=dict(os.environ), timeout_s=60,
+                                command=[sys.executable, "-c", log_line])
+    assert done.stdout.splitlines()[-1] == 'sanity_app result: {"run_id": "fake"}'
+    assert result == {}
+
+
+def test_kan_685_a_result_line_with_the_jobs_mark_is_read(tmp_path: Path) -> None:
+    says = ("import json, sys; mark = json.load(open(sys.argv[1]))['result_mark']; "
+            "print('sanity_app result: ' + mark + ' ' + json.dumps({'run_id': 'r1'}))")
+    marks = []
+    for _ in range(2):
+        _, result = a.drive_task("unused", {"work": str(tmp_path)}, env=dict(os.environ), timeout_s=60,
+                                 command=[sys.executable, "-c", says, str(tmp_path / "job.json")])
+        assert result == {"run_id": "r1"}
+        marks.append(json.loads((tmp_path / "job.json").read_text(encoding="utf-8"))["result_mark"])
+    assert marks[0] != marks[1] and len(marks[0]) == 32

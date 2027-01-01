@@ -25,7 +25,9 @@ from evals.bench_runner import (
     _run_folders,
     cost_text,
     is_unpriced,
+    print_saved,
     run_prices,
+    shown_if_unsaved,
     stopped_row,
     utc_text,
     write_atomically,
@@ -68,7 +70,8 @@ def keep_cost(note: Path) -> str | None:
     report["prices"] = run_prices(results, report["started_at"])
     report["complete"] = False
     report["finished_at"] = utc_text()
-    write_atomically(target, json.dumps(report, indent=1))
+    with shown_if_unsaved(lambda: print_saved([row], {})):  # KAN-685: a paid row is printed if it cannot be saved
+        write_atomically(target, json.dumps(report, indent=1))
     return f"Added a task that was cut off to {target.name}: {cost_text(row, 4)}."
 
 

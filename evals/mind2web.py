@@ -19,6 +19,7 @@ Running costs real credits (agent model plus the grader model): it is started by
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -66,6 +67,7 @@ from evals.bench_runner import (
     lost_words,
     new_run_folder,
     parse_run_id,
+    print_saved,
     read_steps,
     record_stopped_task,
     run_cost,
@@ -77,6 +79,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    shown_if_unsaved,
     task_cap,
     task_runner,
     task_timing,
@@ -422,10 +425,12 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     write_task_log(str(out / "logs"), task["task_id"], f"timed_out={timed_out} error={error}", out_text, err_text, wall)
     run_id = run_id or find_run_since(runs_root, wall)
     run_dir = Path(runs_root) / run_id if run_id else None
+    lost_steps = 0
     try:
         counts = write_trajectory(task, run_dir, out / "trajectories" / task["task_id"])
     except OSError as exc:
-        counts = {"steps": 0, "screenshots": 0}
+        lost_steps = sum(p.is_dir() for p in run_dir.glob("step_*")) if run_dir else 0
+        counts = {"steps": lost_steps, "screenshots": 0}  # KAN-685: the steps that ran, though not copied
         error = error or "trajectory: " + error_text(exc, 300 - len("trajectory: "))
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
@@ -446,6 +451,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id),
             "fresh_look": run_fresh_look(run_id, runs_root),
             **({"cost_capped": True} if capped else {}),
+            **({"trajectory_lost": True} if lost_steps else {}),
             # No setup phase, and the official grader runs later, over the whole report.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
                                   error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
@@ -593,13 +599,17 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
+            print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} {cost_text(result)} {result['seconds']}s",
+                  flush=True)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
-            print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} {cost_text(result)} {result['seconds']}s")
         finished = True
     finally:
-        save(complete=finished, ended=True)
-        if args.videos:
-            save_task_videos(results, out, args.operon_python, videos_dir=base / "videos")  # where the workflow uploads from
+        try:
+            with shown_if_unsaved(lambda: print_saved(results, summarize(results))):
+                save(complete=finished, ended=True)
+        finally:
+            if args.videos:
+                save_task_videos(results, out, args.operon_python, videos_dir=base / "videos")  # where the workflow uploads from
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     if no_score(results):
         print(f"::error::{no_score_line(results)}")
@@ -615,6 +625,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 GRADER_COST_NOTE = "not measured: the grader's usage was not recorded"
 GRADER_USAGE_ENV = "OPERON_GRADER_USAGE"  # where GRADER_LAUNCHER appends one JSON line per reply
 GRADER_USAGE_LOST = "grader usage not recorded ("  # what GRADER_LAUNCHER prints when it cannot append that line
+GRADER_BROKE_GAP = "a grader try ended with an error and may have made calls that were not recorded"  # KAN-685
 # A longer prompt bills at a higher long-context rate that the price table does not hold (OpenAI's GPT-6 Luna page).
 GRADER_LONG_PROMPT_TOKENS = 272_000
 
@@ -923,7 +934,8 @@ def read_labels(output_dir: Path, model: str) -> dict[str, int]:
     labels: dict[str, int] = {}
     path = grader_output_path(output_dir, model)
     if path.is_file():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        # KAN-685: a half-written character spoils only its own line
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 row = json.loads(line)
                 labels[str(row["task_id"])] = int(row["predicted_label"])
@@ -1166,7 +1178,13 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         if not isinstance(report, dict) or report.get("benchmark") != BENCHMARK:
             raise ValueError("it is not an Online-Mind2Web report")
         drop_grades(report)
-        write_atomically(report_path, json.dumps(report, indent=1))
+        try:
+            write_atomically(report_path, json.dumps(report, indent=1))
+        except OSError:  # KAN-685: the report is removed below, so its costs are printed first
+            with contextlib.suppress(Exception):  # a print problem must not stop the removal
+                print("the report could not be saved; what it held follows")
+                print_saved(report["results"], report["summary"])
+            raise
     except Exception as exc:
         report_path.unlink(missing_ok=True)
         print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
@@ -1192,6 +1210,10 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     for r in results:
         if r.get("cut_off"):  # never finished: neither passed nor failed, and nothing to ask the grader
             r.update(passed=None, score=None, grade_note="the run was stopped during this task")
+            continue
+        if r.get("trajectory_lost") and isinstance(r.get("task_id"), str) and r["task_id"] in known_ids:
+            # KAN-685: not the model's failure, so it is left without a label
+            r.update(passed=False, score=0, ungraded=True, grade_note="its screenshots could not be saved")
             continue
         reason = ungradable_reason(r, trajectories, known_ids)
         if reason:
@@ -1219,6 +1241,15 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 first_error = exc
                 print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
                 labels = read_labels(stage / "out", args.grader_model)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:  # the same, e.g. a full disk (KAN-685)
+                first_error = exc
+                print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                if not isinstance(exc, OSError):  # an OSError may mean the grader never started
+                    gaps.append(GRADER_BROKE_GAP)
+                try:
+                    labels = read_labels(stage / "out", args.grader_model)
+                except OSError:
+                    labels = {}
             # One error in the grader's single sorted worker leaves every later task without a label (upstream
             # run.py has no per-task error handling), so a task still missing is asked again on its own, in its own
             # folder: a task that always crashes the grader cannot hold back the tasks after it. The output folder
@@ -1229,8 +1260,10 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     if left <= 0:
                         break
                     alone = stage / f"retry{attempt}" / r["task_id"]
+                    staged = False
                     try:
                         stage_trajectory(trajectories / r["task_id"], alone / r["task_id"], texts[r["task_id"]])
+                        staged = True
                         labels.update(run_grader(grader_dir, alone, stage / "out", model=args.grader_model,
                                                  python=args.grader_python, api_key=api_key, run=run,
                                                  base_url=args.grader_base_url, gaps=gaps,
@@ -1240,6 +1273,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     except (OSError, ValueError, subprocess.SubprocessError) as exc:  # the same, e.g. a full disk
                         print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
                         first_error = first_error or exc  # with no label at all, the grading still fails (KAN-673)
+                        if staged and not isinstance(exc, OSError):
+                            gaps.append(GRADER_BROKE_GAP)
             if first_error is not None and not labels:  # the grader itself does not work: fail loudly
                 raise first_error
             spend = grader_spend(grader_usage_path(stage / "out"), gaps)

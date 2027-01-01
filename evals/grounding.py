@@ -835,7 +835,14 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
             from evals.leaderboard.season import report_block
 
             report["season"] = report_block(season_run)
-        write_atomically(path, json.dumps(report, indent=2))
+        try:
+            write_atomically(path, json.dumps(report, indent=2))
+        except OSError as exc:
+            if complete or crashed:  # KAN-685: the run is over, so what it paid for is printed
+                print(f"::error::the report could not be saved ({type(exc).__name__}: {exc.strerror}); "
+                      "what it held follows", file=sys.stderr, flush=True)
+                print(json.dumps(report, indent=2) if args.json else format_report(summary), flush=True)
+            raise
         return report
 
     done_so_far: list[SampleResult] = []

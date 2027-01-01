@@ -171,7 +171,12 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
         "run_ended_with_a_report": bool(report),
     }
     result["passed"] = all(result["checks"].values())
-    (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    try:
+        (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    except OSError as exc:  # KAN-685: ``main`` still prints the paid result
+        with contextlib.suppress(OSError):
+            (out / "result.json").unlink(missing_ok=True)
+        print(f"::warning::result.json could not be saved ({type(exc).__name__})", file=sys.stderr, flush=True)
     return result
 
 

@@ -22,14 +22,18 @@ from operon.api.observer import (
     list_runs,
     load_run_snapshot,
     reconcile_orphaned_browser_run,
+    saved_as_running,
 )
 from operon.api.run_export import EXPORT_WITHHELD, needs_cleaning
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
+from operon.api.ws_stream import _held_record
+from operon.core.runtime import current_runtime
 from operon.core.secret_text import mask_for_api
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
 from operon.models.common import RunStatus
+from operon.store.background_writer import bg_writer
 
 router = APIRouter()
 
@@ -38,6 +42,35 @@ def _executor_of_run(run_id: str):
     """The executor that holds ``run_id``'s browser: a parallel run's own, else the shared one."""
     own = _loops.loop_for_run(run_id)
     return (own if own is not None else get_agent_loop()).executor
+
+
+async def _reconcile(run_id: str, current_url: str | None) -> None:
+    """Mark a browser run whose page is gone as interrupted, unless this process knows it stopped running.
+
+    KAN-686: that run's last save may still be queued or have been lost, so the file can show it as running.
+    A lost save is saved again here. No await before the look in memory: nothing may change between the
+    caller's page read and it."""
+    if current_url is None:
+        record = current_runtime().stopped_saved_runs.get(run_id)
+        if record is not None:
+            store = _loops.desktop_read_view().run_store
+        else:
+            own = _loops.loop_for_run(run_id)
+            loop = own if own is not None else get_agent_loop()
+            record = _held_record(run_id, loop)
+            if record is not None and record.status is not RunStatus.RUNNING:
+                store = loop.run_store
+            else:
+                record = None
+        if record is not None:
+            await bg_writer.flush()  # a queued save lands
+            if saved_as_running(run_id):
+                # The save was lost. No await between that read and this save. If the disk still refuses it,
+                # the page shows "running" and the next look tries again.
+                await store.save_state(record)
+                await bg_writer.flush()
+            return
+    reconcile_orphaned_browser_run(run_id, has_live_session=current_url is not None)
 
 
 @router.get("/observer/api/runs")
@@ -52,7 +85,7 @@ async def observer_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict:
         executor = _executor_of_run(run["run_id"])
         if hasattr(executor, "current_url_for_run"):
             current_url = await executor.current_url_for_run(run["run_id"])
-            reconcile_orphaned_browser_run(run["run_id"], has_live_session=current_url is not None)
+            await _reconcile(run["run_id"], current_url)
     # KAN-192: the second listing (per-run usage) is the same slow scan.
     return {"runs": await asyncio.to_thread(list_runs, limit=limit)}
 
@@ -67,7 +100,7 @@ async def observer_run(run_id: str) -> dict:
         current_url = await executor.current_url_for_run(run_id)
     if not desktop_loop_holds_run(run_id):
         # A live desktop run has no browser page, which is not a sign it died.
-        reconcile_orphaned_browser_run(run_id, has_live_session=current_url is not None)
+        await _reconcile(run_id, current_url)
     try:
         # KAN-192: a full replay blocks the live view if it runs on the event loop.
         snapshot = await asyncio.to_thread(load_run_snapshot, run_id)

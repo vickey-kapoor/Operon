@@ -188,31 +188,51 @@ def write_clean(path: Path, clean: bytes) -> None:
 
 
 def clean_log(log: Path, values: list[str]) -> str:
-    """Take the keys out of a server's log and give the cleaned text. A log that cannot be read or cleaned is deleted.
+    """Take the keys out of a server's log and give the cleaned text. The log is removed and written anew, so a server
+    that would not stop can add nothing to the file in the folder. A log that cannot be read or saved is deleted.
     Never raises OSError (KAN-685)."""
-    said = ""
+    left = f"::error::an uncleaned log is left and must not be uploaded: {log.name}"  # the workflow's scrub step fails
     try:
         said = scrub(log.read_text(encoding="utf-8", errors="replace"), values)
-        write_clean(log, said.encode("utf-8"))
+    except FileNotFoundError:
+        return ""  # there was no server log
     except OSError as exc:
         try:
             log.unlink(missing_ok=True)
-        except OSError:  # the workflow's own scrub step then fails on it, so nothing is uploaded
-            print(f"::error::an uncleaned log is left and must not be uploaded: {log.name} ({type(exc).__name__})",
-                  flush=True)
+        except OSError:
+            print(f"{left} ({type(exc).__name__})", flush=True)
         else:
-            print(f"::warning::the server log could not be cleaned ({type(exc).__name__}), so it was deleted",
-                  flush=True)
+            print(f"::warning::the server log could not be read ({type(exc).__name__}), so it was deleted", flush=True)
+        return ""
+    data = said.encode("utf-8")
+    try:
+        log.unlink()  # this also frees its room on a full disk
+    except OSError:
+        try:
+            with log.open("r+b") as out:
+                out.write(data)
+                out.truncate()
+        except OSError as exc:
+            print(f"{left} ({type(exc).__name__})", flush=True)
+        return said
+    try:
+        log.write_bytes(data)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            log.unlink(missing_ok=True)
+        print(f"::warning::the cleaned server log could not be saved ({type(exc).__name__})", flush=True)
     return said
 
 
-def printed_result(out: str) -> dict[str, Any]:
-    """The result a driver printed as its last line because it could not save it, else ``{}`` (KAN-685)."""
+def printed_result(out: str, mark: str) -> dict[str, Any]:
+    """The result a driver printed as its last line because it could not save it, else ``{}``. Only a line with this
+    task's ``mark`` counts, so a line of the server's log is never taken as the result (KAN-685)."""
     lines = [line for line in out.splitlines() if line.strip()]
-    if not lines or not lines[-1].startswith(RESULT_LINE):
+    start = f"{RESULT_LINE}{mark} "
+    if not lines or not lines[-1].startswith(start):
         return {}
     try:
-        result = json.loads(lines[-1][len(RESULT_LINE):])
+        result = json.loads(lines[-1][len(start):])
     except ValueError:
         return {}
     return result if isinstance(result, dict) else {}
@@ -227,7 +247,8 @@ def drive_task(python: str, job: dict[str, Any], *, env: dict[str, str], timeout
     result_file = work / "result.json"
     result_file.unlink(missing_ok=True)
     job_file = work / "job.json"
-    job_file.write_text(json.dumps({**job, "result": str(result_file)}), encoding="utf-8")
+    mark = secrets.token_hex(16)  # KAN-685: tells the driver's own result line from any other
+    job_file.write_text(json.dumps({**job, "result": str(result_file), "result_mark": mark}), encoding="utf-8")
     root = str(Path(__file__).resolve().parent.parent)
     path = [os.path.abspath(p) for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
     env = {**env, "PYTHONPATH": os.pathsep.join([*path, root])}
@@ -244,7 +265,7 @@ def drive_task(python: str, job: dict[str, Any], *, env: dict[str, str], timeout
     try:
         result = json.loads(result_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        result = printed_result(out or "")
+        result = printed_result(out or "", mark)
     return subprocess.CompletedProcess(command, process.returncode, out, err), result
 
 
@@ -534,7 +555,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")
     except OSError as exc:  # KAN-685: the paid result goes to drive_task in the output instead
         print(f"::warning::the result file could not be saved ({type(exc).__name__}); it follows", flush=True)
-        print(RESULT_LINE + json.dumps(result), flush=True)
+        print(f"{RESULT_LINE}{job['result_mark']} {json.dumps(result)}", flush=True)
     return 0
 
 

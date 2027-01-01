@@ -836,14 +836,16 @@ def print_report(path: Path, clean: bytes) -> None:
         text = json.dumps(json.loads(text), separators=(",", ":"))
     except ValueError:
         text = " ".join(text.split())
-    print(f"::warning::{path.name} could not be saved without its keys, so it was deleted; it follows", flush=True)
+    print(f"::warning::{path.name} could not be saved without its keys, so its content was deleted; it follows",
+          flush=True)
     print(text, flush=True)
 
 
 def scrub(folder: Path) -> int:
     """Take every model key out of the text files under ``folder``; returns how many files changed. The repository is
-    public, so run it before an upload. A file that cannot be written is deleted, and a deleted report is printed. One
-    bad file does not stop the others; the first OSError is raised at the end, and then nothing is uploaded."""
+    public, so run it before an upload. A file that cannot be written is deleted, and a deleted report is printed; a
+    ``sanity-*.json`` report is left empty, so ``spent_before`` refuses to count it as nothing. One bad file does not
+    stop the others; the first OSError is raised at the end, and then nothing is uploaded."""
     changed, failed = 0, None
     for path in list(folder.rglob("*")):  # a list: files are replaced while walking
         try:
@@ -858,6 +860,11 @@ def scrub(folder: Path) -> int:
             except OSError:
                 if not path.exists() and any(fnmatch.fnmatch(path.name, name) for name in REPORTS):
                     print_report(path, clean)
+                    if fnmatch.fnmatch(path.name, "sanity-*.json"):
+                        try:
+                            path.touch()  # KAN-685: the delete made room; the next model must not start
+                        except OSError:
+                            print(f"::error::the cost in {path.name} is not counted against the shared cap", flush=True)
                 raise
             changed += 1
         except OSError as exc:

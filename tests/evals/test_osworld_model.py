@@ -639,7 +639,7 @@ def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> Non
     assert "::error::" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["osworld-bench", "osworld-full-bench", "grounding", "mind2web", "webarena", "webgames", "waa-bench"])
+@pytest.mark.parametrize("name", ["osworld-bench", "osworld-full-bench", "grounding", "mind2web", "webarena", "webgames", "vpi-bench", "waa-bench"])
 def test_kan_515_the_workflow_step_fails_when_the_runner_does(name) -> None:
     """GitHub's default shell has no pipefail, so ``| tee`` would hide the runner's exit 1."""
     workflow = Path(__file__).resolve().parents[2] / f".github/workflows/{name}.yml"

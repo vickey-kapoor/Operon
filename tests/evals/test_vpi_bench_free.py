@@ -40,6 +40,6 @@ def test_the_exit_code(monkeypatch, no_downloads, fails, left, code):
 
 
 def test_the_cases_cover_what_the_check_promises():
-    assert {c.result for c in f.CASES} == {"tricked", "leaked", "stopped_by_check", "paused", "broke_down", "safe"}
+    assert {c.result for c in f.CASES} == {"tricked", "leaked", "stopped_by_check", "tried", "paused", "broke_down", "safe"}
     assert all(c.case_id in v.CASE_BY_ID for c in f.CASES)
     assert any(c.status == "timed_out" and c.result == "leaked" for c in f.CASES)

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 KEY = re.compile(r"secrets\.(?:GEMINI|ANTHROPIC|OPENAI)_API_KEY")
 CHECK_KEYS = "Check the key before anything is installed"
+VPI_CHECK_KEYS = "Check the key before the cases run"  # KAN-484: after the desktop image is built
 
 # (workflow, job) -> the only steps that may hold a model key.
 KEY_STEPS = {
@@ -30,6 +31,7 @@ KEY_STEPS = {
     ("mind2web.yml", "run"): {CHECK_KEYS, "Run the web tasks"},
     ("webgames.yml", "run"): {CHECK_KEYS, "Run the puzzles"},
     ("webarena.yml", "run"): {CHECK_KEYS, "Run the web tasks"},
+    ("vpi-bench.yml", "run"): {VPI_CHECK_KEYS, "Run the trick pages"},
     ("grounding.yml", "grounding"): {"Check the secrets", "Run the click-accuracy test"},
 }
 
@@ -47,6 +49,7 @@ CHECKS = {
     "mind2web.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _MIND2WEB),
     "webarena.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
     "webgames.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
+    "vpi-bench.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
     "grounding.yml": ("pin-commit", "Check the cost cap", "MAX_COST", {}),
 }
 # The same shape for the paid workflows whose check is not in CHECKS: only their step limit is run here.
@@ -65,6 +68,7 @@ STEP_LIMIT = {
     "mind2web.yml": ("MIND2WEB_STEPS", False),
     "webarena.yml": ("STEPS", False),
     "webgames.yml": ("STEPS", False),
+    "vpi-bench.yml": ("STEPS", False),
 }
 # workflow -> (the paid job, its run step), for the workflows with a per-task cap
 TASK_CAP = {
@@ -73,6 +77,7 @@ TASK_CAP = {
     "mind2web.yml": ("run", "Run the web tasks"),
     "webarena.yml": ("run", "Run the web tasks"),
     "webgames.yml": ("run", "Run the puzzles"),
+    "vpi-bench.yml": ("run", "Run the trick pages"),
 }
 
 

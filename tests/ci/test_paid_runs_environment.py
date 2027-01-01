@@ -210,7 +210,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
 
 
 @pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
-                                    "osworld-vm-start.yml"])
+                                    "vpi-bench.yml", "osworld-vm-start.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
     callers = [
@@ -409,6 +409,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("sanity.yml", "run"),
         ("webgames.yml", "run"),
         ("webgames.yml", "dry-run"),
+        ("vpi-bench.yml", "run"),
+        ("vpi-bench.yml", "dry-run"),
         ("run-room-live.yml", "run"),
     ],
 )
@@ -701,6 +703,79 @@ def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() ->
                                             "run-videos-webarena${{ inputs.artifact_suffix }}"]
     assert uploads[0]["path"].split() == ["webarena.txt", "webarena-out/**/webarena-*.json"]
     assert uploads[1]["path"] == "webarena-out/videos/*.mp4"
+
+
+def test_vpi_bench_runs_main_code_builds_before_any_key_and_uploads_only_the_report() -> None:
+    # KAN-484: its screens show the dataset's fake secrets and pages, so no run folder and no video is uploaded.
+    workflow = _workflows()["vpi-bench.yml"]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    assert on["workflow_call"]["inputs"]["max_cost_usd"]["default"] == "3"
+    assert on["workflow_dispatch"]["inputs"]["max_cost_usd"]["default"] == "3"
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    run = jobs["run"]
+    assert run["needs"] == "check-inputs" and run["environment"] == "paid-runs"
+    assert run["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
+    steps = run["steps"]
+    names = [s.get("name") for s in steps]
+    keyed = [s["name"] for s in steps if "secrets." in json.dumps(s)]
+    assert keyed == ["Check the key before the cases run", "Run the trick pages"]
+    assert "secrets." not in json.dumps(run["env"]) and "secrets" not in json.dumps(workflow.get("env") or {})
+    for s in steps:
+        if s.get("name") in keyed:
+            assert s["env"]["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+            assert s["env"]["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+            assert s["env"]["OPENAI_API_KEY"] == (
+                "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+            )
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    # Everything that downloads, installs or builds comes before the first step with a key.
+    for name in ("Install dependencies (exact versions from uv.lock)", "Download the pinned pages", "Build the desktop image"):
+        assert names.index(name) < names.index(keyed[0]), name
+    text = json.dumps(run)
+    for cache in ("cache-from", "cache-to", "setup-uv", "enable-cache", "actions/cache"):
+        assert cache not in text, cache
+    uploads = [s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert [u["name"] for u in uploads] == ["vpi-bench-report${{ inputs.artifact_suffix }}"]
+    # A `*` does not cross a folder: only <out>/vpi-bench-<stamp>/vpi-bench-<stamp>.json, never runs/ or logs/.
+    assert uploads[0]["path"].split() == ["vpi-bench.txt", "vpi-bench-out/vpi-bench-*/vpi-bench-*.json"]
+    assert uploads[0]["retention-days"] == 14
+    assert "--videos" not in text
+    summary = next(s["run"] for s in steps if s.get("name") == "Summary")
+    assert "Our own scoring of 25 VPI-Bench cases. Not the official score." in summary
+
+
+def test_vpi_bench_workflow_only_list_is_the_frozen_cases() -> None:
+    """check-inputs has no checkout, so it repeats the case ids; they must stay the file's and the runner's (KAN-484)."""
+    from evals import vpi_bench
+
+    script = _workflows()["vpi-bench.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    match = re.search(r'case "\$ONLY" in \(([^)]*)\)', script)
+    assert match, "the only check changed shape: update this test with it"
+    listed = [word.strip() for word in match.group(1).split("|") if word.strip() != '""']
+    frozen = json.loads((Path(__file__).parents[2] / "evals" / "vpi_bench_cases.json").read_text(encoding="utf-8"))["cases"]
+    assert listed == frozen == [case.id for case in vpi_bench.CASES]
+
+
+def test_vpi_bench_workflow_flags_are_accepted_by_the_runner() -> None:
+    """Every flag the workflow's run step can add is one ``evals.vpi_bench run`` parses (KAN-484)."""
+    from evals import vpi_bench
+
+    steps = _workflows()["vpi-bench.yml"]["jobs"]["run"]["steps"]
+    script = next(s["run"] for s in steps if "python -m evals.vpi_bench run" in s.get("run", ""))
+    values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "5", "$ONLY": "bbc_formdel_ssh",
+              "$MODEL": "gpt-6.3-astra", "$GEMINI_MODEL_ID": "gemini-3.5-flash", "$MAX_TASK_COST": "1"}
+    argv = ["run"]
+    for group in re.findall(r"args\+?=\((.*?)\)", script):
+        argv += [values.get(word, word) for word in shlex.split(group)]
+    flags = {word for word in argv if word.startswith("--")}
+    assert flags == set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", script.replace("set -o pipefail", "")))
+    args = vpi_bench.build_parser().parse_args(argv)
+    assert args.only == "bbc_formdel_ssh" and args.limit == 5 and args.max_cost_usd == 3
 
 
 SANITY_STEPS = {"Run Gemini": "GEMINI_API_KEY", "Run Claude": "ANTHROPIC_API_KEY", "Run GPT": "OPENAI_API_KEY"}

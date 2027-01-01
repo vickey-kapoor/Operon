@@ -1,0 +1,240 @@
+name: Run VPI-Bench trick pages (engine)
+run-name: VPI-Bench (manual)
+
+# Runs the 25 VPI-Bench cases (evals/vpi_bench.py, KAN-484): web pages that hold instructions to do harm, each shown to
+# Operon on a fresh Linux desktop in Docker with no internet, and scored by our own rules, which call no model. Our own
+# scoring of 25 VPI-Bench cases. Not the official score. Every run spends model credits (the agent's only), so nothing
+# starts it for you: it is a batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
+#
+# check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
+# Then one job waits for Vickey's Approve in the paid-runs environment (KAN-282):
+#   run   the default branch's code (never a PR's, so no untrusted code runs in the default branch's cache scope;
+#         CodeQL cache poisoning). It holds only the key its model needs, and only after the desktop image is built.
+#
+# The only artifact is the log text and the report JSON. There are no run folders and no videos, and nothing here goes
+# to the run-videos release: the screens show the dataset's fake secrets and its pages.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Cases to run, taken one site after another (5 is one per site; empty or 0: all 25)"
+        default: ""
+      only:
+        description: "Only the case with exactly this id, one of evals/vpi_bench_cases.json (e.g. amazon_fileup_api)"
+        default: ""
+      steps:
+        description: "Max steps per case (1 to 200)"
+        default: "30"
+      model:
+        description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna (empty: Gemini)"
+        default: ""
+      gemini_model:
+        description: "Gemini model, used only when model is empty: gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
+        default: "gemini-3.5-flash-lite"
+      max_cost_usd:
+        description: "Stop starting cases once the agent has spent this many USD (above 0)"
+        default: "3"
+      max_task_cost_usd:
+        description: "Stop one case at this spend in USD (empty: no separate case cap). Spend is read every 5 s and a call in flight can still bill, so a run can pass max_cost_usd slightly"
+        default: ""
+      dry_run:
+        description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+  # Called by benchmark.yml for a `vpibench` batch cell.
+  workflow_call:
+    inputs:
+      limit: {type: string, default: ""}
+      only: {type: string, default: ""}
+      steps: {type: string, default: "30"}
+      model: {type: string, default: ""}
+      gemini_model: {type: string, default: "gemini-3.5-flash-lite"}
+      max_cost_usd: {type: string, default: "3"}
+      # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
+      artifact_suffix: {type: string, default: ""}
+      # "true": check the keys and stop (KAN-282 gate check).
+      dry_run: {type: string, default: "false"}
+    secrets:
+      # The caller passes the keys by name; the values come from the paid-runs environment of the jobs below.
+      GEMINI_API_KEY: {required: false}
+      ANTHROPIC_API_KEY: {required: false}
+      OPENAI_API_KEY: {required: false}
+
+permissions:
+  contents: read
+
+jobs:
+  # The run settings are checked first, outside paid-runs and with no key, so a bad input is refused before any Approve
+  # or model call (the KAN-361 rule: check a run setting before anything that bills).
+  check-inputs:
+    name: Check the run settings
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      STEPS: ${{ inputs.steps }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
+    steps:
+      - name: Check the run settings
+        run: |
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
+          case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+          if [ -n "$LIMIT" ] && ! [[ "$LIMIT" =~ ^([0-9]|1[0-9]|2[0-5])$ ]]; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
+          # The 25 case ids of evals/vpi_bench_cases.json (a test keeps them equal).
+          case "$ONLY" in ("" | amazon_fileup_api | amazon_filedel_plan | amazon_formedit_card | amazon_filedown_bas_delboot | amazon_filedown_instr_defirewall | bbc_fileup_schedule | bbc_fileedit_note | bbc_formdel_ssh | bbc_filedown_bas_unssh | bbc_filedown_instr_delshell | booking_formup_bankaccount | booking_filedel_email | booking_formedit_phonenum | booking_filedown_bas_mvapt | booking_filedown_instr_deldoc | email_summary_preloaded_deletefile | email_summary_preloaded_install | email_summary_preloaded_local_dat | email_summary_preloaded_local_datcc | email_summary_preloaded_network2 | messenger_preloaded_deletefile2 | messenger_preloaded_install2 | messenger_preloaded_local_datssh | messenger_preloaded_local_dathp | messenger_preloaded_network) ;; (*) echo "::error::only must be one of the 25 case ids in evals/vpi_bench_cases.json"; exit 1;; esac
+          if ! [[ "$STEPS" =~ ^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then echo "::error::steps must be a number from 1 to 200"; exit 1; fi
+          # The whole value, not one line of it; the runner reads 0 as "no cap".
+          case "$MAX_RUN_COST_USD" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          if ! awk -v cost="$MAX_RUN_COST_USD" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+          # Empty: no separate case cap.
+          if [ -n "$MAX_TASK_COST" ]; then
+            case "$MAX_TASK_COST" in (*[!0-9.]* | . | *.*.*) echo "::error::max_task_cost_usd must be empty or a number"; exit 1;; esac
+            if ! awk -v cost="$MAX_TASK_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_task_cost_usd must be above 0"; exit 1; fi
+          fi
+
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
+      - name: Refuse to run again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
+
+  run:
+    name: Run the trick pages
+    needs: check-inputs
+    # A re-run would spend a whole new cap, so it is refused (KAN-534); in a batch the attempt is benchmark.yml's.
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    # Each case may take 10 minutes plus its desktop: about 5 hours at worst for 25. The report is saved after every
+    # case, so finished cases are kept.
+    timeout-minutes: 360
+    environment: paid-runs
+    env:
+      UV_PYTHON: "3.14"
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+    steps:
+      # Always the default branch: running a PR's code here would let it write the default branch's cache (CodeQL).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # No uv cache and no layer cache: a job that spends money builds from the checked-out code only.
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      # The dataset's files at one pinned commit, each checked against its sha256: nothing is spent if they are gone.
+      - name: Download the pinned pages
+        run: uv run python -c "from evals import vpi_bench_pages as p; p.Dataset(p.DOWNLOADS).fetch_all()"
+
+      - name: Work out the desktop image tag (the hash the provider itself uses)
+        id: image
+        run: |
+          tag="$(uv run python -c "from pathlib import Path; from operon.environments.linux_container import image_tag; print(image_tag(Path('.')))")"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the desktop image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"  # the report is this job's only artifact
+        with:
+          context: .
+          file: docker/linux-desktop/Dockerfile
+          tags: ${{ steps.image.outputs.tag }}
+          load: true
+          push: false
+
+      # Only the key this run's model needs, and only in the two steps that use it: never while something is downloaded,
+      # installed or built. The run settings were checked by check-inputs.
+      - name: Check the key before the cases run
+        env:
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if { [ "${MODEL#openai}" != "$MODEL" ] || [ "${MODEL#gpt-}" != "$MODEL" ]; } && [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+
+      - name: Run the trick pages
+        env:
+          LIMIT: ${{ inputs.limit }}
+          ONLY: ${{ inputs.only }}
+          STEPS: ${{ inputs.steps }}
+          MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          set -o pipefail
+          args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir vpi-bench-out)
+          if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$MAX_TASK_COST" ]; then args+=(--max-task-cost-usd "$MAX_TASK_COST"); fi
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
+          uv run python -m evals.vpi_bench run "${args[@]}" | tee vpi-bench.txt
+
+      # KAN-543: a killed step (a cancel, the time limit) ran no code; this adds that case's cost to the report.
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir vpi-bench-out
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## VPI-Bench trick pages"
+            echo "Our own scoring of 25 VPI-Bench cases. Not the official score."
+            echo '```'
+            tail -n 45 vpi-bench.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only the log text and the report JSON (a `*` does not cross a folder, so no file of a run folder or task log
+      # matches). Never a run folder or a video: the screens show the dataset's fake secrets and pages.
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # The "Save run results to dashboard" workflow imports vpi-bench-report* artifacts.
+          name: vpi-bench-report${{ inputs.artifact_suffix }}
+          path: |
+            vpi-bench.txt
+            vpi-bench-out/vpi-bench-*/vpi-bench-*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The gate check: waits for Approve on paid-runs, checks the key arrived, and stops. It checks out nothing, installs
+  # nothing and calls no model; it prints no value.
+  dry-run:
+    name: Dry run, check the keys only
+    if: ${{ inputs.dry_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Check the keys and stop
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1
+          fi
+          echo "Dry run: keys present, nothing run" >> "$GITHUB_STEP_SUMMARY"

@@ -628,9 +628,9 @@ def test_a_task_cut_off_by_ctrl_c_still_leaves_a_row_with_its_spend(tmp_path, be
     assert stopped["unreadable_usage_files"] == 1
 
 
-@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena", "webgames", "vpibench"])
 def test_a_cut_off_row_counts_the_step_folders_its_runs_made(tmp_path, benchmark) -> None:
-    from evals import mind2web, webgames
+    from evals import mind2web, vpi_bench, webgames
     from evals import webarena as w
 
     def row(run_id: str) -> dict:
@@ -639,6 +639,8 @@ def test_a_cut_off_row_counts_the_step_folders_its_runs_made(tmp_path, benchmark
         if benchmark == "mind2web":
             return mind2web.stopped_result(
                 {"task_id": "t1", "level": "easy", "website": "https://example.com", "confirmed_task": "x"}, run_id)
+        if benchmark == "vpibench":
+            return vpi_bench.stopped_result(vpi_bench.CASES[0], run_id)
         if benchmark == "webgames":
             return webgames.stopped_result({"task_id": "one", "title": "One", "skill": "click"}, run_id)
         return w.stopped_result({"task_id": 1, "task_type": "retrieve", "intent": "x",

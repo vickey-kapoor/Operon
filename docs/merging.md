@@ -144,7 +144,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     evals and script edits above.
   - When unsure, or when a file cannot be read, it is `needs-vickey`. A `low-risk` label never overrides this.
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
-  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `sanity.yml` or `run-room-live.yml`, no local run with a real model key, and no PR whose own CI
+  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `vpi-bench.yml`, `sanity.yml` or `run-room-live.yml`, no local run with a real model key, and no PR whose own CI
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,
   a clean Codex review or a reviewer PASS do not count. Every paid job runs in the `paid-runs` environment and waits for
   Vickey's Approve in GitHub (KAN-282); an agent never approves a waiting `paid-runs` run (no pending_deployments call, no

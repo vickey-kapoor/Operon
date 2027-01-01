@@ -223,7 +223,7 @@ releases). They remain in the git history.
 | [Secrets](docs/secrets.md) | Model keys in Credential Manager and the secrets vault |
 | [Logging](docs/logging.md) | What each run records and where |
 | [HTTP API](docs/api.md) | Routes for browser and desktop runs, the live stream, auth |
-| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, batch cells (paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only, except our own 15-task sanity test, `sanity.yml`, on the Google Cloud VM, started by hand after Vickey's OK, and the live Run room UI test, `run-room-live.yml`, capped at $0.50), cost caps, dashboard |
+| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, batch cells (paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, VPI-Bench (our own score), grounding and Windows Agent Arena only, except our own 15-task sanity test, `sanity.yml`, on the Google Cloud VM, started by hand after Vickey's OK, and the live Run room UI test, `run-room-live.yml`, capped at $0.50), cost caps, dashboard |
 | [Architecture](docs/architecture.md) | The control loop, backends, policy, verification and recovery |
 | [Cost](docs/cost.md) | What a run costs and how to cut it |
 | [Real check](docs/real-check.md) | The "Real check:" line every pull request needs: a free, real run of the change |

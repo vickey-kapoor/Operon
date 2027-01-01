@@ -24,6 +24,7 @@ PAID_NAMES = [
     "Run Online-Mind2Web web tasks (engine)",
     "Run WebArena-Verified web tasks (engine)",
     "Run WebGames browser puzzles (engine)",
+    "Run VPI-Bench trick pages (engine)",
     "Run OSWorld 2.0 test tasks (own VM)",
     "Run Windows Agent Arena test tasks (own VM)",
     "Run OSWorld full list, one part (own VM)",

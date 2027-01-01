@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from evals import bench_runner as br
-from evals import mind2web, stopped_cost, webarena, webgames
+from evals import mind2web, stopped_cost, vpi_bench, webarena, webgames
 from evals.dashboard import prepare
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -154,10 +154,11 @@ def _rows() -> dict:
     games = webgames.stopped_result({"task_id": "one", "title": "One", "skill": "click"}, "r")
     return {"osworld": (br.summarize, br.error_result({"domain": "d", "id": "i"}, "s", "s")),
             "mind2web": (mind2web.summarize, mind), "webarena": (webarena.summarize, arena),
-            "webgames": (webgames.summarize, games)}
+            "webgames": (webgames.summarize, games),
+            "vpibench": (vpi_bench.summarize, vpi_bench.stopped_result(vpi_bench.CASES[0], "r"))}
 
 
-@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena", "webgames", "vpibench"])
 @pytest.mark.parametrize("finished", [0, 1])
 def test_the_added_row_changes_a_summary_as_the_runners_own_summarize_would(benchmark: str, finished: int) -> None:
     summarize, row = _rows()[benchmark]
@@ -182,6 +183,7 @@ def test_a_browser_runner_saves_its_report_before_the_first_task_and_names_it_in
     ("osworld-full-bench.yml", "split", ".var/bench"),
     ("waa-bench.yml", "waa", ".var/bench"), ("webarena.yml", "run", "webarena-out"),
     ("mind2web.yml", "run", "mind2web-out"), ("webgames.yml", "run", "webgames-out"),
+    ("vpi-bench.yml", "run", "vpi-bench-out"),
     ("sanity.yml", "run", ".var/bench/sanity"),
 ])
 def test_each_paid_task_job_keeps_a_cut_off_tasks_cost_before_it_uploads(workflow, job, bench_dir) -> None:
@@ -209,10 +211,10 @@ def test_a_report_saved_before_the_first_task_ended_imports_as_no_score(benchmar
 
 
 @pytest.mark.parametrize("benchmark", ["osworld-verified-subset", "online-mind2web-subset", "webarena-verified-subset",
-                                       "webgames-base"])
+                                       "webgames-base", "vpi-bench-subset"])
 def test_a_run_killed_before_any_task_finished_is_incomplete_not_every_task_broke_down(benchmark: str) -> None:
     summarize, row = _rows()[{"osworld": "osworld", "online": "mind2web", "webarena": "webarena",
-                              "webgames": "webgames"}[benchmark.split("-")[0]]]
+                              "webgames": "webgames", "vpi": "vpibench"}[benchmark.split("-")[0]]]
     cut = {**row, "cost_usd": 0.5, "seconds": 9, "cut_off": True, "steps_without_usage": 0, "unreadable_usage_files": 0}
     report = prepare({"benchmark": benchmark, "started_at": "20260102T000000Z", "model": "", "results": [cut],
                       "summary": summarize([cut]), "complete": False, "tasks_planned": 3, "suite_size": 3}, {})

@@ -39,10 +39,10 @@ def _run(expression: str):
 
 
 @needs_node
-def test_the_five_benchmarks_come_in_a_fixed_order() -> None:
+def test_the_six_benchmarks_come_in_a_fixed_order() -> None:
     assert _run("benchmarkStates([]).map((s) => [s.name, s.why])") == [
         ["OSWorld-Verified", "No run yet"], ["ScreenSpot-Pro", "No run yet"], ["Online-Mind2Web", "No run yet"],
-        ["WebArena-Verified", "No run yet"], ["OSWorld 2.0", "No run yet"],
+        ["WebArena-Verified", "No run yet"], ["VPI-Bench", "No run yet"], ["OSWorld 2.0", "No run yet"],
     ]
 
 

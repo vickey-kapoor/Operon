@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from operon.core.code_version import code_version
 from operon.core.paths import runs_dir, safe_run_dir
+from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus
 from operon.models.perception import ScreenPerception
@@ -149,7 +150,10 @@ class FileBackedRunStore(RunStore):
         if not state_path.exists():
             return None
 
-        record = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
+        # KAN-696: for a run stopped here from its saved state, the file may still show it live.
+        record = current_runtime().stopped_saved_runs.get(run_id)
+        if record is None:
+            record = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
         if record.run_id != run_id:
             return None  # a state copied or hand-edited under another folder name is no such run
         if self.environment is not None and record.environment not in (None, self.environment):

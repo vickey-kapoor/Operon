@@ -35,13 +35,15 @@ import time
 
 import pytest
 
+from tests.desktop_e2e.helpers import WHEN_SHOWN_SOURCE
+
 pytestmark = pytest.mark.skipif(
     not (sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true"),
     reason="drives the real mouse and keyboard: only on GitHub's Windows runner",
 )
 
 ROWS = 6
-APP_SOURCE = textwrap.dedent(
+APP_SOURCE = WHEN_SHOWN_SOURCE + textwrap.dedent(
     '''
     import ctypes
     import json
@@ -78,19 +80,26 @@ APP_SOURCE = textwrap.dedent(
     box.bind("<<ListboxSelect>>", write_selection)
 
 
-    def ready():
-        root.update_idletasks()
+    def row_points():
         rows = []
         for index in range(%d):
-            x, y, width, height = box.bbox(index)
+            cell = box.bbox(index)
+            if cell is None:  # not laid out yet
+                return []
+            x, y, width, height = cell
             rows.append([box.winfo_rootx() + x + 50, box.winfo_rooty() + y + height // 2])
+        return rows
+
+
+    def ready():
+        rows = row_points()
         with open(os.path.join(out, "ready.tmp"), "w") as handle:
             json.dump({"rows": rows}, handle)
         os.replace(os.path.join(out, "ready.tmp"), os.path.join(out, "ready.json"))
 
 
     root.update()
-    root.after(2000, ready)  # after the window has been placed on the desktop
+    when_shown(root, ready, spots=lambda: [(root, x, y) for x, y in row_points()])
     root.mainloop()
     '''
 ) % (ROWS, ROWS)
@@ -490,9 +499,12 @@ def test_without_the_mask_key_five_shift_clicks_open_sticky_keys(app, executor, 
     try:
         for index in (1, 2, 3, 4, 5):
             _click(executor, rows, index, "shift")
-        time.sleep(4.0)  # the prompt shows about a second after the fifth press
-        after = [t for t in _visible_window_titles() if "sticky keys" in t.lower()]
-        assert after != before or _sticky_keys_flags() & SKF_STICKYKEYSON, "no Sticky Keys trace without the mask"
+
+        def sticky_trace() -> bool:
+            after = [t for t in _visible_window_titles() if "sticky keys" in t.lower()]
+            return after != before or bool(_sticky_keys_flags() & SKF_STICKYKEYSON)
+
+        _wait_for(sticky_trace, "a Sticky Keys trace without the mask", timeout=10.0)
     finally:
         monkeypatch.undo()
         _put_our_window_back(app, executor)
@@ -511,9 +523,7 @@ def test_without_the_mask_key_a_layout_pair_switches_the_keyboard_layout(app, ex
     layout_before, _ = _foreground_state()
     try:
         _click(executor, rows, 3, *modifiers)
-        _settle()
-        layout_after, _ = _foreground_state()
-        assert layout_after != layout_before, "the layout did not change without the mask"
+        _wait_for(lambda: _foreground_state()[0] != layout_before, "the layout to change without the mask", timeout=10.0)
     finally:
         monkeypatch.undo()
         _put_our_window_back(app, executor)

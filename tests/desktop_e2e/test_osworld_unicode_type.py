@@ -15,17 +15,23 @@ Opt in: ``pytest tests/desktop_e2e -m desktop_container -o addopts=""``. Needs D
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import subprocess
 import time
 
 import pytest
+from PIL import Image
 
 from operon.environments.osworld import OSWorldExecutor
 from operon.models.policy import ActionType, AgentAction
 
-from .helpers import sh
-from .test_dialog_ok_capture import DockerExecTransport, docker_exec
+from .helpers import WHEN_SHOWN_SOURCE, sh, wait_until
+from .test_dialog_ok_capture import (
+    DockerExecTransport,
+    docker_exec,
+    docker_screenshot,
+)
 
 pytestmark = pytest.mark.desktop_container
 
@@ -34,7 +40,7 @@ TYPED_FILE = "/tmp/kan290_typed.txt"
 APP_PATTERN = "python3 /tmp/kan290_ap[p].py"  # the [p] keeps pkill from matching itself
 TEXT = "Pages 252–272, café “quoted” 5 € naïve ““€é if a<b and c>d"
 
-APP_SOURCE = '''\
+APP_SOURCE = WHEN_SHOWN_SOURCE + '''\
 import json
 import os
 import tkinter as tk
@@ -57,7 +63,6 @@ entry.bind("<Return>", on_return)
 
 def ready():
     root.update_idletasks()
-    entry.focus_force()
     data = {"entry": [entry.winfo_rootx() + entry.winfo_width() // 2,
                       entry.winfo_rooty() + entry.winfo_height() // 2]}
     with open("/tmp/kan290_ready.json.tmp", "w") as handle:
@@ -66,7 +71,7 @@ def ready():
 
 
 root.update()
-root.after(1500, ready)  # after the window manager has placed the window
+when_shown(root, ready, focus=entry)
 root.mainloop()
 '''
 
@@ -237,6 +242,15 @@ def _pad_window(container: str):
     return tuple(max(ours, key=lambda w: w[3] * w[4])[1:]) if ours else None
 
 
+def _pad_drawn(container: str, window: tuple, point: tuple[int, int]) -> bool:
+    """True once the text area at ``point`` is white and the menu bar has its words."""
+    x, y = window[0], window[1]
+    with Image.open(io.BytesIO(docker_screenshot(container))) as image:
+        screen = image.convert("RGB")
+    strip = screen.crop((x + 5, y + 12, x + 300, y + 15))
+    return screen.getpixel(point) == (255, 255, 255) and len(strip.getcolors(strip.width * strip.height)) > 10
+
+
 @pytest.fixture
 def mousepad_point(desktop):
     """Open a clean Mousepad on an empty file and return the centre of its text area."""
@@ -264,8 +278,10 @@ def mousepad_point(desktop):
         assert stable >= 2, (f"Mousepad's window never settled (ours: {last}; every Mousepad window, "
                              f"as [title, x, y, width, height]: {_pad_windows(container)})")
         x, y, width, height = last
-        time.sleep(1.0)  # the toolbar and text view finish drawing after the window maps
-        yield x + width // 2, y + int(height * 0.6)
+        point = x + width // 2, y + int(height * 0.6)
+        # The toolbar and text view finish drawing after the window maps.
+        assert wait_until(lambda: _pad_drawn(container, last, point)), "Mousepad never drew its menu bar and text area"
+        yield point
     finally:
         _pad_stop(container)
 
@@ -280,26 +296,20 @@ def test_non_ascii_text_arrives_intact_in_a_real_editor(desktop, mousepad_point,
                                    transport=DockerExecTransport(container, timeout=120))
         try:
             typed = await executor.execute(AgentAction(action_type=ActionType.TYPE, text=TEXT, x=x, y=y))
-            await asyncio.sleep(1.0)
-            select = await executor.execute(AgentAction(action_type=ActionType.HOTKEY, key="ctrl+a"))
-            copy = await executor.execute(AgentAction(action_type=ActionType.HOTKEY, key="ctrl+c"))
-            return typed, select, copy
+            assert typed.success, typed.detail
+            # The editor may still be taking the text in: copy again until it all arrived.
+            deadline = time.monotonic() + 15
+            while True:
+                for key in ("ctrl+a", "ctrl+c"):
+                    done = await executor.execute(AgentAction(action_type=ActionType.HOTKEY, key=key))
+                    assert done.success, done.detail
+                proc = docker_exec(container, ["xclip", "-o", "-selection", "clipboard"], timeout=30)
+                clip = proc.stdout.decode(errors="replace") if proc.returncode == 0 else ""
+                if clip == TEXT or time.monotonic() > deadline:
+                    return clip
+                await asyncio.sleep(0.3)
         finally:
             await executor.aclose()
 
-    typed, select, copy = asyncio.run(scenario())
-    assert typed.success, typed.detail
-    assert select.success and copy.success
-    deadline = time.monotonic() + 10
-    clip = ""
-    while time.monotonic() < deadline:
-        proc = docker_exec(container, ["xclip", "-o", "-selection", "clipboard"], timeout=30)
-        if proc.returncode != 0:  # not read yet (nothing owns the selection, or xclip failed): try again
-            clip = ""
-            time.sleep(0.3)
-            continue
-        clip = proc.stdout.decode(errors="replace")
-        if clip != "sentinel":
-            break
-        time.sleep(0.3)
+    clip = asyncio.run(scenario())
     assert clip == TEXT

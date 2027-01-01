@@ -43,6 +43,11 @@ async function call(path, body) {
   const refusal = new Error(detail || "Request refused");
   refusal.status = response.status;
   refusal.said = said;
+  // KAN-697: the pairing screen shows the server's words, not a lost reply's, also when the caller drops the error.
+  if (response.status === 401 && path !== "/api/pair") {
+    unsure = "";
+    say(refusal.message);
+  }
   throw refusal;
 }
 
@@ -119,7 +124,7 @@ async function refresh() {
     if (id !== runId) return;
     render(run);
     await picture(run);
-    if (id === runId && !run.done) timer = setTimeout(poll, 3000);
+    if (id === runId && !run.done && localStorage.getItem(KEY)) timer = setTimeout(poll, 3000);
   } catch (error) {
     say(error.message);
     if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(poll, 10000);
@@ -188,15 +193,21 @@ function on(id, event, action) {
 }
 
 // KAN-697: with no good answer the press may have gone through. Say so, look again and never send it again.
-// True only after a good answer.
+// True only after a good answer. The words name their task when it is no longer the open one.
 async function act(path, body, maybe) {
+  const id = runId;
+  const intent = $("run-intent").textContent;
+  const name = intent.length > 60 ? intent.slice(0, 60) + "..." : intent;
   try {
     await call(base() + path, body);
   } catch (error) {
     if (!noGoodAnswer(error)) throw error;
-    unsure = "Operon gave no good answer; " + maybe + ". Check the task before you try again.";
+    if (!localStorage.getItem(KEY)) return false; // unpaired meanwhile: the pairing words stay
+    const here = id === runId;
+    unsure = "Operon gave no good answer" + (here ? "" : ' about "' + name + '"') + "; " + maybe
+      + ". Check " + (here ? "the" : "that") + " task before you try again.";
     say(unsure);
-    await refresh();
+    if (here) await refresh();
     return false;
   }
   await refresh();

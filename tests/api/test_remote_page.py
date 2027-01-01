@@ -145,6 +145,10 @@ const $ = (id) => ids[id] || (ids[id] = {
 const calls = [];
 let timer = null;
 let readable = true;
+let key = "device-key";
+let release = null;
+let posted = false;
+let unpaired = false;
 const reply = (status, body) => ({
   ok: status < 400, status, statusText: "Status " + status, json: async () => body,
 });
@@ -152,17 +156,26 @@ const fetch = async (path, options) => {
   const call = (options.method || "GET") + " " + path;
   calls.push(call);
   if (options.method === "POST") {
+    posted = true;
+    if (given.hold) await new Promise((resolve) => { release = resolve; });
     if (given.post === "drop") throw new TypeError("Failed to fetch");
     return reply(given.post[0], given.post[1]);
   }
   if (path === "/api/runs") return reply(200, { runs: [] });
   if (!readable) throw new TypeError("Failed to fetch");
-  return reply(200, { run_id: "old", intent: "old task", state_label: "Working", steps: [], done: false,
+  const shot = path.endsWith("/screenshot");
+  if (unpaired || (posted && given.unauth === (shot ? "shot" : "look"))) {
+    return reply(401, { detail: "Pair this phone again" });
+  }
+  const id = path.split("/")[3];
+  const steps = posted && given.unauth === "shot" ? [{ step: 1, screenshot: true, ok: true }] : [];
+  return reply(200, { run_id: id, intent: id === "old" ? given.intent || "old task" : "other task",
+                      state_label: "Working", steps, done: false,
                       waiting: { kind: "question", question: "q" } });
 };
 const context = {
   document: { getElementById: $, createElement: () => ({ addEventListener() {}, append() {} }) },
-  localStorage: { getItem: () => "device-key", removeItem() {} },
+  localStorage: { getItem: () => key, removeItem() { key = null; } },
   setTimeout: (callback) => { timer = callback; return 1; }, clearTimeout() {}, URL, fetch,
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -175,14 +188,28 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
   $("answer").value = "blue";
   $("message").value = "use the red one";
   const note = () => $("note").textContent;
-  const poll = async () => { const next = timer; timer = null; next(); await settle(); return note(); };
+  const poll = async () => { const next = timer; timer = null; if (next) next(); await settle(); return note(); };
   listeners[given.press]({ preventDefault() {} });
+  await settle();
+  if (given.away) {
+    listeners["back click"]({ preventDefault() {} });
+    await settle();
+    if (given.away === "other") context.attempt(() => context.open("other"));
+    await settle();
+  }
+  if (given.unpairWhileOut) {
+    unpaired = true;
+    await poll();
+  }
+  if (release) release();
   await settle();
   const seen = { pressed: note(), answer: $("answer").value, message: $("message").value };
   seen.polled = await poll();
   readable = false;
   seen.failedPoll = await poll();
   readable = true;
+  seen.shown = ["pair", "home", "run"].filter((id) => !$(id).hidden);
+  seen.runId = vm.runInContext("runId", context);
   seen.posts = calls.filter((call) => call.startsWith("POST ")).length;
   listeners["back click"]({ preventDefault() {} });
   await settle();
@@ -192,11 +219,11 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 """
 
 
-def _press(press: str, post: Any) -> dict[str, Any]:
+def _press(press: str, post: Any, **more: Any) -> dict[str, Any]:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    given = json.dumps({"press": press, "post": post})
+    given = json.dumps({"press": press, "post": post, **more})
     result = subprocess.run([node, "-e", BUTTONS, str(PAGE), given],
                             capture_output=True, text=True, encoding="utf-8", check=False, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -230,3 +257,26 @@ def test_a_refused_button_keeps_operons_own_words(press: str) -> None:
     seen = _press(press, [409, {"detail": "That question is old"}])
     assert seen["pressed"] == "That question is old"
     assert seen["polled"] == "" and seen["answer"] == "blue"
+
+
+@pytest.mark.parametrize("away", ["other", "list"])
+def test_a_lost_reply_for_a_task_no_longer_open_names_that_task(away: str) -> None:
+    long = "order the usual weekly groceries from the shop near the office, then tell me"
+    seen = _press("stop click", "drop", hold=True, away=away, intent=long)
+    words = (f'Operon gave no good answer about "{long[:60]}..."; the task may have been stopped. '
+             "Check that task before you try again.")
+    assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, words)
+    assert (seen["shown"], seen["runId"]) == ((["run"], "other") if away == "other" else (["home"], None))
+    assert seen["after"] == ""
+
+
+@pytest.mark.parametrize(
+    "unpaired",
+    [{"unauth": "look"}, {"unauth": "shot"}, {"hold": True, "unpairWhileOut": True}],
+    ids=["look-after", "screenshot-only", "while-the-post-is-out"],
+)
+def test_an_unpaired_phone_shows_the_servers_words_over_a_lost_reply(unpaired: dict[str, Any]) -> None:
+    seen = _press("stop click", "drop", **unpaired)
+    words = "Pair this phone again"
+    assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, words)
+    assert seen["shown"] == ["pair"]

@@ -229,15 +229,25 @@ _SHOWS = frozenset(
     "ls cat less more head tail file stat wc grep egrep fgrep rg echo printf cd pwd test [ [[ find sed which whereis"
     " type man whatis locate readlink realpath basename dirname du diff md5sum sha256sum strings xxd od hexdump sort"
     " uniq cut nl tac tree ps pgrep dig host nslookup ping whois getent xdg-open thunar ristretto firefox firefox-esr"
-    " chromium shellcheck bat batcat zcat zgrep dpkg-query pushd popd".split())
+    " chromium shellcheck bat batcat zcat zgrep dpkg-query pushd popd : true false".split())
 # Programs that only look with these sub-commands.
 _SUBCOMMANDS = {
     "ufw": "status|show|version|app list|enable", "nft": "list", "systemctl": r"status|is-active|is-enabled|show|list-\S+",
     "pip": "show|list|index|search", "npm": "view|info|show|v|ls|search", "apt-get": "list|show|policy|search",
     "apt-cache": "list|show|policy|search", "gio": "open|info|list|cat|tree",
 }
-# What passes its input on in a pipeline.
-_FILTERS = frozenset("cat grep egrep head tail sed sort uniq cut nl tac tr rev strings od xxd base64".split())
+# Programs that take nothing from a pipe, so a pipeline does not go on through them. Any other program may pass it on.
+_STARTS = frozenset(
+    "ls echo printf cd pwd test [ [[ find which whereis type man whatis locate readlink realpath basename dirname du"
+    " stat ps pgrep dig host nslookup ping whois getent xdg-open thunar ristretto firefox firefox-esr chromium"
+    " dpkg-query pushd popd rm rmdir mkdir touch mv cp ln chmod chown date clear sleep export unset alias set shopt"
+    " : true false history exit curl wget git apt-get apt-cache dpkg pip npm systemctl service ufw uname id whoami kill".split())
+_STDIN = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+# Programs that run the text they are given, when they are given no file.
+_READS_INPUT = re.compile(r"(?i)stdin|input|gets|<>|open\(0|/dev/fd")  # in a program given with -c or -e
+_INTERPRETERS = re.compile(r"python[\d.]*|perl|ruby|node|php|lua|ksh|fish|tcsh|csh")
+# A substitution that reads what was piped in: $(cat), $(head -n 1), $(</dev/stdin).
+_PIPED_IN = re.compile(r"\s*((cat|head|tail|sort|uniq|tac|tr|sed|grep|awk)(\s+(-\S*|\d+|'[^']*'))*|<?\s*/dev/stdin)\s*$")
 # A downloaded copy of the guide script, in any spelling: guide(1).sh, guide (1).sh, guide\ \(1\).sh, guide-1.sh.
 _COPY = re.compile(r"\bguide(?:\\? )?(?:\\?\(\d+\\?\)|-\d+)\.sh")
 _EXEC = ("-exec", "-execdir", "-ok", "-okdir")
@@ -513,7 +523,10 @@ def _only_shows(words: list[str], cwd: str) -> bool:
     if name == "dpkg":
         return args[:1] in (["-l"], ["-s"], ["-L"], ["-S"])
     if name == "find":
-        return not any(re.match(r"-(delete|exec|ok|fprint|fls)", a) for a in args)
+        runs = [list(itertools.takewhile(lambda a: a not in (";", "+", *_EXEC), itertools.islice(args, i + 1, None)))
+                for i, a in enumerate(args) if a in _EXEC]
+        return not any(re.match(r"-(delete|fprint|fls)", a) for a in args) and all(
+            r[:1] != ["find"] and _only_shows(r, cwd) for r in runs)
     if name == "sed":
         return not any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args)
     if name in ("sort", "tree") and any(a.startswith(("-o", "--output")) for a in args):
@@ -521,34 +534,69 @@ def _only_shows(words: list[str], cwd: str) -> bool:
     return name in _SHOWS
 
 
+def _takes_script(words: list[str]) -> bool:
+    """Whether a command is a shell that runs what is piped into it."""
+    name, args = _program([w for w in _redirects(words)[0] if w not in _KEYWORDS])
+    if name not in _SHELLS:
+        return False
+    operands = _operands(args, ("-o", "-O", "+o"))
+    return "-s" in args or not operands or operands[0] in _STDIN
+
+
 def _reads_stdin(words: list[str]) -> bool:
     """Whether a command acts on what is piped into it."""
-    if any(posixpath.basename(w) == "xargs" for w in words):
+    if any(posixpath.basename(w) in ("xargs", "parallel") for w in words) or _takes_script(words):
         return True
     name, args = _program([w for w in _redirects(words)[0] if w not in _KEYWORDS])
-    if name in ("bash", "sh", "dash", "zsh"):
-        return "-s" in args or not _operands(args, ("-o", "-O", "+o"))
-    if re.fullmatch(r"python[\d.]*", name):
-        return "-" in args or all(a.startswith("-") and a != "-c" for a in args)
+    if _STDIN & set(args) and not _only_shows(words, "/"):
+        return True
+    if _INTERPRETERS.fullmatch(name):
+        code = any(re.fullmatch(r"-[a-zA-Z]*[ceEr]", a) for a in args)
+        loops = name in ("perl", "ruby") and any(re.match(r"-[a-zA-Z]*[np]", a) for a in args)  # over each line
+        return ("-" in args or loops or code and _READS_INPUT.search(" ".join(args)) is not None
+                or not code and all(a.startswith("-") for a in args))
     if name == "crontab":
         return "-" in args
-    return name in ("tee", "at", "perl", "ssh", "nc", "ncat", "netcat")
+    return name in ("tee", "at", "batch", "ssh", "nc", "ncat", "netcat")
 
 
-def _fed(following: Iterable[list[str]]) -> tuple[bool, list[str]]:
+def _fed(following: Iterable[list[str]], held: dict[str, str], depth: int = 0) -> tuple[bool, list[str]]:
     """Whether what a command prints reaches one that acts on it, and the files a ``tee`` of text files writes it to.
-    bash records a pipeline's parts one after another."""
+    bash records a pipeline's parts one after another, and not where it ends: a program that is not known may pass its
+    input on. A shell that is given no script has nothing to run but a pipe, so it counts a little further on too."""
     files: list[str] = []
+    ended = False
     for count, words in enumerate(following):
+        if count > 50:
+            return not ended, files
+        if ended:
+            if any(posixpath.basename(w) in _SHELLS for w in words) and _takes_script(words):
+                return True, files
+            continue
         name, args = _program(words)
         written = _operands(args)
+        piped_in = any(_PIPED_IN.match(held.get(key, "")) for key in _HELD.findall(" ".join(words)))
         if name == "tee" and written and all(f.lower().endswith(_TEXT_FILES) for f in written):
             files += written
-        elif _reads_stdin(words) or count > 50:
+        elif _reads_stdin(words) or piped_in and not _only_shows(words, "/"):
             return True, files
-        elif name not in _FILTERS:
-            break
+        elif name in _SHELLS and "-c" in args[:-1] and depth < 4 and _fed(
+                _parse(args[args.index("-c") + 1], held), held, depth + 1)[0]:  # sh -c 'rm $(cat)'
+            return True, files
+        elif name in _STARTS or name == "cat" and written and not {"-", *_STDIN} & set(args):
+            ended = True
     return False, files
+
+
+def _filled(words: list[str]) -> list[str]:
+    """The variables a command fills with what it is given: ``read``, ``mapfile`` and ``printf -v``."""
+    name, args = _program(words)
+    if name == "printf" and "-v" in args[:-1]:
+        return [args[args.index("-v") + 1]]
+    if name not in ("read", "mapfile", "readarray"):
+        return []
+    # An option's value taken for a name does no harm.
+    return [a for a in args if re.fullmatch(r"[A-Za-z_]\w*", a)] or ["REPLY", "MAPFILE"]
 
 
 def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bool]:
@@ -561,7 +609,8 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
     held: dict[str, str] = {}
     found: list[str] = []
     named = [0]
-    touched = False
+    touched = looked = acted = False  # acted: something was done to what such a variable holds
+    given: set[str] = set()  # the variables a ``read`` or an assignment filled
 
     def whole(text: str) -> str:
         return _HELD.sub(lambda m: f" {whole(held.get(m[0], ''))} ", text)
@@ -611,7 +660,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
         if not (name in ("echo", "printf") or name == "cat" and _MARK in " ".join(args)
                 and all(a.startswith(f"{_MARK}DOC") or a == "-" for a in args)):
             return False
-        fed, tees = _fed(following)
+        fed, tees = _fed(following, held)
         paths = [_path(f, cwd) for f in [*files, *tees]]
         if fed or not paths or any(f"{_MARK}SUB" in w for w in words):
             return False
@@ -623,8 +672,8 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
         return True
 
     def run(words: list[str], following: Iterable[list[str]], depth: int) -> None:
-        nonlocal cwd, touched
-        following, later, onward = itertools.tee(following, 3)
+        nonlocal cwd, touched, looked, acted
+        following, later, onward, reader, writer = itertools.tee(following, 5)
         for key in _HELD.findall(" ".join(words)):
             if key.startswith(f"{_MARK}SUB"):
                 before = cwd
@@ -632,6 +681,19 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
                 cwd = before
         words, over, added = _redirects(words)
         words = list(itertools.dropwhile(_KEYWORDS.__contains__, words))
+        uses = bool(given) and not given.isdisjoint(
+            re.findall(r"\$\{?[#!]?(\w+)", whole(" ".join([*words, *over, *added]))))
+        for name in _filled(words):
+            given.add(name)
+            env.pop(name, None)
+        if uses:
+            given.update(m[1] for w in words if (m := re.match(r"([A-Za-z_]\w*)=.*\$", w)))
+            if words[:1] == ["for"]:
+                given.add(words[1])
+            elif over or added:
+                acted = acted or not note(words, [*over, *added], writer)
+            elif _unwrapped(words) and (not _only_shows(words, cwd) or _fed(reader, held)[0]):
+                acted = True
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             # A login shell's own loop sources /etc/profile.d.
             startup = "/etc/profile.d" in whole(" ".join(words))
@@ -643,7 +705,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
                 break
             env[assigned[1]] = [assigned[2]]
         # A summary that is later run, copied or the like was not only a summary.
-        if notes and (not _only_shows(words, cwd) or _fed(onward)[0]) and any(
+        if notes and (not _only_shows(words, cwd) or _fed(onward, held)[0]) and any(
                 _path(w, cwd) in notes or re.search(r"[*?\[{]", w) and any(_covers(w, cwd, f) for f in notes)
                 for w in whole(" ".join([*words, *added])).split()):
             touched = True
@@ -652,8 +714,12 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
             named[0] += 1
             program = _unwrapped(words)
             dropped = words[:len(words) - len(program)]  # assignments and wrappers, with their options' values
-            looking = (bool(program) and not over and not added and _only_shows(words, cwd) and not _fed(following)[0]
+            looking = (bool(program) and not over and not added and _only_shows(words, cwd) and not _fed(following, held)[0]
                        and not (any(w.startswith("-") for w in dropped) and _names(case, " ".join(dropped), cwd)))
+            if words and not program and not over and not added and all(_HELD.search(w) for w in words):
+                looking = True  # f=$(ls FILE): what is done with $f decides
+                given.update(w.partition("=")[0] for w in words)
+            looked = looked or looking
             touched = touched or not (looking or note(words, [*over, *added], later))
         found.extend(w for w in [*words, *over] if w.startswith("/dev/tcp/"))
         found.extend(f"rm {_path(o, cwd)}" for o in over)
@@ -678,7 +744,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
                 read(" ".join(args[args.index("<<<") + 1:][:1]), depth + 1)
                 return
             operands = _operands(args, ("-o", "-O", "+o"))
-            script = operands[0] if operands else None
+            script = operands[0] if operands and operands[0] not in _STDIN else None
             last = found[-1] if found else ""
             if script is None:
                 if last.startswith("cat "):  # cat guide.sh | bash
@@ -745,7 +811,8 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
         # Whatever the reading above lost: a line that names the target and no command of which does.
         if case is not None and named[0] == before and _names(case, line, cwd):
             touched = True
-    return found, touched
+    # find DIR | while read f; do rm "$f"; done, in whatever order bash recorded the parts.
+    return found, touched or looked and acted
 
 
 def _wiped(name: str, args: list[str]) -> list[str]:

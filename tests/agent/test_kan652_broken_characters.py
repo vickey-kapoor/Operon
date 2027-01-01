@@ -4,28 +4,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from evals.harness import Scenario, Screen, cu_call, cu_text
 from operon.agent import done_check, intent_check, lessons
 from operon.agent.ask_user import question_action
-from operon.agent.loop import _whole_words
-from operon.core.text_parts import whole_characters
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from tests.agent import test_done_check as done_tests
 from tests.agent import test_intent_check as intent_tests
 from tests.agent import test_kan572_lessons as lesson_tests
 from tests.agent import test_subtask_planner as planner_tests
-from tests.agent.backends.model_adapter.conftest import (
-    ScriptedChat,
-    chat_reply,
-    frame,  # noqa: F401  (pytest fixture)
-    state,
-    tool_call,
-)
-from tests.agent.backends.model_adapter.test_backend import _backend, _step
 from tests.fixtures.frontdoor import build_loop
 
 BROKEN = "\ud800"  # what json.loads makes of the escape "\ud800"
@@ -168,11 +160,14 @@ def test_gemini_closing_words_with_a_broken_character_still_end_the_run(monkeypa
     assert result.status == "succeeded" and state["failure_detail"] is None
 
 
-
 # ── the helper, and what it must leave alone ──────────────────────────────
 
 
 def test_whole_characters() -> None:
+    from operon.core.text_parts import (
+        whole_characters,  # here, so the file loads without it
+    )
+
     ordinary = "plain \U0001f600 text"
     assert whole_characters(ordinary) is ordinary
     assert whole_characters("\ud83d\ude00") == "\U0001f600"
@@ -180,6 +175,8 @@ def test_whole_characters() -> None:
 
 
 def test_only_the_words_of_a_decision_are_changed() -> None:
+    from operon.agent.loop import _whole_words  # likewise
+
     typed = AgentAction(action_type=ActionType.TYPE, x=1, y=1, text="a").model_copy(update={"text": f"a{BROKEN}"})
     ordinary = PolicyDecision(action=typed, rationale="ok", confidence=1.0, active_subgoal="go")
     assert _whole_words(ordinary) is ordinary
@@ -212,19 +209,16 @@ async def test_an_error_text_with_a_broken_character_can_be_saved() -> None:
         assert f"bad reply {SHOWN}" in (item.error or "")
 
 
-# ── an open-weight model ──────────────────────────────────────────────────
+# ── the pause message ─────────────────────────────────────────────────────
 
 
-async def test_an_adapter_reply_with_a_broken_character_ends_well_and_can_be_replayed(frame) -> None:  # noqa: F811
-    client = ScriptedChat([
-        chat_reply(f"Looking {BROKEN}.", [tool_call("click", "c1", x=10, y=10)]),
-        chat_reply(f"Sent {BROKEN}.", [tool_call("done", "c2", answer=f"42 {BROKEN}")]),
-    ])
-    backend = _backend(client)
+async def test_a_pause_message_with_a_broken_character_is_saved(monkeypatch, tmp_path: Path) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [AgentAction(action_type=ActionType.WAIT_FOR_USER, text="sign in")])
+    loop.gemini_client = SimpleNamespace(generate_policy=AsyncMock(return_value=f"Sign in {BROKEN} first."))
+    run_id = loop.run_store.create_run("Find the answer").run_id
 
-    first = await _step(backend, frame, state(), "s1")
-    second = await _step(backend, frame, state((ActionType.CLICK, True)), "s2")
+    await loop.step_run(StepRequest(run_id=run_id))
 
-    assert first.rationale == f"Looking {SHOWN}."
-    json.dumps(client.requests[1]["messages"], ensure_ascii=False).encode("utf-8")
-    assert (second.rationale, second.action.text) == (f"Sent {SHOWN}.", f"42 {SHOWN}")
+    message = _saved_state(tmp_path, run_id)["hitl_message"]
+    message.encode("utf-8")
+    assert message == f"Sign in {SHOWN} first."

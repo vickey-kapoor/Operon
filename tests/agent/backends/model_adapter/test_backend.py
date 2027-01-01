@@ -358,3 +358,19 @@ async def test_a_failure_after_a_merged_type_counts_the_models_own_calls(frame) 
     assert said == (
         f"Partly executed: the first 2 action(s) of the turn DID run and must not be repeated. Error: {executed.detail}"
     )
+
+
+# KAN-652: "\ud800" is what json.loads makes of that escape, a character that cannot be encoded.
+async def test_an_adapter_reply_with_a_broken_character_ends_well_and_can_be_replayed(frame) -> None:
+    client = ScriptedChat([
+        chat_reply("Looking \ud800.", [tool_call("click", "c1", x=10, y=10)]),
+        chat_reply("Sent \ud800.", [tool_call("done", "c2", answer="42 \ud800")]),
+    ])
+    backend = _backend(client)
+
+    first = await _step(backend, frame, state(), "s1")
+    second = await _step(backend, frame, state((ActionType.CLICK, True)), "s2")
+
+    assert first.rationale == "Looking \ufffd."
+    json.dumps(client.requests[1]["messages"], ensure_ascii=False).encode("utf-8")
+    assert (second.rationale, second.action.text) == ("Sent \ufffd.", "42 \ufffd")

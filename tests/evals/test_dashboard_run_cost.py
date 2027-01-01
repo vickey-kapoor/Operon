@@ -446,5 +446,5 @@ def test_a_windows_agent_arena_run_pays_for_the_vm_and_nothing_for_grading() -> 
     costs(vmRow(1, 3600, 0.5));
     const r = bare("a", "waa", 1);
     state.vmRuns = [r];
-    out(c(r));""")
-    assert found[:4] == [1, 0.5, 0, 1.5]
+    out([...c(r).slice(0, 4), graderPart(r).note]);""")
+    assert found == [1, 0.5, 0, 1.5, "scored by the benchmark's own checker, free"]

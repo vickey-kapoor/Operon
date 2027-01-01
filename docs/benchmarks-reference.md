@@ -64,7 +64,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # limit/only/max_cost_usd/max_steps/model/gemini_model/done_check. scripts/waa-vm/waa.sh boots a copy of the golden image in WAA's
 # container (4 cores, 8 GB) and runs evals.waa inside it, with Operon installed there by uv. Every run needs Vickey's OK.
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
-# The runner adjusts two setups: tab URLs go on the Chrome launch (Chrome 136+ blocks the debug port); Chrome is closed before cookie scoring.
+# The runner adjusts one task (7b6c7e24, cookies): tab URLs go on the Chrome launch (Chrome 136+ blocks the debug port); Chrome is closed before cookie scoring.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
 
 # Sanity test (KAN-526, KAN-605; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1,

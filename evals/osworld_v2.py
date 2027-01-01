@@ -67,8 +67,10 @@ from evals.bench_runner import (
     clean_usage,
     cost_text,
     desktop_env,
+    error_text,
     kill_until_gone,
     merge_usage,
+    message_text,
     print_saved,
     read_model_id,
     run_cost,
@@ -319,7 +321,7 @@ class TaskEnv:
             try:
                 env.close()
             except Exception as exc:  # private log; a stuck container must not lose the scores
-                print(f"could not close the desktop: {type(exc).__name__}: {exc}")
+                print(f"could not close the desktop: {error_text(exc, sys.maxsize)}")
         volumes = sorted({*volumes, *new_anonymous_volumes(self._volumes_before)})  # asked once the containers went
         if volumes:
             _docker("volume", "rm", *volumes)  # these names only, never a prune
@@ -1088,7 +1090,7 @@ def main(argv: list[str] | None = None, *, opener: Any = None, sleep: Callable[[
         else:
             subset = load_subset(Path(args.subset) if args.subset else SUBSET_FILE)
     except tasks_tool.Stopped as exc:
-        parser.error(f"{exc}. Nothing ran.")
+        parser.error(f"{message_text(exc)}. Nothing ran.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         parser.error(f"the task list could not be read: {tasks_tool._error_name(exc)}. Nothing ran.")
     numbers = [t["number"] for t in subset if t["number"].startswith(args.only)]
@@ -1200,7 +1202,7 @@ def run_fetch(args: argparse.Namespace, subset: list[dict[str, str]], numbers: l
             print("The fetch was stopped by a signal.")
             return 130
         except tasks_tool.Stopped as exc:
-            print(f"stopped: {exc}")
+            print(f"stopped: {message_text(exc)}")
             return 1
         except Exception as exc:  # no message and no traceback: either could hold task content
             print(f"stopped: {tasks_tool._error_name(exc)} (stage download)")
@@ -1294,7 +1296,7 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         print(f"The run was stopped by a signal (stage {stage}).")
         return 130
     except tasks_tool.Stopped as exc:
-        print(f"stopped: {exc}")
+        print(f"stopped: {message_text(exc)}")
         return 1
     except Exception as exc:  # no message and no traceback: either could hold task content
         print(f"stopped: {tasks_tool._error_name(exc)} (stage {stage})")

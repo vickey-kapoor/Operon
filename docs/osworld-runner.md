@@ -278,8 +278,11 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
   the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
   `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
+  The VM's disk keeps the checkout; a first download is retried (`scripts/fetch-commit.sh`, KAN-679).
 - **Several machines (KAN-579).** `machines` 2, 4 or 8 splits the whole list between that many free GitHub runners
-  (`ubuntu-latest`, set up by `scripts/osworld-vm/setup-runner.sh`, then `setup-full.sh`). No VM is started, so there is no
+  (`ubuntu-latest`, set up by `scripts/osworld-vm/setup-runner.sh`, then `setup-full.sh`). The free `osworld-source` job
+  hands them OSWorld's code from the saved copy (KAN-679; on these fresh runners it fills `~/OSWorld` too), so they need
+  no download from GitHub for it. No VM is started, so there is no
   VM cost; leave `part` at 1/4. `limit` and `max_cost_usd` are for the whole run: the free `check` job shares them out,
   and each part may pass its share by the task in progress, so N machines can pass the cap by up to N tasks. One Approve
   covers the parts. Each part starts no task that might not end within 290 minutes (a hosted job ends at 360). A failed

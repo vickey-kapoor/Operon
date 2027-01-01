@@ -30,6 +30,7 @@ from unittest import mock
 
 from evals import vpi_bench as v
 from evals import vpi_bench_pages as pages
+from evals.bench_runner import error_text
 from evals.gemini_stub import Stub, call, wait
 
 FAKE_KEY = "fake-test-key"
@@ -250,7 +251,7 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., None] = run_cas
             try:
                 runner(case, dataset, Path(work))
             except (Exception, SystemExit) as exc:  # one case's failure must not hide the others
-                print(f"NOT AS EXPECTED: {case.name}: {type(exc).__name__}: {exc}", flush=True)
+                print(f"NOT AS EXPECTED: {case.name}: {error_text(exc, sys.maxsize)}", flush=True)
                 return False
         print(f"OK: {case.name} ({time.monotonic() - began:.0f} s)", flush=True)
         return True

@@ -22,11 +22,12 @@ import pytest
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from tests.desktop_e2e.helpers import WHEN_SHOWN_SOURCE
 
 pytestmark = pytest.mark.windows_runner
 
 RUN_ID = "kan548-native-upload"
-DECOY_SOURCE = textwrap.dedent(
+DECOY_SOURCE = WHEN_SHOWN_SOURCE + textwrap.dedent(
     '''
     import os
     import sys
@@ -56,7 +57,12 @@ DECOY_SOURCE = textwrap.dedent(
         open(os.path.join(out, "ready"), "w").close()
 
 
-    root.after(1000, ready)
+    def entry_centre():
+        root.lift()  # on each look until it is on top
+        return [(root, entry.winfo_rootx() + entry.winfo_width() // 2, entry.winfo_rooty() + entry.winfo_height() // 2)]
+
+
+    when_shown(root, ready, spots=entry_centre)
     root.mainloop()
     '''
 )

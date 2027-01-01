@@ -29,7 +29,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from evals.demo_gif import FramesWithheld, frames_of, task_of
+from evals.bench_runner import message_text
+from evals.demo_gif import FRAMES_WITHHELD, FramesWithheld, frames_of, task_of
 from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
 from operon.agent.task_note import enter_failed, tried_to
 from operon.core.secret_text import clean_text, secret_needles
@@ -258,8 +259,8 @@ def _safe(name: str) -> str:
 def _has_frames(run_dir: Path) -> bool:
     try:
         return bool(frames_of(run_dir))
-    except FramesWithheld as exc:  # KAN-415: say why this run is skipped
-        print(f"run_video: {run_dir.name}: {exc}", file=sys.stderr)
+    except FramesWithheld:  # KAN-415: say why this run is skipped
+        print(f"run_video: {run_dir.name}: {FRAMES_WITHHELD}", file=sys.stderr)
         return False
 
 
@@ -274,7 +275,8 @@ def save_videos(items: list[tuple[str, Path, str, str]], target: Path) -> int:
         try:
             make_video(Path(run_dir), out, task=task_text, verdict=verdict or None)
         except Exception as exc:  # never let a video break the benchmark
-            print(f"  {name}: no video ({exc})", file=sys.stderr)
+            why = FRAMES_WITHHELD if isinstance(exc, FramesWithheld) else message_text(exc)
+            print(f"  {name}: no video ({why})", file=sys.stderr)
             out.unlink(missing_ok=True)
             continue
         written += 1
@@ -297,7 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             count = make_video(args.run, args.out, width=args.width, task=args.task, verdict=args.verdict)
         except (FileNotFoundError, OSError) as exc:
-            print(f"run_video: {exc}", file=sys.stderr)
+            why = FRAMES_WITHHELD if isinstance(exc, FramesWithheld) else message_text(exc)
+            print(f"run_video: {why}", file=sys.stderr)
             return 1
         print(f"Wrote {args.out}: {count} frames, {args.out.stat().st_size // 1024} KB, from {args.run}")
         return 0

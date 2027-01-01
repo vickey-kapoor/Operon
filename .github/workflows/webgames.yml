@@ -122,6 +122,17 @@ jobs:
     env:
       UV_PYTHON: "3.14"
     steps:
+      # Before the checkout, so a bad cache cannot overwrite checked-out files (KAN-679).
+      - name: Restore the saved copy of the puzzle source
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/webgames-source/webgames.pack
+          key: webgames-source-309866f64642b864414ca2c7ff956e59e01d3317
+
       # Every job checks out the default branch, so its code is main's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,7 +152,7 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Build the puzzle page
-        run: uv run python -m evals.webgames fetch --site webgames-site
+        run: uv run python -m evals.webgames fetch --site webgames-site --saved-file "$RUNNER_TEMP/webgames-source/webgames.pack"
 
       - name: Upload the built page
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

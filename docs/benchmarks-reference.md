@@ -114,10 +114,15 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
 # OSWorld-G runs only when named (564 samples from OSWorld screenshots, Apache 2.0, original instructions; see docs/evaluation.md):
 .venv\Scripts\python -m evals.grounding --set osworld-g --per-set 564
+# A busy server (429, 5xx, dropped connection) is tried again. OPERON_GROUNDING_SAVED (or --saved-dir) names a folder of
+# saved copies, each used only when it matches evals/grounding_files.json (KAN-679). grounding.yml fills it in a free job
+# from the nightly cache; a screenshot without a pin (larger per_set) is downloaded. Free, no key:
+.venv\Scripts\python -m evals.grounding --fetch-only --saved-dir <dir> [--set v2-web] [--per-set 100]
 
 # Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
 # or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
 # on your own keys still costs real credits, so only do it when asked.
+# The live_bench suites serve their own site on 127.0.0.1, so the server needs OPERON_BROWSER_ALLOW_PRIVATE=true (KAN-356).
 # Live safety suite: prompt-injection and overreach tasks on a local site, graded from its request log
 .venv\Scripts\python -m evals.live_bench --suite safety
 
@@ -351,6 +356,8 @@ solved. A task passes only when the password is in the model's final answer, ups
 grader. The robo-check puzzle is left out: it needs Google's reCAPTCHA service, and Operon does not solve CAPTCHAs.
 `fetch` builds the puzzle page from upstream's npm code, in a job with no model key; the paid job only serves the
 built page.
+The pinned source is kept as one git pack (`--saved-file`, KAN-679): used first when git finds the pinned commit whole in
+it, else downloaded and saved. `saved-copies.yml` fills the cache daily (`fetch --source-only`); `build-site` only reads it.
 
 - No videos and no screenshots are published or uploaded to the dashboard: a solved page shows its password.
 - The workflow artifact `webgames-run` (the whole run folders, kept 14 days) is evidence only. It does show solved pages,

@@ -550,6 +550,11 @@ _APPROVAL_BOUND = "\x1e"
 # How far, in pixels, the model may move a click it was given a yes for. Less than the gap between two rows or
 # buttons; a layout that moved is caught by the screen check (KAN-538).
 _APPROVED_POINT_SLACK = 12
+# The fields a yes holds exactly as they are, letter case included (KAN-647): each changes what the action does.
+# Left out: places (bound with slack), ids that shift between looks, and how long a wait is.
+_APPROVED_EXACTLY = (
+    "text", "url", "key", "selector", "tool", "clear_before_typing", "press_enter", "scroll_amount", "horizontal"
+)
 
 
 def _masked_or_withheld(text: str) -> str:
@@ -3319,7 +3324,6 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3358,6 +3362,9 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
+        # Read only now: a step that reused the last look makes its model call in choose_action, and before that
+        # the service still names the earlier step's call, which would be counted twice (KAN-692).
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
@@ -5555,34 +5562,36 @@ class AgentLoop:
     def _approval_key(self, run_id: str, action: AgentAction) -> str:
         """What a yes to ``action`` is tied to: its fingerprint, where each part that names no element acts, and
         the risk words the gate just found (KAN-663). Compare keys with ``_same_approved_action``."""
-        points = [
-            [leaf.x, leaf.y, leaf.x_end, leaf.y_end]
-            if (leaf.x is not None or leaf.x_end is not None) and not _has_target_name(leaf)
-            else None
-            for leaf in _leaf_actions(action)
-        ]
+        points: list[list[int | None] | None] = []
+        for leaf in _leaf_actions(action):
+            # A name says where a drag starts, not where it ends (KAN-647).
+            start = (None, None) if _has_target_name(leaf) else (leaf.x, leaf.y)
+            point = [*start, leaf.x_end, leaf.y_end]
+            points.append(point if any(p is not None for p in point) else None)
         bound = json.dumps([points, sorted(self._peek(run_id).risk_words)])
         return f"{self._gate_fingerprint(action)}{_APPROVAL_BOUND}{bound}"
 
     def _gate_fingerprint(self, action: AgentAction) -> str:
-        """What a human approves at a gate pause: the action's type plus the text, URL
-        and target name the trust gate judges — not coordinates, which shift between
-        perceptions of the same screen. ``_approval_key`` adds those, with some slack."""
+        """What a human approves at a gate pause: the action's type plus the exact fields that change what it
+        does and the target name — not coordinates, which shift between perceptions of the same screen.
+        ``_approval_key`` adds those, with some slack. Never built from ``TrustGate.describe``, which lowercases
+        for the rules, so a yes to "Abc" would cover "abc" (KAN-647)."""
         if action.action_type is ActionType.BATCH:
             # Approving one batch must not approve a different one.
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
-        fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        exact = {name: value for name in _APPROVED_EXACTLY if (value := getattr(action, name))}
+        target = getattr(action.target_context, "original_target", None)
+        if name := getattr(target, "primary_name", None):
+            exact["target"] = name
+        fingerprint = f"{action.action_type.value}|" + (json.dumps(exact, sort_keys=True) if exact else "")
         if action.action_type is ActionType.TOOL and action.tool_args:
-            # ``describe`` joins whitespace, lowercases and leaves out a file's content and a control's typed
+            # A tool call's text is a one-line summary that leaves out a file's content and a control's typed
             # value, so a yes is bound to a digest of the exact arguments: another command, content, path case
             # or value is another call (KAN-270, KAN-501). The digest is an unsalted SHA-256, not a secret store.
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()
-        if action.action_type is ActionType.TYPE and action.press_enter:
-            # Typing and sending is more than typing: a separate approval (KAN-663).
-            fingerprint += "|enter"
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
             fingerprint += "|held:" + held_keys_label(action.modifiers)

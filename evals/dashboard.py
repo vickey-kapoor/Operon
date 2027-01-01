@@ -86,6 +86,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_words,
     merge_usage,
+    message_text,
     run_prices,
     total_cost_text,
 )
@@ -1405,7 +1406,7 @@ def shrink_screen(path: Path, dest_stem: Path, max_width: int | None, quality: i
             image = image.resize((max_width, round(image.height * max_width / image.width)), Image.Resampling.LANCZOS)
         image.save(dest, "JPEG", quality=quality, optimize=True)
     except Exception as exc:  # a screen that will not convert is still worth uploading
-        print(f"::warning::Could not convert {path.name} to JPEG, uploading the PNG: {exc}", file=sys.stderr)
+        print(f"::warning::Could not convert {path.name} to JPEG, uploading the PNG: {message_text(exc)}", file=sys.stderr)
         return path
     return dest
 
@@ -1887,7 +1888,7 @@ def clean_up_after_import(conn, store: BlobStore, mode: str, imported: Collectio
             clean_up_blobs(conn, store, spare_runs=imported)
     except Exception as exc:  # the import is saved; a cleanup that fails waits for the next one
         conn.rollback()
-        print(f"::warning::Could not clean up the blob store: {exc}", file=sys.stderr)
+        print(f"::warning::Could not clean up the blob store: {message_text(exc)}", file=sys.stderr)
 
 
 # ---------- alerts ----------
@@ -2350,7 +2351,7 @@ def import_reports(
                                  .removeprefix("webarena-").removeprefix("webgames-")
                                  .removeprefix("vpi-bench-"))
             except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena, WebGames or VPI-Bench report with no usable start time, or a WAA, demo or practice report: skip it (any other error fails the import)
-                print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
+                print(f"::warning::Skipping {path.name}: {message_text(exc)}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():
@@ -2358,11 +2359,11 @@ def import_reports(
                     count = attach_traces(report, screens, uploader, Path(work_dir))
                     print(f"uploaded {count} screenshot and trace files for {path.name}")
                 except Exception as exc:  # the results matter more than their screenshots
-                    print(f"::warning::Could not upload the screenshots for {path.name}: {exc}", file=sys.stderr)
+                    print(f"::warning::Could not upload the screenshots for {path.name}: {message_text(exc)}", file=sys.stderr)
             try:
                 add_change(conn, report, drop_threshold)
             except Exception as exc:  # the results matter more than the comparison
-                print(f"::warning::Could not compare {path.name} with the previous run: {exc}", file=sys.stderr)
+                print(f"::warning::Could not compare {path.name} with the previous run: {message_text(exc)}", file=sys.stderr)
             # End the read-only transaction the comparison opened, so write_report's own
             # transaction commits the report rather than nesting as a savepoint.
             conn.rollback()
@@ -2371,7 +2372,7 @@ def import_reports(
                 try:
                     check_alerts(conn, report, notify)
                 except Exception as exc:  # an alert failing must not lose the import
-                    print(f"::warning::Could not check or send the alert for {path.name}: {exc}", file=sys.stderr)
+                    print(f"::warning::Could not check or send the alert for {path.name}: {message_text(exc)}", file=sys.stderr)
     conn.commit()  # the imported reports stay whatever happens to the backfill below
     try:
         filled = fill_changes(conn)
@@ -2379,14 +2380,14 @@ def import_reports(
             print(f"added score ranges and changes to {filled} earlier runs")
     except Exception as exc:
         conn.rollback()
-        print(f"::warning::Could not fill changes for earlier runs: {exc}", file=sys.stderr)
+        print(f"::warning::Could not fill changes for earlier runs: {message_text(exc)}", file=sys.stderr)
     try:
         corrected = apply_cost_corrections(conn)
         if corrected:
             print(f"corrected the cost of {corrected} earlier runs")
     except Exception as exc:
         conn.rollback()
-        print(f"::warning::Could not correct the cost of earlier runs: {exc}", file=sys.stderr)
+        print(f"::warning::Could not correct the cost of earlier runs: {message_text(exc)}", file=sys.stderr)
     return keys
 
 
@@ -2424,7 +2425,7 @@ def find_scorecards(paths: list[Path]) -> list[Path]:
             try:
                 free_scorecard.load(candidate)
             except free_scorecard.ScorecardError as exc:
-                print(f"::warning::Skipping {candidate.name}: {exc}", file=sys.stderr)
+                print(f"::warning::Skipping {candidate.name}: {message_text(exc)}", file=sys.stderr)
                 continue
             found.append(candidate)
     return found
@@ -2753,7 +2754,7 @@ def main(argv: list[str]) -> int:
             try:
                 link_wrong_steps(conn, args.run_id, args.folder, blob_uploader(token), Path(work))
             except RuntimeError as exc:
-                print(f"::error::{exc}", file=sys.stderr)
+                print(f"::error::{message_text(exc)}", file=sys.stderr)
                 return 1
         return 0
     if args.command == "cleanup-blobs":
@@ -2769,7 +2770,7 @@ def main(argv: list[str]) -> int:
                 clean_up_blobs(conn, blob_store(token), delete=args.delete, expect_sha=args.expect_sha,
                                list_file=args.list_file)
             except RuntimeError as exc:
-                print(f"::error::{exc}", file=sys.stderr)
+                print(f"::error::{message_text(exc)}", file=sys.stderr)
                 return 1
         return 0
     overrides = {

@@ -97,6 +97,7 @@ from evals.bench_runner import (
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
     PLANNER_MODELS,  # the planner= allow-list (KAN-516)
     current_gemini_model,
+    message_text,
     usd,
 )
 
@@ -507,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise BatchError("pr= cells need --repository (or $GITHUB_REPOSITORY).")
             resolve_refs(cells, lambda pr: gh_pr_head(pr, args.repository))
     except (BatchError, subprocess.CalledProcessError) as exc:
-        print(f"::error::{exc}")
+        print(f"::error::{message_text(exc)}")
         return 1
     table = summary_markdown(cells, args.max_total_usd)
     print(table)

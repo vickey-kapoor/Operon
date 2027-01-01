@@ -123,6 +123,17 @@ _UNRECORDED_MODEL_CALLS = {
 _ON = frozenset({"1", "true", "on", "yes"})
 
 
+def message_text(exc: BaseException) -> str:
+    """The whole masked message of ``exc``, as ``bench_runner.message_text``: a report helper may not import that module
+    (a test in ``tests/ci/test_pr_gate.py``). Never raises; if it cannot be masked, it is withheld (KAN-689)."""
+    from operon.core.secret_text import WITHHELD, saved_text
+
+    try:
+        return saved_text(str(exc))
+    except Exception:  # fail closed: the raw text must not get out
+        return WITHHELD
+
+
 def require_no_unrecorded_model_calls(settings: dict) -> None:
     """Refuse settings that turn on a model call the recording does not capture (raises :class:`RecordingError`)."""
     for name, what in _UNRECORDED_MODEL_CALLS.items():
@@ -409,7 +420,7 @@ def _gate_urls(run_dir: Path) -> list[str | None]:
     return [json.loads(line).get("url") for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _unmasked(answers: Any, step_index: int, what: str = "model answer") -> Any:
+def _unmasked(answers: Any, step_index: int | None, what: str = "model answer") -> Any:
     """``answers`` as read from a step's files, refused when a secret was masked in them or they were
     withheld (KAN-426): replaying such an answer would show a difference the run never had."""
     from operon.core.secret_text import REDACTED, WITHHELD
@@ -417,7 +428,7 @@ def _unmasked(answers: Any, step_index: int, what: str = "model answer") -> Any:
     saved = json.dumps(answers, ensure_ascii=False)
     if REDACTED in saved or WITHHELD in saved:
         raise RecordingError(
-            f"step {step_index}: the saved {what} has a secret masked or was withheld, "
+            f"{'' if step_index is None else f'step {step_index}: '}the saved {what} has a secret masked or was withheld, "
             "so this run cannot be recorded")
     return answers
 
@@ -490,6 +501,8 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
         "screen": {"width": size[0], "height": size[1]},
         "settings": recordable_settings(settings),
         "host": _run_host(run_dir, steps),
+        # The folder the run worked in: picked for it, or OPERON_WORK_FOLDER (KAN-693).
+        "work_folder": _unmasked(state.get("work_folder"), None, "work folder"),
         "gate_urls": _gate_urls(run_dir),
         "turns": turns,
         # run.jsonl is masked too (KAN-433): a "[secret]" logged action is not what ran.
@@ -1235,16 +1248,21 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
 
 
 @contextmanager
-def recorded_path_rules(host: dict | None):
+def recorded_path_rules(host: dict | None, work_folder: str | None = None):
     """Judge file paths the way the recording's machine did. A Windows run keeps its ``C:\\...`` paths and ``OPERON_ALLOWED_FILE_ROOTS``, which this
     machine's ``Path`` would resolve as unrelated relative paths, so the file guard
     compares them as Windows paths (case-insensitive), also when replaying on Windows, so
     the recorded home and working directory apply, not this machine's. As on that machine, a tool's
     relative path is under the home folder, and any other relative path (an allowed root,
-    an upload) is under the working directory the run started in."""
+    an upload) is under the working directory the run started in.
+
+    ``work_folder`` is the folder saved for that run (KAN-693). It and ``OPERON_WORK_FOLDER`` are taken as the
+    recording has them, never looked up on this machine's disk. The run could only start with the folder inside
+    the setting's, so that is not judged again: a link may make the two read differently."""
     if not host or host.get("os") != "nt":
         yield
         return
+    from operon.agent import task_files
     from operon.agent.policy import file_guard
     from operon.core.settings import get_settings
 
@@ -1273,6 +1291,21 @@ def recorded_path_rules(host: dict | None):
         def resolve(self) -> PureWindowsPath:
             return windows_path(str(self), cwd)
 
+    saved_folder = windows_path(work_folder, cwd) if work_folder else None
+    real_inside, real_under = file_guard.inside, file_guard._under
+
+    def limit_folder() -> PureWindowsPath | None:
+        limit = get_settings().file_limit_folder
+        return (saved_folder or windows_path(limit, cwd)) if limit else None
+
+    def under_limit(given: Any) -> Any:
+        folder = saved_folder or limit_folder()
+        return task_files.TaskInputs([], Path(str(folder))) if folder else given
+
+    def as_recorded(path: Any) -> Any:
+        """The loop hands the guard the run's folder as this machine's ``Path``."""
+        return windows_path(str(path)) if _WINDOWS_PATH.match(str(path)) else path
+
     with ExitStack() as stack:
         stack.enter_context(patch.object(file_guard, "tool_path", windows_path))
         stack.enter_context(patch.object(file_guard, "Path", _WindowsPath))
@@ -1281,6 +1314,12 @@ def recorded_path_rules(host: dict | None):
             lambda: [windows_path(p, cwd) for p in get_settings().allowed_file_roots],
         ))
         stack.enter_context(patch.object(file_guard, "_canon", lambda v: v.replace("\\", "/").casefold()))
+        stack.enter_context(patch.object(task_files, "under_limit", under_limit))  # the loop saves it on the run
+        stack.enter_context(patch.object(file_guard, "limit_folder", limit_folder))
+        stack.enter_context(patch.object(
+            file_guard, "inside", lambda path, root: real_inside(as_recorded(path), as_recorded(root))))
+        stack.enter_context(patch.object(
+            file_guard, "_under", lambda path, root: real_under(path, as_recorded(root))))
         yield
 
 
@@ -1309,7 +1348,7 @@ async def replay(recording: dict, *, executor: Any = None, compare_outcomes: boo
     with (
         tempfile.TemporaryDirectory(prefix="operon-replay-") as tmp,
         loop_environment(settings, real_time=executor is not None),
-        recorded_path_rules(recording.get("host")),
+        recorded_path_rules(recording.get("host"), recording.get("work_folder")),
     ):
         run = await run_turns(
             recording["turns"], mode=recording["mode"], intent=recording["intent"] or task,
@@ -1379,7 +1418,7 @@ def _play(path: Path, url: str, *, as_json: bool) -> int:
                    message=result.message, status=result.status, model_view_changes=result.model_view_changes)
         code = 0 if result.ok else 1
     except (RecordingError, OSError, ValueError, KeyError) as exc:
-        out["message"] = f"cannot replay {path.name}: {exc}"
+        out["message"] = f"cannot replay {path.name}: {message_text(exc)}"
         code = 2
     if as_json:
         print(json.dumps(out))
@@ -1412,7 +1451,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 changed = stamp_recording(data)
             except RecordingError as exc:
-                print(f"FAIL  {path}: {exc}")
+                print(f"FAIL  {path}: {message_text(exc)}")
                 return 1
             if changed:
                 path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -1424,7 +1463,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             print(json.dumps(record_run(args.run_dir, task=args.task, mode=args.mode), indent=2))
         except RecordingError as exc:
-            print(f"cannot record: {exc}", file=sys.stderr)
+            print(f"cannot record: {message_text(exc)}", file=sys.stderr)
             return 1
         return 0
     failed = 0
@@ -1432,7 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = asyncio.run(replay(_read_json(path)))
         except RecordingError as exc:
-            print(f"FAIL  {path}: {exc}")
+            print(f"FAIL  {path}: {message_text(exc)}")
             failed += 1
             continue
         print(("ok    " if result.ok else "FAIL  ") + result.message)

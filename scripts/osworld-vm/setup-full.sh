@@ -3,20 +3,26 @@
 # commit the list was made from. $HOME/OSWorld, which the 25-task run uses, is left as setup.sh leaves it. Safe to
 # repeat: a checkout at another commit or with changed files is put back. The "Run OSWorld full list, one part (own VM)"
 # workflow calls it before each run. OSW_PYTHON_ONLY=1 (see setup.sh) works here too: the free Debian job.
+# OSWORLD_SAVED: a saved copy of OSWorld's code, used before the download (scripts/fetch-commit.sh, KAN-679).
 set -euo pipefail
 
 REPO_DIR="${1:-$PWD}"   # the Operon checkout to install
 
-"$(dirname "${BASH_SOURCE[0]}")/setup.sh" "$REPO_DIR"
-
 commit="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["osworld_commit"])' "$REPO_DIR/evals/osworld_full.json")"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "evals/osworld_full.json holds no OSWorld commit" >&2; exit 1; }
+fetch_commit="$(dirname "${BASH_SOURCE[0]}")/../fetch-commit.sh"
+
+# A fresh runner with a saved copy: fill setup.sh's checkout from it, or its `git clone` would still need the server.
+if [ -n "${OSWORLD_SAVED:-}" ] && [ -f "$OSWORLD_SAVED" ] && [ ! -d "$HOME/OSWorld/.git" ]; then
+  "$fetch_commit" https://github.com/xlang-ai/OSWorld "$commit" "$HOME/OSWorld" "$OSWORLD_SAVED"
+fi
+
+"$(dirname "${BASH_SOURCE[0]}")/setup.sh" "$REPO_DIR"
 
 full="$HOME/OSWorld-full"
 [ -d "$full/.git" ] || git init -q "$full"
 if [ "$(git -C "$full" rev-parse --verify -q HEAD || true)" != "$commit" ]; then
-  git -C "$full" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld "$commit"
-  git -C "$full" checkout -q --detach --force "$commit"
+  "$fetch_commit" https://github.com/xlang-ai/OSWorld "$commit" "$full" ${OSWORLD_SAVED:+"$OSWORLD_SAVED"}
 fi
 git -C "$full" reset -q --hard "$commit"
 git -C "$full" clean -q -ffdx

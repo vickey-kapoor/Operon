@@ -1,6 +1,7 @@
 """WebGames (KAN-483): Operon solves small browser puzzles; each shows a password only when solved.
 
     python -m evals.webgames fetch --site .var/webgames-site        # build the page (free, needs git, npx and network)
+    python -m evals.webgames fetch --source-only --saved-file F     # only keep a saved copy of the source
     python -m evals.webgames freeze --source webgames_tasks.jsonl   # remake the task list (free)
     python -m evals.webgames run --site .var/webgames-site [--limit 5] [--only <task id>] [--max-cost-usd 2]
 
@@ -57,6 +58,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    message_text,
     parse_run_id,
     print_saved,
     record_stopped_task,
@@ -201,7 +203,7 @@ def child_env() -> dict[str, str]:
 
 
 def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subprocess.CompletedProcess],
-          env: dict[str, str] | None = None) -> str:
+          env: dict[str, str] | None = None, stdin: str | None = None) -> str:
     program = shutil.which(cmd[0])
     if not program:
         raise WebGamesError(f"{cmd[0]} is not installed or not on PATH")
@@ -209,7 +211,7 @@ def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subproce
     shown = " ".join([word for i, word in enumerate(cmd) if not {i, i - 1} & settings][:4])  # git's "-c x=y" hid the command
     try:
         done = run([program, *cmd[1:]], cwd=str(cwd), env=env or child_env(), capture_output=True, text=True,
-                   timeout=timeout, check=False)
+                   timeout=timeout, check=False, **({} if stdin is None else {"input": stdin}))
     except subprocess.TimeoutExpired as exc:
         raise WebGamesError(f"'{shown}' did not finish in {timeout:.0f} s") from exc
     except OSError as exc:
@@ -237,12 +239,63 @@ def _fetch_source(folder: Path, run: Callable[..., subprocess.CompletedProcess])
             busy = stalled or (FETCH_BUSY.search(str(error)) and not FETCH_FINAL.search(str(error)))
             if wait is None or not busy or time.monotonic() + wait >= deadline:
                 raise
-            print(f"{error}; trying again in {wait:.0f} s", file=sys.stderr)
+            print(f"{message_text(error)}; trying again in {wait:.0f} s", file=sys.stderr)
             time.sleep(wait)
     raise AssertionError("unreachable: the last try returns or raises")
 
 
-def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+def _saved_source(folder: Path, saved_file: Path, run: Callable[..., subprocess.CompletedProcess]) -> Path:
+    """The pinned commit from a saved copy. The copy is one git pack, not a saved repository, which would bring its own
+    config: git names every object from its content, so a pack that holds SOURCE_COMMIT and all below it is that commit."""
+    source = folder / "saved"
+    pack = source / ".git" / "objects" / "pack" / "pack-saved.pack"
+    source.mkdir()
+    _call(["git", "init", "--quiet"], source, FETCH_TRY_S, run)
+    pack.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(saved_file, pack)
+    _call(["git", "index-pack", str(pack)], source, FETCH_TRY_S, run)
+    (source / ".git" / "shallow").write_bytes(f"{SOURCE_COMMIT}\n".encode())
+    _call(["git", "rev-list", "--objects", "--quiet", SOURCE_COMMIT], source, FETCH_TRY_S, run)
+    return source
+
+
+def _save_source(source: Path, folder: Path, saved_file: Path, run: Callable[..., subprocess.CompletedProcess]) -> None:
+    # No newline in stdin: text mode on Windows would make it "\r\n", which git reads as part of the id.
+    name = _call(["git", "pack-objects", "--quiet", "--revs", str(folder / "save")], source, FETCH_TRY_S, run,
+                 stdin=SOURCE_COMMIT).strip()
+    saved_file.parent.mkdir(parents=True, exist_ok=True)
+    new = saved_file.with_name(saved_file.name + ".new")
+    shutil.copyfile(folder / f"save-{name}.pack", new)
+    new.replace(saved_file)
+
+
+def _source(folder: Path, saved_file: Path | None, run: Callable[..., subprocess.CompletedProcess]) -> Path:
+    """A repository below ``folder`` that holds the pinned commit: from ``saved_file`` when that is a good copy, else
+    downloaded, and then saved there (KAN-679). A copy that cannot be saved is only a warning."""
+    if saved_file is not None and saved_file.is_file():
+        try:
+            source = _saved_source(folder, saved_file, run)
+            print(f"using the saved copy of {SOURCE_COMMIT}")
+            return source
+        except (WebGamesError, OSError) as error:
+            print(f"warning: the saved copy {saved_file} is not good, downloading: {message_text(error)}", file=sys.stderr)
+    source = _fetch_source(folder, run)
+    if saved_file is not None:
+        try:
+            _save_source(source, folder, saved_file, run)
+        except (WebGamesError, OSError) as error:
+            print(f"warning: could not save a copy in {saved_file}: {message_text(error)}", file=sys.stderr)
+    return source
+
+
+def save_source(saved_file: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+    """Only make ``saved_file`` a good copy of the source, without the npm build."""
+    with tempfile.TemporaryDirectory(prefix="webgames-src-", ignore_cleanup_errors=True) as tmp:
+        _source(Path(tmp), Path(saved_file), run)
+
+
+def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+               saved_file: Path | None = None) -> None:
     """Fetch the pinned commit, build the page with its locked packages, and put ``dist``, the task file and the
     license in ``site_dir``. No npm install script runs, and the build sees no model key."""
     site_dir = Path(site_dir).resolve()
@@ -252,12 +305,13 @@ def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] =
     site_dir.parent.mkdir(parents=True, exist_ok=True)
     pnpm = ["npx", "--yes", f"pnpm@{PNPM_VERSION}"]
     with tempfile.TemporaryDirectory(prefix="webgames-src-", ignore_cleanup_errors=True) as tmp:
-        source = _fetch_source(Path(tmp), run)
+        source = _source(Path(tmp), saved_file, run)
         # Two npx that fill one npm cache at the same time break each other ("pnpm: not found"), so each build has its own.
         npm_env = {k: v for k, v in child_env().items() if k.lower() != "npm_config_cache"}
         npm_env["npm_config_cache"] = str(Path(tmp) / "npm-cache")
         # Git for Windows would rewrite the line endings, and the task file would miss its pinned sha256.
-        _call(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], source,
+        _call(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "--detach", SOURCE_COMMIT],
+              source,
               GIT_TIMEOUT_S, run)
         head = _call(["git", "rev-parse", "HEAD"], source, GIT_TIMEOUT_S, run).strip()
         if head != SOURCE_COMMIT:
@@ -568,11 +622,11 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         try:
             cap = usd(os.environ.get("MAX_RUN_COST_USD") or str(DEFAULT_CAP_USD))
         except argparse.ArgumentTypeError as exc:
-            parser.error(f"MAX_RUN_COST_USD {exc}. Nothing ran.")
+            parser.error(f"MAX_RUN_COST_USD {message_text(exc)}. Nothing ran.")
     try:
         passwords = load_site(Path(args.site))
     except (WebGamesError, OSError, ValueError, KeyError) as exc:
-        parser.error(f"{exc}. Nothing ran.")
+        parser.error(f"{message_text(exc)}. Nothing ran.")
     missing = [t["task_id"] for t in tasks if not passwords.get(t["task_id"])]
     if missing:
         parser.error(f"the site's task file has no password for: {', '.join(missing)}. Nothing ran.")
@@ -646,12 +700,20 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 
 
 def cmd_fetch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.source_only and not args.saved_file:
+        parser.error("--source-only needs --saved-file")
+    if not args.source_only and not args.site:
+        parser.error("the following arguments are required: --site")
+    saved = Path(args.saved_file) if args.saved_file else None
     try:
-        fetch_site(Path(args.site))
+        if args.source_only:
+            save_source(saved)
+        else:
+            fetch_site(Path(args.site), saved_file=saved)
     except (WebGamesError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {message_text(exc)}", file=sys.stderr)
         return 2
-    print(f"built the WebGames page in {args.site}")
+    print(f"the source is ready in {args.saved_file}" if args.source_only else f"built the WebGames page in {args.site}")
     return 0
 
 
@@ -672,7 +734,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="evals.webgames", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     fetch = sub.add_parser("fetch", help="build the page from the pinned source (free; no model key)")
-    fetch.add_argument("--site", required=True)
+    fetch.add_argument("--site", default="", help="the folder to build the page in")
+    fetch.add_argument("--saved-file", default="", help="a saved copy of the source: used first, made after a download")
+    fetch.add_argument("--source-only", action="store_true", help="only make --saved-file, no build")
     freeze = sub.add_parser("freeze", help="remake the fixed task list from upstream's task file (free)")
     freeze.add_argument("--source", required=True)
     freeze.add_argument("--out", default=str(TASKS_FILE))

@@ -539,6 +539,120 @@ def test_a_failed_command_is_named_without_its_settings(tmp_path: Path, monkeypa
         w._call(["git", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], tmp_path, 1.0, failed)
 
 
+# -- the saved copy of the source (KAN-679): real git on a small made-up upstream; only npm is faked ------------
+
+
+def _upstream(tmp_path: Path, monkeypatch) -> list[str]:
+    """Two commits of a made-up upstream; the pinned one is the first, not the tip."""
+    repo = tmp_path / "upstream"
+    (repo / "webgames").mkdir(parents=True)
+    (repo / w.TASKS_PATH).parent.mkdir(parents=True)
+    (repo / w.TASKS_PATH).write_bytes(b"{}\n")
+    (repo / "webgames" / "package.json").write_bytes(b"{}\n")
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "user.name=t",
+                               "-c", "user.email=t@example.invalid", *args], cwd=repo, capture_output=True,
+                              text=True, timeout=60, check=True).stdout.strip()
+
+    git("init", "--quiet")
+    commits = []
+    for text in (b"pinned", b"newer"):
+        (repo / "LICENSE").write_bytes(text)
+        git("add", "-A")
+        git("commit", "--quiet", "-m", text.decode())
+        commits.append(git("rev-parse", "HEAD"))
+    monkeypatch.setattr(w, "SOURCE_REPO", str(repo))
+    monkeypatch.setattr(w, "SOURCE_COMMIT", commits[0])
+    monkeypatch.setattr(w, "TASKS_SHA256", hashlib.sha256(b"{}\n").hexdigest())
+    monkeypatch.setattr(w, "FETCH_WAITS", (0.0, 0.0))
+    real = w.shutil.which
+    monkeypatch.setattr(w.shutil, "which", lambda name: "npx" if name == "npx" else real(name))
+    return commits
+
+
+def _downloads(calls: list, answers: tuple = ()):
+    """The real git; a download of the source is counted in ``calls`` and answered by ``answers`` first."""
+    def run(cmd, **kwargs):
+        if "vite" in cmd:
+            (Path(kwargs["cwd"]) / "dist").mkdir()
+            (Path(kwargs["cwd"]) / "dist" / "index.html").write_text("page", encoding="utf-8")
+        if cmd[0] == "npx":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "fetch" in cmd:
+            calls.append(cmd)
+            if len(calls) <= len(answers):
+                return subprocess.CompletedProcess(cmd, 128, "", answers[len(calls) - 1])
+        return subprocess.run(cmd, **kwargs)
+
+    return run
+
+
+def _saved_copy(tmp_path: Path) -> Path:
+    saved, calls = tmp_path / "saved" / "webgames.pack", []
+    w.save_source(saved, run=_downloads(calls))
+    assert saved.is_file() and len(calls) == 1
+    return saved
+
+
+def test_the_page_is_built_from_the_saved_copy_when_the_download_always_fails(tmp_path: Path, monkeypatch) -> None:
+    _upstream(tmp_path, monkeypatch)
+    saved, calls = _saved_copy(tmp_path), []
+    w.fetch_site(tmp_path / "site", run=_downloads(calls, ("returned error: 503",) * 9), saved_file=saved)
+    assert calls == [] and (tmp_path / "site" / "LICENSE").read_bytes() == b"pinned"
+
+
+@pytest.mark.parametrize("how", ["changed", "truncated", "wrong-commit", "file-missing"])
+def test_a_bad_saved_source_is_not_used_and_the_download_is(tmp_path: Path, monkeypatch, capsys, how) -> None:
+    commits = _upstream(tmp_path, monkeypatch)
+    saved, calls = _saved_copy(tmp_path), []
+    data = saved.read_bytes()
+    if how == "changed":
+        middle = len(data) // 2
+        saved.write_bytes(data[:middle] + bytes([data[middle] ^ 0xFF]) + data[middle + 1:])
+    elif how == "truncated":
+        saved.write_bytes(data[: len(data) // 2])
+    else:
+        tree = subprocess.run(["git", "rev-parse", f"{commits[0]}^{{tree}}"], cwd=tmp_path / "upstream",
+                              capture_output=True, text=True, check=True).stdout.strip()
+        wanted = [commits[1]] if how == "wrong-commit" else [commits[0], tree]
+        saved.write_bytes(subprocess.run(["git", "pack-objects", "-q", "--stdout"], cwd=tmp_path / "upstream",
+                                         input="".join(f"{i}\n" for i in wanted).encode(), capture_output=True,
+                                         check=True).stdout)
+    w.fetch_site(tmp_path / "site", run=_downloads(calls), saved_file=saved)
+    assert len(calls) == 1 and "is not good" in capsys.readouterr().err
+    assert (tmp_path / "site" / "LICENSE").read_bytes() == b"pinned"
+    w.fetch_site(tmp_path / "again", run=_downloads(calls), saved_file=saved)  # the download mended the copy
+    assert len(calls) == 1
+
+
+def test_a_busy_server_is_waited_out_and_a_refusal_is_not_before_a_copy_is_saved(tmp_path: Path, monkeypatch) -> None:
+    _upstream(tmp_path, monkeypatch)
+    saved, calls = tmp_path / "webgames.pack", []
+    w.save_source(saved, run=_downloads(calls, ("returned error: 503", "returned error: 429")))
+    assert len(calls) == 3 and saved.is_file()
+    saved.unlink()
+    calls.clear()
+    with pytest.raises(w.WebGamesError, match="403"):
+        w.save_source(saved, run=_downloads(calls, ("returned error: 403",) * 3))
+    assert len(calls) == 1 and not saved.exists()
+
+
+def test_fetch_source_only_keeps_a_copy_and_a_failed_save_is_only_a_warning(tmp_path: Path, monkeypatch,
+                                                                            capsys) -> None:
+    _upstream(tmp_path, monkeypatch)
+    saved = tmp_path / "saved" / "webgames.pack"
+    assert w.main(["fetch", "--source-only", "--saved-file", str(saved)]) == 0 and saved.is_file()
+    assert w.main(["fetch", "--source-only", "--saved-file", str(saved)]) == 0
+    assert "using the saved copy" in capsys.readouterr().out
+    (tmp_path / "in-the-way").write_text("a file, not a folder", encoding="utf-8")
+    assert w.main(["fetch", "--source-only", "--saved-file", str(tmp_path / "in-the-way" / "x.pack")]) == 0
+    assert "could not save a copy" in capsys.readouterr().err
+    for argv in (["fetch"], ["fetch", "--source-only"]):
+        with pytest.raises(SystemExit):
+            w.main(argv)
+
+
 def test_ci_builds_the_page_on_the_same_node_as_the_paid_workflow() -> None:
     yaml = pytest.importorskip("yaml")
     folder = Path(__file__).resolve().parents[2] / ".github" / "workflows"

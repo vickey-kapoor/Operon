@@ -39,6 +39,8 @@ STREAM_LIMIT = 8_000
 SHELL_TIMEOUT = 30
 SHELL_TIMEOUT_MAX = 120
 HTTP_TIMEOUT = 20.0
+# KAN-690: with more than one address, each first gets this long to connect, so a dead one costs little.
+HTTP_FIRST_CONNECT_S = 2.0
 # How far past the limit ``_cut`` masks, at least (a longer encoded secret widens it): masking a whole huge file would
 # stall the event loop.
 _MASK_MARGIN = 100_000
@@ -136,7 +138,11 @@ async def _public_addresses(host: str, port: int) -> list[str]:
         # not every OS resolver does (Windows does not).
         addresses = [str(ipaddress.IPv4Address(int(host)))]
     else:
-        addresses = await _resolve(host, port)
+        try:
+            async with asyncio.timeout(HTTP_TIMEOUT):  # KAN-690: a lookup that hangs fails closed
+                addresses = await _resolve(host, port)
+        except TimeoutError:
+            raise ToolError(f"failed: could not resolve {host}: the lookup took too long") from None
     if not addresses:
         raise ToolError(f"failed: could not resolve {host}")
     for address in addresses:
@@ -335,14 +341,21 @@ class ToolRunner:
             # ignores sni_hostname and fails certificate checks), and no environment proxy
             # may be a way around the address check, so the client always connects directly.
             async with httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=False, trust_env=False) as client:
-                for index, ip in enumerate(addresses):
+                full = httpx.Timeout(HTTP_TIMEOUT)
+                quick = httpx.Timeout(HTTP_TIMEOUT, connect=HTTP_FIRST_CONNECT_S)
+                tries = [(ip, quick if len(addresses) > 1 else full) for ip in addresses]
+                for index, (ip, timeout) in enumerate(tries):
                     try:
                         response = await client.get(
-                            parsed.copy_with(host=ip), headers={"Host": host_header}, extensions=extensions
+                            parsed.copy_with(host=ip), headers={"Host": host_header}, extensions=extensions,
+                            timeout=timeout,
                         )
                         break
-                    except (httpx.ConnectError, httpx.ConnectTimeout):
-                        if index == len(addresses) - 1:
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                        # KAN-690: one that was only too slow gets the full time after the others.
+                        if timeout is quick and isinstance(exc, httpx.ConnectTimeout):
+                            tries.append((ip, full))
+                        if index == len(tries) - 1:
                             raise
         except httpx.RemoteProtocolError as exc:
             # Its message can quote the server's raw bytes, which must not reach the model unmarked (KAN-564).

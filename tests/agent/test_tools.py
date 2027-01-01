@@ -402,6 +402,80 @@ async def test_http_get_tries_the_next_checked_address_when_one_does_not_connect
     assert hosts == ["93.184.216.34", "93.184.216.35"]
 
 
+def _http_answers(monkeypatch, answer) -> list[tuple[str, float]]:
+    """``answer(ip, connect_limit)`` is the server; returns every try with its connect limit."""
+    tries: list[tuple[str, float]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tries.append((request.url.host, request.extensions["timeout"]["connect"]))
+        assert request.extensions["timeout"]["read"] == 20.0
+        return answer(*tries[-1])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        "operon.agent.tools.runner.httpx.AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    return tries
+
+
+_FIRST, _SECOND = "93.184.216.34", "93.184.216.35"
+
+
+@pytest.mark.parametrize(("addresses", "limit"), [((_FIRST, _SECOND), 2.0), ((_FIRST,), 20.0)])
+async def test_http_get_gives_a_dead_address_little_time_when_there_is_another(monkeypatch, addresses, limit) -> None:
+    def answer(ip: str, connect: float) -> httpx.Response:
+        if ip == _FIRST and len(addresses) > 1:
+            raise httpx.ConnectTimeout("no answer")
+        return httpx.Response(200, text="ok")
+
+    tries = _http_answers(monkeypatch, answer)
+    _resolve_to(monkeypatch, *addresses)
+    assert (await ToolRunner(("http_get",)).run("http_get", {"url": "http://two.example/"})).ok
+    assert tries == [(ip, limit) for ip in addresses]
+
+
+async def test_http_get_gives_a_slow_address_the_full_time_after_the_others(monkeypatch) -> None:
+    def answer(ip: str, connect: float) -> httpx.Response:
+        if ip == _SECOND:
+            raise httpx.ConnectError("refused")
+        if connect < 20.0:
+            raise httpx.ConnectTimeout("slow")
+        return httpx.Response(200, text="ok")
+
+    tries = _http_answers(monkeypatch, answer)
+    _resolve_to(monkeypatch, _FIRST, _SECOND)
+    assert (await ToolRunner(("http_get",)).run("http_get", {"url": "http://two.example/"})).ok
+    assert tries == [(_FIRST, 2.0), (_SECOND, 2.0), (_FIRST, 20.0)]  # the one that refused is not tried again
+
+
+async def test_http_get_fails_when_no_address_connects(monkeypatch) -> None:
+    def answer(ip: str, connect: float) -> httpx.Response:
+        raise httpx.ConnectTimeout("no answer")
+
+    tries = _http_answers(monkeypatch, answer)
+    _resolve_to(monkeypatch, _FIRST, _SECOND)
+    result = await ToolRunner(("http_get",)).run("http_get", {"url": "http://two.example/"})
+    assert not result.ok and "ConnectTimeout" in result.output
+    assert tries == [(_FIRST, 2.0), (_SECOND, 2.0), (_FIRST, 20.0), (_SECOND, 20.0)]
+
+
+async def test_http_get_fails_when_the_lookup_hangs(monkeypatch) -> None:
+    async def never(host: str, port: int) -> list[str]:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    def no_client(**kwargs):
+        raise AssertionError("no connection without an address")
+
+    monkeypatch.setattr("operon.agent.tools.runner._resolve", never)
+    monkeypatch.setattr("operon.agent.tools.runner.httpx.AsyncClient", no_client)
+    monkeypatch.setattr("operon.agent.tools.runner.HTTP_TIMEOUT", 0.05)
+    async with asyncio.timeout(5):
+        result = await ToolRunner(("http_get",)).run("http_get", {"url": "http://slow.example/"})
+    assert not result.ok and "failed: could not resolve slow.example" in result.output
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the test command is bash")
 async def test_aclose_run_stops_only_that_runs_commands(home: Path) -> None:
     executor = ToolExecutor(FakeExecutor(), ("run_shell",))

@@ -493,10 +493,24 @@ async def test_public_requests_go_through_the_machines_proxy_after_the_check(wor
     assert head.startswith(b"HTTP/1.1 200")
     assert world.site.requests[-1].startswith(b"CONNECT only-the-proxy-knows.example:443 ")
     assert set(world.dialed) == {("10.9.9.9", 3128)}
-    head, _ = await _ask(world, _get("http://intranet.example/", PAGE_LOAD))
+    head, _ = await _ask(world, _get("http://intranet.example/"))
     assert head.startswith(b"HTTP/1.1 403")
-    assert await _answer_to(world, _get("http://intranet.example/")) == b""
-    assert set(world.dialed) == {("10.9.9.9", 3128)}
+
+
+@pytest.mark.parametrize("bypassed", [False, True])
+async def test_a_refused_name_is_answered_as_an_unknown_one_would_be_with_a_machine_proxy(
+    world, monkeypatch, bypassed
+) -> None:
+    """An unknown name goes to the machine's proxy, which answers; one that bypasses it gets silence."""
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {"http": "http://corp.example:3128"})
+    monkeypatch.setattr(guard_proxy.urllib.request, "proxy_bypass", lambda host: bypassed)
+    world.names = {"intranet.example": [["10.0.0.5"]]}
+    answer = await _answer_to(world, _get("http://intranet.example/"))
+    if bypassed:
+        assert answer == b""
+    else:
+        assert answer.startswith(b"HTTP/1.1 403")
+    assert world.dialed == []
 
 
 @pytest.mark.parametrize("request_head", [

@@ -492,10 +492,12 @@ class GuardProxy:
             return await self._forward(client, reader, writer, request, target, host, port)
         except AddressRefused as exc:
             logger.warning("guard proxy refused a request: %s", exc)
-            # KAN-690: on plain HTTP a page's no-cors fetch could tell a 403 from the silence an unknown name
-            # gets, and so learn which internal names exist. Only a page load is told why: Chromium puts this
-            # header on one, and a script cannot add it cross-site. A tunnel's 403 looks to a page like its 502.
-            if connect or any(name == b"upgrade-insecure-requests" for name, _ in request.headers):
+            # KAN-690: a page's no-cors fetch must not learn which internal names exist, so on plain HTTP a
+            # refused name is answered as an unknown one would be here: by silence, or by an answer when the
+            # machine's proxy would get it. Only a page load is told why anyway: Chromium puts this header on
+            # one, and a script cannot add it cross-site. A tunnel's 403 looks to a page like its 502.
+            page_load = any(name == b"upgrade-insecure-requests" for name, _ in request.headers)
+            if connect or page_load or _upstream_for("http", host, port) is not None:
                 await _reply(client, writer, 403, str(exc))
         except (_Unreachable, TimeoutError, h11.RemoteProtocolError) as exc:
             logger.debug("guard proxy could not reach a server: %s", exc)

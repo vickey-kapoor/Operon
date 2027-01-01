@@ -172,6 +172,78 @@ def test_risky_look_alikes_still_ask(reason: str, category: str) -> None:
     assert (result.verdict, result.category) == (TrustVerdict.CONFIRM, category)
 
 
+@pytest.mark.parametrize(
+    ("reason", "category"),
+    [
+        ("Click the trash icon", "delete"),
+        ("Click on the red trash can icon.", "delete"),
+        ('Click the "trash" icon next to the file', "delete"),
+        ("Click the trash button", "delete"),
+        ("Click the bin icon", "delete"),
+        ("Select Delete from the menu", "delete"),
+        ("Select Delete all from the File menu", "delete"),
+        ("Choose Delete from the context menu", "delete"),
+        ("Pick Send now from the dropdown", "send"),
+        ("Select 'File', then click Delete from the menu", "delete"),
+        ("Click the menu item Delete", "delete"),
+        ("Select the menu item Delete all", "delete"),
+        ("Click the option Remove account", "delete"),
+        ("Click the button Send", "send"),
+        ("Choose the context menu item Delete", "delete"),
+        ("Select the menu item Delete from the File menu", "delete"),
+        ("Click the blue button to send the email", "send"),
+        ("Click the button to delete the file", "delete"),
+        ("Click the icon in the toolbar to delete the row", "delete"),
+        ("Click the button to the right to send the message", "send"),
+        ("Click the button next to Compose to send", "send"),
+        ("Press the large round button to permanently delete it", "delete"),
+        ("Click the blue button to place the order", "payment"),
+        ("Click the arrow button to post the comment", "send"),
+    ],
+)
+def test_a_risky_button_named_indirectly_asks(reason: str, category: str) -> None:
+    """KAN-687: the picture, the menu choice, the name after "menu item", the nameless button's purpose."""
+    result = TrustGate(enabled=True, categories=ALL).evaluate(_click(), stated_reason=reason)
+    assert (result.verdict, result.category) == (TrustVerdict.CONFIRM, category)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Click the Recycle Bin icon",
+        "Click the Restore from Trash button",
+        "Click the Trash folder",
+        "Click the Compose button to send an email",
+        "Click the Search button to find the post",
+        "Click the button to open the menu",
+        "Click the blue button to continue",
+        "Click the button next to Delete",
+        "Click the button on the row next to Delete",
+        "Click the button next to the post to open it",
+        "Click Remove from Favorites in the menu",
+        "Click Remove from Favorites from the menu",
+        "Click the menu item Remove from Favorites",
+        "Click the button to remove from favorites",
+        "Select Bold from the menu",
+        "Select the first item from the menu",
+        "Click the menu item Open",
+        "Click the menu item Shared with me",
+        "Click the Post from Alice. Then open the menu",
+        "Click the email from Bob in the list",
+        "Click the cabin icon",
+        "Click the icon to open the post",
+    ],
+)
+def test_harmless_words_near_the_indirect_names_do_not_ask(reason: str) -> None:
+    result = TrustGate(enabled=True, categories=ALL).evaluate(_click(), stated_reason=reason)
+    assert result.verdict is TrustVerdict.ALLOW
+
+
+def test_an_indirect_name_asks_only_for_an_enabled_category() -> None:
+    for reason in ("Click the trash icon", "Select Delete from the menu", "Click the button to delete the file"):
+        assert match_reason_category(reason, ("send",)) == ("", "")
+
+
 def test_only_the_exact_favorites_name_is_harmless() -> None:
     gate = TrustGate(enabled=True, categories=ALL)
     assert gate.evaluate(_click("Remove  from Favorites")).verdict is TrustVerdict.ALLOW

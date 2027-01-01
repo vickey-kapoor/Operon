@@ -46,7 +46,9 @@ Config:
                                                  label, only a quoted target, a multi-word risk
                                                  phrase or an unquoted button name ("the Send
                                                  button", "click Delete all", "the button
-                                                 labeled Send") in the model's words;
+                                                 labeled Send") or an indirect one (KAN-687: "the
+                                                 trash icon", "Delete from the menu", "the blue
+                                                 button to send the email") in the model's words;
                                                  default on, off on a benchmark run (KAN-103, KAN-551)
     OPERON_TRUST_CATEGORY_LIST  comma-separated  categories to enforce (default all seven)
     OPERON_TRUST_GATE          on | off        master switch (default on)
@@ -347,6 +349,41 @@ def _unquoted_category_matches(reason: str, categories: tuple[str, ...]) -> Iter
             for category, phrase in _starts_category_matches(label, categories):
                 if not _NEGATION_BEFORE.search(line, max(0, start - 12), start):
                     yield category, phrase
+        yield from _indirect_category_matches(line, categories)
+
+
+def _indirect_category_matches(line: str, categories: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    """Every ``(category, phrase)`` of one squeezed line that names a risky button by something
+    other than its label next to a control word (KAN-687): a trash can picture ("the trash
+    icon"), a choice picked from a menu ("select Delete from the menu"), a name straight after
+    the kind of control ("the menu item Delete"), or what a button without a name is for ("the
+    blue button to send the email"). A button that has a name is judged by that name alone."""
+    if "delete" in categories:
+        for found in _TRASH_PICTURE.finditer(line):
+            yield "delete", found.group(1)
+    named = [found.end() for found in _CONTROL_THEN_NAME.finditer(line)]
+    for begin in chain((found.end() for found in _CHOICE_VERB.finditer(line)), named):
+        if (picked := _FROM_MENU.match(line, begin)) and not _starts_harmless(line, begin):
+            yield from _starts_category_matches(picked.group(1), categories)
+    for begin in named:
+        for label in _labels_from(line, begin):
+            yield from _starts_category_matches(label, categories)
+    for found in _NAMELESS_CONTROL.finditer(line):
+        purpose = _PURPOSE.match(line, found.end(), found.end() + _PURPOSE_REACH)
+        if purpose is None:
+            continue
+        # "to place the order" is "place order".
+        said = _ARTICLE.sub("", line[purpose.end():purpose.end() + _MAX_BUTTON_LABEL])
+        if _starts_harmless(said, 0):
+            continue
+        for name, pattern in _CATEGORY_PATTERNS.items():
+            if name in categories and (risk := pattern.match(said)):
+                yield name, risk.group(0)
+
+
+def _starts_harmless(line: str, begin: int) -> bool:
+    """One of ``_HARMLESS_LABELS`` is at ``begin``."""
+    return line.startswith(tuple(_HARMLESS_LABELS), begin)
 
 
 # Conservative default high-risk phrases (used when the gate is enabled and no
@@ -433,6 +470,35 @@ _BUTTON_CALLED = re.compile(
 _VERBS = r"(?<!\w)(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|hit(?:s|ting)?|select(?:s|ing)?)"
 _CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?:(?:the|a|an|this|that) )?")
 _BARE_CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?!(?:the|a|an|this|that) )")
+# The four indirect ways to name a risky button (KAN-687), see ``_indirect_category_matches``.
+# The Recycle Bin is a desktop icon that opens a folder, and "Restore from Trash" gets a file back.
+_TRASH_PICTURE = re.compile(
+    r"(?<!\w)(?<!recycle )(?<!from )['\"\u2018\u201c]?(trash(?:[ -]?(?:can|bin))?|garbage(?: (?:can|bin))?|waste ?(?:bin|basket)|dustbin|bin)"
+    r"['\"\u2019\u201d]? (?:icon|symbol|button)(?!\w)"
+)
+_CHOICE_VERB = re.compile(r"(?:" + _VERBS + r"|(?<!\w)(?:choos(?:e|es|ing)|pick(?:s|ing)?)) (?:on )?(?:the )?")
+_FROM_MENU = re.compile(
+    r"([^ ]+(?: [^ ]+){0,3}?) from (?:[^ .,;:!?]+ ){0,4}?(?:(?:sub-?)?menu|dropdown|drop-down|combo box|options)(?!\w)"
+)
+_CONTROL_THEN_NAME = re.compile(
+    _CHOICE_VERB.pattern + r"(?:context )?(?:menu item|menu entry|menu option|option|button) "
+)
+# Words that say what a button looks like or where it is. Any other word before "button" may be
+# its name ("the Compose button to send an email"), and that name is judged instead.
+_LOOKS = (
+    r"(?:red|green|blue|yellow|orange|purple|pink|black|white|gr[ae]y|dark|light|bright|big|large|small|tiny|round"
+    r"|circular|square|rectangular|main|primary|first|second|third|last|top|bottom|left|right|upper|lower|middle"
+    r"|cent(?:er|re)|floating|highlighted|colou?red|arrow|checkmark|cross|x)"
+)
+_NAMELESS_CONTROL = re.compile(
+    _CHOICE_VERB.pattern + rf"(?:(?:a|an|this|that) )?(?:{_LOOKS}[ -]){{0,4}}(?:button|icon)(?= )"
+)
+# What it is for, straight after it or after where it is ("button at the top to send").
+_PURPOSE = re.compile(
+    r"(?: (?:at|in|on|near|under|below|above|beside|next to|to the)(?: [^ .,;:!?]+){1,8}?)?(?<! next)(?<! close) to (?:[a-z]+ly )?"
+)
+_PURPOSE_REACH = 120
+_ARTICLE = re.compile(r"(?<!\w)(?:the|a|an|this|that|your|my) ")
 # What may follow a label that a verb introduces, besides punctuation and the end.
 _AFTER_LABEL = frozenset({"to", "and", "at", "in", "on", "which", "that", "will", "button", "link", "icon", "option"})
 _TRAILING_PUNCTUATION = ".,;:!?)"

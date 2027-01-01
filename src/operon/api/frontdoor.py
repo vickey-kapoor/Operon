@@ -23,6 +23,7 @@ from pydantic import Field, StrictBool
 
 from operon.agent import abilities, follow_up, task_files
 from operon.agent import control as run_control
+from operon.agent.backends.model_adapter.registry import ModelRegistryError
 from operon.agent.done_proof import ran_leaves
 from operon.agent.fresh_look_report import fresh_look_summary
 from operon.agent.loop import (
@@ -416,6 +417,28 @@ async def check_abilities(task: RunTaskRequest | FrontDoorTask, environment: str
     return choice if inherited else abilities.changed(abilities.resolve(choice, get_settings()))
 
 
+async def check_dollar_limit(request: RunTaskRequest, environment: str) -> str | None:
+    """A model the run would call that Operon has no price for, so its dollar limit may never stop it (KAN-624).
+    A limit the caller named itself is refused; the default one starts, and the run says so. ``request`` carries
+    the run's resolved model and abilities. A route that brings up a browser first calls it itself too."""
+    limit = get_settings().max_task_usd if request.max_cost_usd is None else request.max_cost_usd
+    if not limit:
+        return None
+    from operon.api.scheduler import unpriced_model  # it imports this module
+
+    try:
+        with abilities.run_scope(request):
+            name = unpriced_model(environment, request.model)
+    except ModelRegistryError:
+        return None  # a broken model set-up: the start fails with its own error
+    if name is not None and request.max_cost_usd:
+        raise FrontDoorError(
+            f"Operon has no price for the model {mask_for_api(name)!r}, so a dollar limit could not stop the run. "
+            "Use a priced model, or send max_cost_usd 0 to start without a limit.", 400,
+        )
+    return name
+
+
 async def begin_run(
     request: RunTaskRequest,
     environment: str,
@@ -468,6 +491,7 @@ async def _begin_run(
         await check_task_files(request, environment)
     await check_follow_up(request, environment)
     request = request.model_copy(update={"model": await check_model(request, environment)})
+    unpriced = await check_dollar_limit(request, environment)  # before a machine or a run
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):
@@ -502,6 +526,10 @@ async def _begin_run(
         if close_apps is not None:
             # A desktop task leaves the screen as it found it: the apps it opened close when it ends.
             close_apps(response.run_id)
+        # KAN-624: saved before the first step, so the status can say it.
+        if unpriced is not None and (record := await loop.run_store.get_run(response.run_id)) is not None:
+            record.unpriced_model = unpriced
+            await loop.run_store.save_state(record)
         current_runtime().run(response.run_id).started_at = time.time()
         _ws_stream.set_active_run(response.run_id, loop=loop)
         _ws_stream.publish_event({
@@ -831,8 +859,17 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "follow_up": bool(getattr(record, "follow_up_of", None)),
         "compare_with": getattr(record, "compare_with", None),  # KAN-640
         "model": task_model.view(environment, getattr(record, "model", None)),
+        "limit_note": _limit_note(record),
         **await asyncio.to_thread(_abilities_field, loop, record, environment),
     }
+
+
+def _limit_note(record) -> str | None:
+    """That the run's dollar limit may not stop it (KAN-624). Nothing once it has ended."""
+    name, limit = getattr(record, "unpriced_model", None), getattr(record, "max_cost_usd", None)
+    if not name or not limit or record.status in TERMINAL:
+        return None
+    return f"Operon has no price for the model {mask_for_api(name)}, so the ${limit:.2f} limit may not stop this task."
 
 
 def _abilities_field(loop, record, environment: str) -> dict[str, list]:

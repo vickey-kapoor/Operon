@@ -106,6 +106,8 @@ class AgentState(StrictModel):
     max_minutes: float | None = None
     max_step_seconds: float | None = None
     active_seconds: float = Field(default=0.0, ge=0)
+    # KAN-624: a model of the run with no price when it started, so ``max_cost_usd`` may not stop it.
+    unpriced_model: str | None = None
     observation_history: list[ScreenPerception] = Field(default_factory=list)
     action_history: list[ExecutedAction] = Field(default_factory=list)
     verification_history: list[VerificationResult] = Field(default_factory=list)

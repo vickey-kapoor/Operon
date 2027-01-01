@@ -1720,3 +1720,16 @@ def test_ctrl_c_at_a_prompt_takes_over_and_is_not_end_of_input(monkeypatch) -> N
                           interrupts=interrupts, poll_s=0.01))
 
     assert client.took_over == 1
+
+
+@pytest.mark.parametrize("resume_run_id", [None, "r1"])
+async def test_the_note_that_a_limit_may_not_stop_the_task_is_printed(resume_run_id: str | None) -> None:
+    """KAN-624."""
+    view = _view(done=True) | {"step_count": 0, "limit_note": "No price, so the limit may not stop this task."}
+    client, lines = _WaitingClient(), []
+    client.start = lambda payload: _says(view)()
+    client.resume_interrupted = lambda run_id: _says(view)()
+
+    await cli.drive(client, {"intent": "x"}, ask=lambda _: "", out=lines.append, resume_run_id=resume_run_id)
+
+    assert lines[1] == view["limit_note"]

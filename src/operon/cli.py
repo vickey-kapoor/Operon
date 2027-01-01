@@ -483,6 +483,8 @@ async def drive(
         status = await client.start(payload)
         run_id = status["run_id"]
         out(f"Run {run_id} started: {status['environment']}, {status['permission_mode']} mode. Ctrl+C to take over.")
+    if status.get("limit_note"):  # KAN-624
+        out(status["limit_note"])
     printed = 0
     auto_confirmed = 0
     while True:

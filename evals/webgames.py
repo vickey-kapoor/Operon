@@ -277,13 +277,13 @@ def _source(folder: Path, saved_file: Path | None, run: Callable[..., subprocess
             print(f"using the saved copy of {SOURCE_COMMIT}")
             return source
         except (WebGamesError, OSError) as error:
-            print(f"warning: the saved copy {saved_file} is not good, downloading: {error}", file=sys.stderr)
+            print(f"warning: the saved copy {saved_file} is not good, downloading: {message_text(error)}", file=sys.stderr)
     source = _fetch_source(folder, run)
     if saved_file is not None:
         try:
             _save_source(source, folder, saved_file, run)
         except (WebGamesError, OSError) as error:
-            print(f"warning: could not save a copy in {saved_file}: {error}", file=sys.stderr)
+            print(f"warning: could not save a copy in {saved_file}: {message_text(error)}", file=sys.stderr)
     return source
 
 

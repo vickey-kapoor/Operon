@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -1756,3 +1757,26 @@ def test_kan_535_a_demo_that_times_out_counts_no_lost_call(world: World, monkeyp
     [row] = report["results"]
     assert row["status"] == "timed_out" or row["failure_cause"] == "timeout" or "time limit" in str(row.get("error"))
     assert "lost_calls" not in row and "lost_calls" not in report["summary"]
+
+
+@posix
+def test_kan_685_a_last_report_that_cannot_be_saved_prints_its_rows_and_clears_the_private_folder(
+        world: World, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    assert world.fetch() == 0
+    real = Path.write_text
+
+    def full_disk(self, text, *args, **kwargs):
+        if self.name.startswith(".osworld_v2-") and '"finished_at": "' in text:
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    assert world.run_fetched() == 1
+    out = world.said(capfd)
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("::error::the report could not be saved"))
+    kept = json.loads(lines[at + 1])
+    assert [r["cost_usd"] for r in kept["results"]] == [0.5, 0.5] and kept["summary"]["cost_usd"] == 1.0
+    assert "stopped: OSError (stage report)" in out
+    assert not list((world.tmp / "out").glob(".*.tmp"))

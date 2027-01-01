@@ -17,6 +17,7 @@ from evals import bench_runner, dashboard
 from evals import webarena as w
 from operon.models.common import MAX_INTENT_CHARS
 from tests.evals.fake_operon_process import fake_operon_python, gone
+from tests.evals.test_bench_runner import full_disk_report, printed_report
 from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
 RUN_ID = "0123456789abcdef"
@@ -725,3 +726,16 @@ def test_kan_507_a_task_is_stopped_at_its_cost_cap(tmp_path: Path, private_tmp: 
     assert (row["cost_capped"], row["failure_cause"], row["status"], row["error"]) == (True, "cost_limit", "ran", None)
     assert row["passed"] is False and row["score"] == 0.0 and "cost cap" in row["grade_note"]
     assert gone(int((tmp_path / "child.pid").read_text()))
+
+
+def test_kan_685_a_report_that_cannot_be_saved_prints_its_scores(
+        tmp_path: Path, private_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    videos = []
+    monkeypatch.setattr(w.m, "save_task_videos", lambda results, *args, **kwargs: videos.append(len(results)))
+    full_disk_report(monkeypatch, "webarena")
+    with pytest.raises(OSError, match="No space"):
+        run_main(tmp_path, FakeRun(), None, "--videos")
+    said = capsys.readouterr().out
+    kept = printed_report(said)
+    assert kept["results"][0]["passed"] is True and kept["summary"]["passed"] == 1
+    assert "PASS " in said and videos == [1] and not list((tmp_path / "out").rglob("*.tmp"))

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+from pathlib import Path
 
 import httpx
 import pytest
@@ -287,3 +289,25 @@ async def test_the_check_stops_only_a_run_that_is_not_done(tmp_path, monkeypatch
     calls = await _checked(tmp_path, monkeypatch, status=status, timeout_s=timeout_s)
     assert calls[0] == START
     assert (STOP in calls) == stopped
+
+
+async def test_kan_685_a_result_that_cannot_be_saved_is_still_returned(tmp_path, monkeypatch, capsys) -> None:
+    results: list[dict] = []
+    real_check, real_write = live_view_check.check, Path.write_text
+
+    async def keep(*args, **kwargs):
+        results.append(await real_check(*args, **kwargs))
+        return results[-1]
+
+    def full_disk(self, text, *args, **kwargs):
+        if self.name == "result.json":
+            real_write(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(live_view_check, "check", keep)
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    await _checked(tmp_path, monkeypatch, status={"done": True, "status": "succeeded"})
+    assert results[0]["final_status"] == "succeeded"
+    assert "::warning::result.json could not be saved" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "result.json").exists()

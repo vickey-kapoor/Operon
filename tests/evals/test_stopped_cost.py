@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
@@ -218,3 +219,25 @@ def test_a_run_killed_before_any_task_finished_is_incomplete_not_every_task_brok
     assert report["config"]["flagged"] == "no score: incomplete, the run ended before any task finished"
     assert report["summary"].get("success_rate") is None
     assert report["summary"]["incomplete"] is True
+
+
+def test_kan_685_a_cut_off_cost_that_cannot_be_saved_is_printed(tmp_path: Path, monkeypatch, capsys) -> None:
+    runs = tmp_path / "osworld-runs"
+    target = tmp_path / "osworld-20260102T000000.json"
+    body = json.dumps({"results": [], "summary": br.summarize([]), "started_at": "20260102T000000Z"})
+    target.write_text(body, encoding="utf-8")
+    with br.record_stopped_task(str(runs), [], lambda run_id: br.error_result({"domain": "d", "id": "1"}, "s", "s"),
+                                target):
+        _spend(runs)  # the note stays, as it would after a kill here
+
+    def full(source, dest):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(br.os, "replace", full)
+    assert stopped_cost.main(["--bench-dir", str(tmp_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("::error::the report could not be saved"))
+    [row] = json.loads(lines[at + 1])["results"]
+    assert (row["id"], row["cost_usd"], row["cut_off"]) == ("1", 0.25, True)
+    assert any(line.startswith("::warning::") for line in lines[at + 2:])
+    assert target.read_text(encoding="utf-8") == body and not list(tmp_path.glob(".*.tmp"))

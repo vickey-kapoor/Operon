@@ -315,10 +315,95 @@ def test_a_manual_probe_is_not_cancelled_by_a_pull_request_run() -> None:
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text
 
 
-def test_the_workflow_has_no_nightly_schedule() -> None:
+def test_the_workflow_replays_weekly_and_has_no_nightly_schedule() -> None:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    assert set(doc[True]) == {"workflow_dispatch", "pull_request"}
+    assert set(doc[True]) == {"schedule", "workflow_dispatch", "pull_request"}
+    assert doc[True]["schedule"] == [{"cron": "41 8 * * 0"}]
     assert "OPERON_OSWORLD_FREE_REPLAY" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("event", "probe_only", "replay"), [
+    ("schedule", "", "true"),
+    ("workflow_dispatch", "false", "true"),
+    ("workflow_dispatch", "true", "false"),
+    ("pull_request", "", "false"),
+])
+def test_kan_667_which_events_replay(tmp_path: Path, event: str, probe_only: str, replay: str) -> None:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs a Linux bash")
+    (step,) = [s for s in _jobs()["probe"]["steps"] if s.get("id") == "mode"]
+    out = tmp_path / "output"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "EVENT_NAME": event, "PROBE_ONLY": probe_only}
+    subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, check=True, timeout=30)
+    assert out.read_text(encoding="utf-8").strip() == f"replay={replay}"
+
+
+@pytest.mark.parametrize(("rows", "lines"), [
+    ([{"task": "a", "error": "x", "verdict": "diverged"}, {"task": "b", "verdict": "same"}],
+     ["::error::Could not replay: a"]),
+    ([{"task": "a", "error": "x", "verdict": "diverged"}, {"task": "b", "verdict": "worse"}],
+     ["::error::Could not replay: a", "::error::Worse score than recorded: b"]),
+])
+def test_kan_667_a_task_that_errored_fails_the_replay(tmp_path: Path, capsys, rows, lines) -> None:
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    assert got == 1
+    assert [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("::error::")] == lines
+
+
+def test_kan_667_a_budget_stop_warns_and_keeps_the_exit_code(tmp_path: Path, capsys) -> None:
+    report = {"rows": [{"task": "a", "verdict": "same"}], "summary": {}, "tasks": 3, "budget_stop": {}}
+    assert osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                             replay_fn=lambda *a, **k: report) == 0
+    assert "::warning::Time budget used: 1 of 3 tasks replayed" in capsys.readouterr().out.splitlines()
+
+
+_CANNOT = {"ok": False, "matched_steps": 0, "total_steps": 0, "message": "cannot replay osw_a.json: bad"}
+
+
+def _main_over(tmp_path: Path, env: _Env, run) -> int:
+    return osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                             replay_fn=lambda *a, **k: _replay(tmp_path, env, run))
+
+
+@pytest.mark.parametrize("broken", ["hangs", "cannot replay"])
+def test_kan_667_a_task_that_was_not_replayed_fails_even_when_saved_at_zero(tmp_path: Path, monkeypatch, capsys,
+                                                                            broken: str) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_a", 0.0)
+    _recording(tmp_path / "rec", "osw_b", 0.0)
+
+    def run(args, **kw):
+        if not args[4].endswith("osw_a.json"):
+            reply = _play_ok()
+        elif broken == "hangs":
+            raise subprocess.TimeoutExpired(args, 1)
+        else:
+            reply = _CANNOT
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(reply) + "\n", stderr="")
+
+    assert _main_over(tmp_path, _Env(0.0, 0.0, 0.0), run) == 1
+    assert "::error::Could not replay: osw_a" in capsys.readouterr().out.splitlines()
+
+
+def test_kan_667_a_real_diverged_row_saved_at_zero_stays_green(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_a", 0.0)
+    assert _main_over(tmp_path, _Env(0.0), _play_run(_play_ok(1, False))) == 0
+    assert '{"diverged": 1}' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("verdicts", "code"), [
+    (["same", "worse", "worse"], 1),
+    (["same", "better", "diverged"], 0),
+])
+def test_kan_667_a_worse_score_fails_the_replay(tmp_path: Path, capsys, verdicts, code) -> None:
+    rows = [{"task": f"osw_{i}", "verdict": v} for i, v in enumerate(verdicts)]
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    errors = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("::error::")]
+    assert got == code
+    assert errors == (["::error::Worse score than recorded: osw_1, osw_2"] if code else [])
 
 
 # --- the OSWorld 2.1 probe (KAN-497) -----------------------------------------------------------------------
@@ -423,8 +508,7 @@ def test_kan_515_the_debian_job_also_loads_the_first_osworld_with_only_the_vms_p
 
 
 @pytest.mark.parametrize(("rows", "code"), [
-    ([{"error": "a"}, {"error": "b"}], 1),
-    ([{"error": "a"}, {}], 0),
+    ([{"task": "a", "error": "a"}, {"task": "b", "error": "b"}], 1),
     ([], 0),
 ])
 def test_kan_515_a_replay_in_which_every_task_errored_fails(tmp_path: Path, capsys, rows, code) -> None:
@@ -573,6 +657,13 @@ def test_a_manual_run_starts_the_same_jobs_as_before(job: str) -> None:
     assert _runs(job, "workflow_dispatch", probe_only=True, changes="skipped")
     assert _runs(job, "workflow_dispatch", probe_only=False, changes="skipped") == (job == "probe")
     assert not _runs(job, "workflow_dispatch", probe_only=True, changes="skipped", cancelled=True)
+
+
+@pytest.mark.parametrize("job", list(OUTPUTS))
+def test_kan_667_the_weekly_schedule_starts_only_the_replay_job(job: str) -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert doc[True]["schedule"]
+    assert _runs(job, "schedule", changes="skipped") == (job == "probe")
 
 
 def test_the_changes_job_can_only_read_and_takes_pr_values_through_env() -> None:

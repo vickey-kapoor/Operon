@@ -1,0 +1,130 @@
+"""The phone page's start form (KAN-678): a lost reply may mean the task started, so the page says so."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+PAGE = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "remote" / "page" / "remote.js"
+MAY_HAVE_STARTED = (
+    "Operon didn't answer, and the task may have started. Look for it in the list before you press Start again."
+)
+
+# Loads the real page script with a fake page and server, presses Start and reports what the page shows.
+# A reply given as [status] alone has a body that cannot be read.
+DRIVER = r"""
+const vm = require("vm");
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const given = JSON.parse(process.argv[2]);
+const ids = {};
+const listeners = {};
+const $ = (id) => ids[id] || (ids[id] = {
+  textContent: "", value: "", hidden: false, checked: false, items: [],
+  replaceChildren(...items) { this.items = items; }, append() {},
+  addEventListener(event, handler) { listeners[id + " " + event] = handler; },
+});
+const calls = [];
+let key = "device-key";
+let started = false;
+let release = null;
+const reply = (status, body) => ({
+  ok: status < 400, status, statusText: "Status " + status,
+  json: async () => { if (body === undefined) throw new SyntaxError("Unexpected token <"); return body; },
+});
+const fetch = async (path, options) => {
+  const call = (options.method || "GET") + " " + path;
+  calls.push(call);
+  if (call === "POST /api/runs") {
+    started = true;
+    if (given.hold) await new Promise((resolve) => { release = resolve; });
+    if (given.start === "drop") throw new TypeError("Failed to fetch");
+    return reply(given.start[0], given.start[1]);
+  }
+  if (call === "GET /api/runs") {
+    if (started && given.list === "drop") throw new TypeError("Failed to fetch");
+    return reply(200, { runs: started ? [{ run_id: "new", intent: "buy milk", state_label: "Working" }] : [] });
+  }
+  if (given.open === "drop") throw new TypeError("Failed to fetch");
+  return reply(200, { run_id: "old", intent: "old task", state_label: "Done", steps: [], done: true });
+};
+const context = {
+  document: { getElementById: $, createElement: () => ({ addEventListener() {}, append() {} }) },
+  localStorage: { getItem: () => key, removeItem() { key = null; } },
+  setTimeout: () => 0, clearTimeout() {}, URL, fetch,
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+(async () => {
+  vm.createContext(context);
+  vm.runInContext(src, context);
+  await settle();
+  $("intent").value = "buy milk";
+  listeners["start-form submit"]({ preventDefault() {} });
+  await settle();
+  if (given.hold) {
+    context.attempt(() => context.open("old"));
+    await settle();
+    release();
+    await settle();
+  }
+  console.log(JSON.stringify({
+    note: $("note").textContent, typed: $("intent").value, listed: $("runs").items.length,
+    starts: calls.filter((call) => call === "POST /api/runs").length,
+    shown: ["pair", "home", "run"].filter((id) => !$(id).hidden),
+    runId: vm.runInContext("runId", context), calls,
+  }));
+})();
+"""
+
+
+def _press_start(**given: Any) -> dict[str, Any]:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, "-e", DRIVER, str(PAGE), json.dumps(given)],
+                            capture_output=True, text=True, encoding="utf-8", check=False, timeout=30)
+    assert result.returncode == 0, result.stderr
+    seen: dict[str, Any] = json.loads(result.stdout)
+    assert seen["starts"] == 1  # never sent again
+    return seen
+
+
+@pytest.mark.parametrize(
+    "start",
+    ["drop", [202], [502], [500, {}], [503, {"detail": ""}], [500, {"detail": {"code": 1}}]],
+    ids=["dropped", "unreadable", "502-no-words", "500-no-detail", "empty-detail", "detail-not-words"],
+)
+def test_a_lost_start_reply_says_the_task_may_have_started_and_lists_the_tasks(start: Any) -> None:
+    seen = _press_start(start=start)
+    assert seen["note"] == MAY_HAVE_STARTED
+    assert seen["typed"] == "buy milk"
+    assert seen["listed"] == 1 and seen["shown"] == ["home"]
+
+
+def test_a_list_that_cannot_be_read_keeps_the_may_have_started_words() -> None:
+    seen = _press_start(start="drop", list="drop")
+    assert seen["note"] == MAY_HAVE_STARTED and seen["typed"] == "buy milk"
+    assert seen["calls"].count("GET /api/runs") == 2
+
+
+def test_the_new_list_does_not_leave_a_task_opened_while_the_start_was_out() -> None:
+    seen = _press_start(start="drop", hold=True)
+    assert seen["note"] == MAY_HAVE_STARTED
+    assert seen["shown"] == ["run"] and seen["runId"] == "old" and seen["listed"] == 1
+
+
+def test_only_a_lost_start_reply_gets_the_may_have_started_words() -> None:
+    assert _press_start(start="drop")["note"] == MAY_HAVE_STARTED
+    for status, words in ((500, "The desktop did not start"), (429, "All slots are busy"), (401, "Pair this phone again")):
+        seen = _press_start(start=[status, {"detail": words}])
+        assert seen["note"] == words and seen["typed"] == "buy milk", status
+        assert seen["shown"] == (["pair"] if status == 401 else ["home"])
+    opened = _press_start(start=[200, {"run_id": "old"}])
+    assert opened["note"] == "" and opened["typed"] == "" and opened["shown"] == ["run"]
+    # The start went through and only opening the task failed: its own words, not "may have started".
+    failed = _press_start(start=[200, {"run_id": "old"}], open="drop")
+    assert failed["note"] == "Failed to fetch" and failed["typed"] == ""

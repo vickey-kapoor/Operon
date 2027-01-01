@@ -59,6 +59,7 @@ from evals.bench_runner import (
     lost_words,
     new_run_folder,
     parse_run_id,
+    print_saved,
     record_stopped_task,
     run_cost,
     run_error_at,
@@ -69,6 +70,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    shown_if_unsaved,
     task_cap,
     task_runner,
     task_timing,
@@ -690,10 +692,10 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             spent += capped_cost(result)
             state["graded"] = state["graded"] or result["passed"] is not None
             results.append(result)
-            save()  # after every task: a later failure or Ctrl+C must not lose finished work
             verdict = {True: "PASS", False: "FAIL", None: "UNGRADED"}[result["passed"]]
             print(f"{verdict} {result['status']} {task['task_type']} {task['task_id']} "
                   f"{cost_text(result)} {result['seconds']}s {scrub(result['grade_note'] or '')}", flush=True)
+            save()  # after every task: a later failure or Ctrl+C must not lose finished work
             infra_failures = infra_failures + 1 if infrastructure_failure(result) else 0
             if infra_failures >= INFRA_FAILURES_TO_STOP:
                 print("::error::two tasks in a row failed for a reason that is not the model's (site, start, crash, "
@@ -703,10 +705,13 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             finished = True
         finished = finished or state["budget_stop"]
     finally:
-        save(complete=finished, ended=True)
-        if args.videos:  # the video caption reads "level": give it the task type
-            m.save_task_videos([{**r, "level": r["task_type"]} for r in results], out, args.operon_python,
-                               videos_dir=base / "videos")
+        try:
+            with shown_if_unsaved(lambda: print_saved(results, summarize(results))):
+                save(complete=finished, ended=True)
+        finally:
+            if args.videos:  # the video caption reads "level": give it the task type
+                m.save_task_videos([{**r, "level": r["task_type"]} for r in results], out, args.operon_python,
+                                   videos_dir=base / "videos")
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     if not state["graded"]:  # no task got a verdict, so the run has no score
         why = no_score_line(results) if no_score(results) else "No task got a verdict, so this run has no score."

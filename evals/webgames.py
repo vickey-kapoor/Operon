@@ -57,6 +57,7 @@ from evals.bench_runner import (
     lost_summary,
     lost_words,
     parse_run_id,
+    print_saved,
     record_stopped_task,
     run_cost,
     run_error_at,
@@ -67,6 +68,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    shown_if_unsaved,
     task_cap,
     task_runner,
     task_timing,
@@ -624,11 +626,12 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
-            save()  # after every task: a later failure or Ctrl+C must not lose finished work
             print(f"{result['status'].upper()} {task['task_id']} {cost_text(result)} {result['seconds']}s", flush=True)
+            save()  # after every task: a later failure or Ctrl+C must not lose finished work
         finished = True
     finally:
-        save(complete=finished, ended=True)
+        with shown_if_unsaved(lambda: print_saved(results, summarize(results))):
+            save(complete=finished, ended=True)
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     if no_score(results):
         print(f"::error::{no_score_line(results)}")

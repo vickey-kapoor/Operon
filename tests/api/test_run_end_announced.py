@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
 import threading
 
 import pytest
 from fastapi import HTTPException
 
 from operon.api import frontdoor, ws_stream
-from operon.api.routes import browser, desktop
+from operon.api.routes import browser, desktop, observer
 from operon.api.runtime import loops, tasks
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopRunRequest
 from operon.store import background_writer
 from operon.store.background_writer import bg_writer
 from operon.store.run_store import FileBackedRunStore
+from tests.api.test_give_up_wait_api import _make, _step
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
 
 STOPS = {
@@ -283,13 +286,13 @@ async def test_a_run_stopped_while_it_starts_is_not_put_on_screen(monkeypatch, t
         assert current_runtime().run_slots._value == 2 and not current_runtime().run_loops
 
 
-def _saved_desktop_run(monkeypatch, root) -> str:
+def _saved_desktop_run(monkeypatch, root, intent="Open Notepad") -> str:
     """A run an earlier process left behind, on screen, with no desktop started in this one."""
     monkeypatch.setenv("OPERON_ENVIRONMENT", "fake-billed")
     monkeypatch.setattr(loops, "FileBackedRunStore",
                         lambda environment=None: FileBackedRunStore(root, environment=environment))
     monkeypatch.setattr(frontdoor, "stored_environment", lambda run_id: "desktop")
-    run_id = FileBackedRunStore(root, environment="desktop").create_run("Open Notepad").run_id
+    run_id = FileBackedRunStore(root, environment="desktop").create_run(intent).run_id
     ws_stream.set_active_run(run_id)
     return run_id
 
@@ -418,3 +421,176 @@ async def test_a_saved_run_whose_stop_failed_can_be_stopped_again(monkeypatch, t
     await STOPS["front_door"](run_id)
 
     assert _endings(events) == [(run_id, "cancelled")]
+
+
+def _lose_state_saves(monkeypatch):
+    """No swap of state.json: the old file stays, as when the disk refuses the write. Returns the real one."""
+    real = background_writer._replace
+
+    def lose(tmp, path):
+        if path.name == "state.json":
+            tmp.unlink()
+        else:
+            real(tmp, path)
+
+    monkeypatch.setattr(background_writer, "_replace", lose)
+    return real
+
+
+@pytest.mark.parametrize("how", ["direct", "front_door", "timer"])
+async def test_a_give_up_end_that_crashes_after_its_ending_was_saved_announces_it_once(
+    monkeypatch, tmp_path, events, how
+):
+    """KAN-686."""
+    monkeypatch.setenv("OPERON_WAIT_BEFORE_GIVING_UP", "on")
+    loop, executor = _make(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)  # _make silences it
+    loop.on_gave_up_ended = loops._announce_ending
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _step(loop, run_id, 2)
+    record = await loop.run_store.get_run(run_id)
+    question = record.question_id()
+    ws_stream.set_active_run(run_id, loop)
+
+    async def break_the_run_folder(_run_id):
+        shutil.move(tmp_path / run_id, tmp_path / "moved")
+        (tmp_path / run_id).write_text("not a folder", encoding="utf-8")
+
+    monkeypatch.setattr(executor, "aclose_run", break_the_run_folder, raising=False)
+
+    if how == "timer":
+        await loop._end_unhelped(run_id, question, 0.0)
+    else:
+        with pytest.raises(OSError):
+            await (loop.end_gave_up if how == "direct" else frontdoor.end_gave_up)(run_id)
+
+    assert record.status is RunStatus.FAILED
+    assert _endings(events) == [(run_id, "failed")]
+    assert _on_screen() is None
+    assert current_runtime().run(run_id).finished_at is not None
+
+    with pytest.raises(ValueError):
+        await loop.end_gave_up(run_id)
+    assert _endings(events) == [(run_id, "failed")]
+
+
+def _run_without_a_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+
+    async def no_page(run_id):
+        return None
+
+    monkeypatch.setattr(executor, "current_url_for_run", no_page, raising=False)
+    return loop
+
+
+async def _look(page: str, run_id: str) -> str:
+    """Open the run list or the run page, and return the status it shows for the run."""
+    if page == "list":
+        runs = (await observer.observer_runs(limit=20))["runs"]
+        return next(run["status"] for run in runs if run["run_id"] == run_id)
+    return (await observer.observer_run(run_id))["run"]["status"]
+
+
+def _run_ends(root, run_id) -> list[str]:
+    rows = (root / run_id / "run.jsonl").read_text(encoding="utf-8").splitlines()
+    return [row["outcome"] for row in map(json.loads, rows) if row.get("record_type") == "run_end"]
+
+
+@pytest.mark.parametrize("page", ["list", "run"])
+async def test_a_look_while_an_ended_runs_save_is_queued_does_not_end_it_again(monkeypatch, tmp_path, page):
+    """KAN-686."""
+    loop = _run_without_a_page(monkeypatch, tmp_path)
+    run_id = loop.run_store.create_run("Save the form", start_url="https://example.com/").run_id
+    await browser.step_run(StepRequest(run_id=run_id))
+    monkeypatch.setattr(bg_writer, "_sync", False)
+    release = threading.Event()
+    busy = asyncio.ensure_future(bg_writer.run(lambda: release.wait(10)))
+    await asyncio.sleep(0)  # the writer takes the wait before the ending queues its save
+    try:
+        await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
+        asyncio.get_running_loop().call_later(0.2, release.set)
+        shown = await asyncio.wait_for(_look(page, run_id), 10)
+    finally:
+        release.set()
+        await asyncio.wait_for(busy, 10)
+        await asyncio.wait_for(bg_writer.flush(), 10)
+
+    assert _run_ends(tmp_path, run_id) == ["finished"]
+    assert shown == "succeeded"
+
+
+@pytest.mark.parametrize("page", ["list", "run"])
+async def test_a_look_after_an_ended_runs_save_was_lost_does_not_end_it_again(monkeypatch, tmp_path, page):
+    """KAN-686."""
+    loop = _run_without_a_page(monkeypatch, tmp_path)
+    run_id = loop.run_store.create_run("Save the form", start_url="https://example.com/").run_id
+    await browser.step_run(StepRequest(run_id=run_id))
+    real = _lose_state_saves(monkeypatch)
+    await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
+    monkeypatch.setattr(background_writer, "_replace", real)
+
+    assert await _look(page, run_id) == "succeeded"
+    loop.run_store._runs.clear()  # as after a restart
+    assert await _look(page, run_id) == "succeeded"
+
+    assert _run_ends(tmp_path, run_id) == ["finished"]
+
+
+@pytest.mark.parametrize("page", ["list", "run"])
+async def test_a_look_at_a_stopped_saved_run_whose_save_was_lost_does_not_end_it_again(
+    monkeypatch, tmp_path, events, page
+):
+    """KAN-686."""
+    _run_without_a_page(monkeypatch, tmp_path)
+    run_id = _saved_desktop_run(monkeypatch, tmp_path, intent="Open Chrome and read the news")
+    await FileBackedRunStore(tmp_path, environment="desktop").save_state(
+        (await FileBackedRunStore(tmp_path, environment="desktop").get_run(run_id)).model_copy(
+            update={"status": RunStatus.RUNNING}
+        )
+    )
+    real = _lose_state_saves(monkeypatch)
+    await STOPS["desktop"](run_id)
+    monkeypatch.setattr(background_writer, "_replace", real)
+
+    assert await _look(page, run_id) == "cancelled"
+    current_runtime().stopped_saved_runs.clear()  # as after a restart
+    assert await _look(page, run_id) == "cancelled"
+
+    assert len(_run_ends(tmp_path, run_id)) == 1
+
+
+async def test_a_look_does_not_save_an_ended_run_whose_file_is_right(monkeypatch, tmp_path):
+    """KAN-686."""
+    loop = _run_without_a_page(monkeypatch, tmp_path)
+    run_id = loop.run_store.create_run("Save the form", start_url="https://example.com/").run_id
+    await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
+    real, swapped = background_writer._replace, []
+
+    def spy(tmp, path):
+        swapped.append(path.name)
+        real(tmp, path)
+
+    monkeypatch.setattr(background_writer, "_replace", spy)
+    assert await _look("run", run_id) == "succeeded"
+
+    assert "state.json" not in swapped
+
+
+@pytest.mark.parametrize("page", ["list", "run"])
+async def test_a_look_tries_the_lost_save_again_until_the_disk_takes_it(monkeypatch, tmp_path, page):
+    """KAN-686."""
+    loop = _run_without_a_page(monkeypatch, tmp_path)
+    run_id = loop.run_store.create_run("Save the form", start_url="https://example.com/").run_id
+    await browser.step_run(StepRequest(run_id=run_id))
+    real = _lose_state_saves(monkeypatch)
+    await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
+
+    assert await _look(page, run_id) == "running"
+    assert _run_ends(tmp_path, run_id) == ["finished"]
+    monkeypatch.setattr(background_writer, "_replace", real)
+
+    assert await _look(page, run_id) == "succeeded"
+    assert _run_ends(tmp_path, run_id) == ["finished"]

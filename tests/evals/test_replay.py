@@ -938,7 +938,7 @@ def test_a_real_executor_keeps_real_time(tmp_path):
 
 
 def test_play_prints_the_json_the_free_replay_reads(tmp_path, monkeypatch, capsys):
-    recording = real_run(tmp_path / "loop")
+    recording = _record(tmp_path / "loop", TURNS, settings={"OPERON_ENVIRONMENT": "osworld"}, expect="succeeded")
     path = tmp_path / "rec.json"
     path.write_text(json.dumps(recording), encoding="utf-8")
     (tmp_path / "frames").mkdir()
@@ -977,6 +977,58 @@ def test_play_exits_1_with_the_matched_steps_when_a_step_fails(tmp_path, monkeyp
     assert rp.main(["play", str(path), "--osworld-url", "http://x", "--json"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is False and out["matched_steps"] == 2 and out["total_steps"] == 4
+
+
+def test_play_runs_an_old_recording_as_an_osworld_desktop_with_a_pause(tmp_path, monkeypatch, capsys):
+    """KAN-667: a recording from before KAN-615 lacks OPERON_ENVIRONMENT, and a replay has no model thinking time."""
+    from operon.agent.app_catalog import launch_targets
+
+    recording = real_run(tmp_path / "loop")
+    recording["settings"]["OPERON_DESKTOP_PLATFORM"] = "linux"
+    recording["settings"].pop("OPERON_ENVIRONMENT", None)
+    path = tmp_path / "rec.json"
+    path.write_text(json.dumps(recording), encoding="utf-8")
+    (tmp_path / "frames").mkdir()
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    terminals, slept = [], []
+
+    class Screen(_RealScreen):
+        async def execute(self, action):
+            terminals.append(launch_targets()["terminal"])
+            return await super().execute(action)
+
+    class FakeProvider:
+        def __init__(self, *, url):
+            pass
+
+        def build_executor(self):
+            return Screen(tmp_path / "frames")
+
+    real_sleep = asyncio.sleep
+
+    async def no_wait(seconds, *args, **kwargs):
+        slept.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr("operon.environments.osworld.OSWorldProvider", FakeProvider)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    rp.main(["play", str(path), "--osworld-url", "http://x", "--json"])
+    assert terminals and set(terminals) == {"gnome-terminal"}
+    assert slept.count(rp.STEP_PAUSE_S) == len(recording["steps"])
+    assert "OPERON_ENVIRONMENT" not in json.loads(path.read_text(encoding="utf-8"))["settings"]
+
+
+def test_a_blank_replay_has_no_step_pause(tmp_path, monkeypatch):
+    recording = real_run(tmp_path)
+    pauses, real_run_turns = [], rp.run_turns
+
+    async def spy(*args, **kwargs):
+        pauses.append(kwargs.get("step_pause_s"))
+        return await real_run_turns(*args, **kwargs)
+
+    monkeypatch.setattr(rp, "run_turns", spy)
+    assert asyncio.run(rp.replay(recording)).ok
+    assert pauses == [0.0]
 
 
 def test_play_exits_2_for_a_recording_it_cannot_read(tmp_path, capsys):

@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from evals.bench_runner import message_text
 from evals.osworld_free import CONTAINER_PORTS  # the ports the Docker desktop forwards
 
 RELEASE = "osworld-v2.1"
@@ -1879,7 +1880,7 @@ def main(argv: list[str] | None = None, opener: Any = None, sleep: Callable[[flo
             warnings.simplefilter("ignore")
             return _run(args.osworld_repo, hub, say, at)
     except Stopped as exc:
-        say(f"stopped: {exc}")
+        say(f"stopped: {message_text(exc)}")
         return 1
     except Exception as exc:  # no message and no traceback: either could hold task content
         where = f"stage {at[0]}" + (f", task {at[1]}" if len(at) > 1 else "")

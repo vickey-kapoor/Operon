@@ -187,6 +187,21 @@ def test_review_diff_does_not_take_text_after_an_odd_line_mark_as_an_added_line(
     assert br.review_diff(diff) == []
 
 
+@pytest.mark.parametrize("line", ["++eval(code)", "++ eval(code)", "++ b/eval(code)", "++\teval(code)"])
+def test_review_diff_reads_an_added_line_that_starts_with_two_plus_signs(line: str) -> None:
+    assert br.review_diff(_added("a.py", line)) == ["a.py: dynamic exec"]
+
+
+def test_review_diff_an_added_line_that_looks_like_a_header_does_not_rename_the_file() -> None:
+    assert br.review_diff(_added("a.py", "++ b/other.py") + "+eval(code)\n") == ["a.py: dynamic exec"]
+
+
+def test_review_diff_still_reads_each_file_header_after_a_hunk() -> None:
+    """A header's own path is not scanned, and the next file's findings carry its own name."""
+    diff = _added("a.py", "++x") + _added("eval(1).py", "x = 1") + _added("b.py", "eval(code)")
+    assert br.review_diff(diff) == ["b.py: dynamic exec"]
+
+
 def test_review_diff_flags_a_binary_patch() -> None:
     assert "diff: binary file" in br.review_diff("diff --git a/a.bin b/a.bin\nGIT binary patch\n")
     assert br.review_diff("Binary files a/a.png and b/a.png differ\n") == ["diff: binary file"]

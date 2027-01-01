@@ -38,6 +38,7 @@ from evals.bench_runner import (
     check_model_flags,
     cut_text,
     desktop_env,
+    message_text,
     pick_tasks,
     planning_settings,
     read_model_id,
@@ -129,7 +130,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
                 continue
             why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
         except Exception as exc:
-            why = str(exc)
+            why = message_text(exc)
         try:
             target.unlink(missing_ok=True)  # never leave a truncated MP4 to be uploaded
         except Exception:

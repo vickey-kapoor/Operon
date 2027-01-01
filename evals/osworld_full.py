@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from evals import bench_runner, osworld
+from evals.bench_runner import message_text
 from evals.failure_cause import broke_down, judged_cause
 
 LIST_FILE = Path(__file__).with_name("osworld_full.json")
@@ -523,7 +524,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             return 0
         return run_command(args, runner, env_factory=env_factory, run=run)
     except Refused as exc:
-        parser.error(f"{exc}. Nothing ran.")
+        parser.error(f"{message_text(exc)}. Nothing ran.")
 
 
 if __name__ == "__main__":

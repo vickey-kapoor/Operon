@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from evals.bench_runner import cut_text, error_text, wait_for_desktop
+from evals.bench_runner import cut_text, error_text, message_text, wait_for_desktop
 from evals.osworld import EVALUATE_SETTLE_S, make_env, task_config
 
 PROBE_FILE = "osworld-free-probe.json"
@@ -76,7 +76,7 @@ def kvm_access() -> dict[str, Any]:
     try:
         fd = os.open(path, os.O_RDWR)
     except OSError as exc:
-        return {"exists": True, "read_write": False, "error": str(exc)}
+        return {"exists": True, "read_write": False, "error": message_text(exc)}
     os.close(fd)
     return {"exists": True, "read_write": True}
 
@@ -183,7 +183,7 @@ def probe(
                 break
             sleep(POLL_EVERY_S)
     except Exception as exc:  # any start failure is the probe's answer
-        result["error"] = f"boot failed: {type(exc).__name__}: {exc}"
+        result["error"] = f"boot failed: {error_text(exc, sys.maxsize)}"
     result["loadavg"] = load()
     if not result["ok"]:
         try:
@@ -191,7 +191,7 @@ def probe(
                                                    capture_output=True, text=True, check=False, timeout=60))
             out.with_name(out.stem + "-docker-tail.log").write_text(result["docker_logs_tail"] + "\n", encoding="utf-8")
         except Exception as exc:  # the logs are a bonus, the verdict stands
-            result["docker_logs_tail"] = f"could not read the logs: {exc}"
+            result["docker_logs_tail"] = f"could not read the logs: {message_text(exc)}"
     result["disk_free_gb_after"] = disk()
     out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result

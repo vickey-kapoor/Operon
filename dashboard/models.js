@@ -3,6 +3,7 @@
 "use strict";
 
 const PROFILE_NAMES = {
+  "claude-sonnet-5-6": "Claude Sonnet 5.6",
   "claude-sonnet-5-5": "Claude Sonnet 5.5",
   "claude-opus-5-5": "Claude Opus 5.5",
   "claude-fable-5-2": "Claude Fable 5.2",

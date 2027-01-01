@@ -28,7 +28,7 @@ on:
         description: "Max steps per task (1 to 200)"
         default: "30"
       model:
-        description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna (empty: Gemini)"
+        description: "Registry model profile: claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna (empty: Gemini)"
         default: ""
       gemini_model:
         description: "Gemini model, used only when model is empty: gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
@@ -86,7 +86,7 @@ jobs:
     steps:
       - name: Check the run settings
         run: |
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-6 | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.

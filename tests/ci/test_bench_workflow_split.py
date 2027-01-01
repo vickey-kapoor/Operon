@@ -485,7 +485,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
     {"MAX_COST": "0"}, {"MAX_COST": "-1"}, {"MAX_COST": "nan"}, {"MAX_COST": "1.2.3"}, {"MAX_MINUTES": "44"},
     {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"}, {"EXACT_TASK": "maybe"},
-    {"MODEL": "claude-sonnet-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
+    {"MODEL": "claude-sonnet-5"}, {"MODEL": "claude-opus-5-6"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])
 def test_full_odd_inputs_are_refused_by_the_free_check(odd: dict[str, str]) -> None:
@@ -495,7 +495,7 @@ def test_full_odd_inputs_are_refused_by_the_free_check(odd: dict[str, str]) -> N
 
 @pytest.mark.parametrize("good", [
     {}, {"PART": "24/24"}, {"PART": "1/1", "MAX_MINUTES": "45"}, {"MAX_MINUTES": "870"},
-    {"MAX_COST": "0.5", "MODEL": "claude-sonnet-5-5", "DONE_CHECK": "on"},
+    {"MAX_COST": "0.5", "MODEL": "claude-sonnet-5-5", "DONE_CHECK": "on"}, {"MODEL": "claude-sonnet-5-6"},
 ])
 def test_full_good_inputs_pass(good: dict[str, str]) -> None:
     done = _bash(_full_step("check", "Check the inputs"), **{**FULL_GOOD, **good})

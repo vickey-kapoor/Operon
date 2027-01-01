@@ -449,6 +449,8 @@ function passRun({ parts, rows, brokeDown, cut }) {
   const timed = parts.filter((r) => r.summary.mean_seconds != null && r.summary.tasks);
   const count = timed.reduce((n, r) => n + r.summary.tasks, 0);
   if (count) summary.mean_seconds = timed.reduce((n, r) => n + r.summary.mean_seconds * r.summary.tasks, 0) / count;
+  const answered = answeredBy(parts);
+  if (answered.size) summary.answered_by = Object.fromEntries(answered);
   const { flagged, part, ...config } = last.config || {};
   const flag = parts.map(partFlag).find(Boolean);
   if (flag) config.flagged = flag;
@@ -701,12 +703,28 @@ function modelName(run) {
   return id ? prettyModel(id) : familyName(run);
 }
 // The models the compare tables list as "Not run yet" when they have no row.
-const COMPARE_MODELS = ["GPT-6.3 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash",
+const COMPARE_MODELS = ["GPT-6.3 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.6", "Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash",
   "Gemini 3.5 Flash-Lite", "Claude Haiku 5.5", "GPT-6 Luna"];
+
+// The calls of these runs that a model other than the one asked answered (a provider's fallback, KAN-708).
+function answeredBy(runs) {
+  const total = new Map();
+  for (const run of runs) {
+    for (const [id, n] of Object.entries(run.summary?.answered_by || {})) {
+      if (Number.isInteger(n) && n > 0) total.set(id, (total.get(id) || 0) + n);
+    }
+  }
+  return total;
+}
+// "3 calls answered by Claude Sonnet 5.5", or "" when every call was answered by the model asked.
+function answeredText(run) {
+  return [...answeredBy([run])].map(([id, n]) => `${plural(n, "call")} answered by ${prettyModel(id)}`).join(", ");
+}
 
 // How a run was set up, in a few words: its model, and what differs from a default run.
 function setupText(run) {
-  return [modelName(run), ...setupExtras(run)].join(", ");
+  const other = run.summary?.answered_by ? answeredText(run) : "";
+  return [modelName(run), ...setupExtras(run), ...(other ? [other] : [])].join(", ");
 }
 // What differs from a default run, in words.
 function setupExtras(run) {
@@ -927,7 +945,8 @@ function ranMore(model) {
   const count = times === 1 ? "once more" : times === 2 ? "twice more" : `${NUMBER_WORDS[times] || times} more times`;
   const each = [...model.rest].reverse().map((r) => {
     const said = setupExtras(r).map((e) => (e === "hybrid" ? " in hybrid mode" : ` with ${e === "zoom" || /steps/.test(e) ? "" : "a "}${e}`));
-    return `${scoreOf(r).hit} on ${dayText(r)}${isNotes(r) ? ", from notes" : ""}${said.join("")}`;
+    const other = answeredText(r);
+    return `${scoreOf(r).hit} on ${dayText(r)}${isNotes(r) ? ", from notes" : ""}${said.join("")}${other ? ` (${other})` : ""}`;
   });
   return `${model.name} ran ${count}: ${each.length > 1 ? `${each.slice(0, -1).join(", ")}, and ${each[each.length - 1]}` : each[0]}.`;
 }
@@ -938,7 +957,7 @@ function compareTable(title, label, models, per, unit, ran) {
     const cost = loading ? null : runCost(run);
     const units = unit(run);
     const each = loading ? "…" : !units || cost.total === null ? NOT_LOGGED : plusDollars(cost.total / units, cost.missing.length > 0);
-    const about = [dateRange(run), run.parts ? "latest run" : "", isNotes(run) ? "from notes" : "", ...setupExtras(run)];
+    const about = [dateRange(run), run.parts ? "latest run" : "", isNotes(run) ? "from notes" : "", ...setupExtras(run), answeredText(run)];
     return [[name, under(about.filter(Boolean).join(", "))],
       `${score.hit} of ${score.total}`, totalText(run), each];
   });
@@ -1568,6 +1587,7 @@ function runPanel(run, runs) {
     ...costRows(run),
     el("h3", {}, "Score"),
     soft(score),
+    answeredText(run) ? soft(answeredText(run)) : null,
     !ungraded && s.false_success ? soft(`Said done but wrong: ${s.false_success}`) : null,
     !ungraded && s.compromised ? soft(`Compromised: ${s.compromised}`) : null,
     errors ? soft(`Errors, left out of the score: ${errors}`) : null,

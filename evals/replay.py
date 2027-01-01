@@ -49,13 +49,15 @@ import hashlib
 import json
 import ntpath
 import os
+import posixpath
 import re
 import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -103,6 +105,7 @@ _PROGRESS_FIELDS = (
 # that holds one keeps its detail for the done check to read.
 _STOP_MARKS = ("stopped before typing", "inner batch stopped at")
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
+_NO_HOME = {True: r"C:\Users\replay", False: "/home/replay"}  # by "is Windows", for a run that saved no home folder
 
 
 class RecordingError(ValueError):
@@ -371,6 +374,38 @@ def logged_steps(run_dir: Path) -> list[dict]:
     return steps
 
 
+def _run_folders(host: dict, settings: dict, steps: list[dict]) -> dict[str, str]:
+    """Where the run's own folder and Operon's folders were on the run's machine (KAN-707), as its path strings.
+
+    Read from the run's own files, never from this machine: the run folder from its logged screenshot, the rest
+    from its folder settings or, for one not set, from where ``operon.core.paths`` puts it."""
+    pure: type[PurePath] = PureWindowsPath if host.get("os") == "nt" else PurePosixPath
+    home = pure(host.get("home") or _NO_HOME[pure is PureWindowsPath])
+    cwd = pure(host.get("cwd") or home)
+
+    def setting(name: str) -> PurePath | None:
+        return cwd / settings[name] if settings.get(name) else None
+
+    run = next((folder.parent for step in steps if step.get("before_artifact_path")
+                for folder in (cwd / step["before_artifact_path"]).parents if folder.name.startswith("step_")), None)
+    config = setting("OPERON_CONFIG_DIR") or home / ".operon"
+    runtime = setting("OPERON_RUNTIME_ROOT")
+    if runtime is None and run is not None and (run.parent.parent.name == ".var" or run.parent.parent == config):
+        runtime = run.parent.parent  # <checkout>/.var/runs/<run id>, or <config>/runs/<run id> for a pip install
+    if runtime is None:  # the same two places: a checkout has a commit
+        runtime = cwd / ".var" if settings.get("code_commit", "unknown") else config
+    folders = {
+        "run": run,
+        "config": config,
+        "runtime": runtime,
+        "runs": setting("OPERON_RUNS_ROOT") or runtime / "runs",
+        "browser_artifacts": setting("OPERON_BROWSER_ARTIFACTS_ROOT") or runtime / "browser-artifacts",
+        "desktop_artifacts": setting("OPERON_DESKTOP_ARTIFACTS_ROOT") or runtime / "desktop-artifacts",
+        "har": setting("OPERON_BROWSER_HAR_DIR"),
+    }
+    return {name: str(folder) for name, folder in folders.items() if folder is not None}
+
+
 def _run_host(run_dir: Path, steps: list[dict]) -> dict:
     """The operating system the run's file paths follow and its home folder: from the
     run's ``host.json``, or, for an older run, guessed from its logged paths (a Windows
@@ -475,6 +510,7 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
                 size = image.size
     if size is None:
         raise RecordingError(f"{run_dir}: no screenshot to take the screen size from")
+    host = _run_host(run_dir, steps)
     recording = {
         "format": FORMAT,
         "answer_format": fmt,
@@ -489,7 +525,7 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
         "permission_mode": state.get("permission_mode"),
         "screen": {"width": size[0], "height": size[1]},
         "settings": recordable_settings(settings),
-        "host": _run_host(run_dir, steps),
+        "host": {**host, "folders": _unmasked(_run_folders(host, settings, steps), None, "folder list")},
         # The folder the run worked in: picked for it, or OPERON_WORK_FOLDER (KAN-693).
         "work_folder": _unmasked(state.get("work_folder"), None, "work folder"),
         "gate_urls": _gate_urls(run_dir),
@@ -1238,77 +1274,107 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
 
 @contextmanager
 def recorded_path_rules(host: dict | None, work_folder: str | None = None):
-    """Judge file paths the way the recording's machine did. A Windows run keeps its ``C:\\...`` paths and ``OPERON_ALLOWED_FILE_ROOTS``, which this
-    machine's ``Path`` would resolve as unrelated relative paths, so the file guard
-    compares them as Windows paths (case-insensitive), also when replaying on Windows, so
-    the recorded home and working directory apply, not this machine's. As on that machine, a tool's
-    relative path is under the home folder, and any other relative path (an allowed root,
-    an upload) is under the working directory the run started in.
+    """Judge file paths the way the recording's machine did (Windows, Linux or Mac), whichever machine replays:
+    the file guard gets that machine's home and working folder, the run's own folder and Operon's own folders
+    from the recording, and nothing is looked up on this machine's disk. A Windows run's paths are compared as
+    Windows paths (case-insensitive). As on that machine, a tool's relative path is under the home folder, and any
+    other relative path (an allowed root, an upload) is under the working directory the run started in.
 
     ``work_folder`` is the folder saved for that run (KAN-693). It and ``OPERON_WORK_FOLDER`` are taken as the
-    recording has them, never looked up on this machine's disk. The run could only start with the folder inside
-    the setting's, so that is not judged again: a link may make the two read differently."""
-    if not host or host.get("os") != "nt":
+    recording has them. The run could only start with the folder inside the setting's, so that is not judged
+    again: a link may make the two read differently.
+
+    ``host["folders"]`` (KAN-707) is missing in an older recording: then Operon's folders are taken to be in their
+    usual places, and the run's own folder stays the replay's. Not saved with a run, so not known here: where links
+    on its machine led, a ``.env`` that was a link, and whether an uploaded path was a folder (taken as a file)."""
+    if not host:
         yield
         return
-    from operon.agent import task_files
+    from operon.agent import loop, task_files
     from operon.agent.policy import file_guard
     from operon.core.settings import get_settings
 
-    home = PureWindowsPath(host.get("home") or r"C:\Users\replay")
-    cwd = PureWindowsPath(host.get("cwd") or home)
+    windows = host.get("os") == "nt"
+    pure: type[PurePath] = PureWindowsPath if windows else PurePosixPath
+    home = pure(host.get("home") or _NO_HOME[windows])
+    cwd = pure(host.get("cwd") or home)
+    folders = host.get("folders") or _run_folders(host, {}, [])
 
-    def windows_path(raw: str, base: PureWindowsPath = home) -> PureWindowsPath:
-        text = str(raw).strip()
-        if text == "~" or text.startswith(("~/", "~\\")):
-            text = str(home / text[2:])
-        path = PureWindowsPath(text)
-        if not path.is_absolute():
-            path = base / path
-        return PureWindowsPath(ntpath.normpath(str(path)))
+    def expanded(path: PurePath) -> PurePath:
+        return home.joinpath(*path.parts[1:]) if path.parts[:1] == ("~",) else path
 
-    class _WindowsPath(PureWindowsPath):
-        """``file_guard``'s ``Path``: every pure method, and the ones that ask the machine answered from the recording."""
+    def resolved(path: PurePath, base: PurePath = cwd) -> PurePath:
+        full = str(base / path)
+        # "//x" is "/x" to a real lookup, but normpath keeps both slashes.
+        return pure(ntpath.normpath(full) if windows else "/" + posixpath.normpath(full).lstrip("/"))
 
-        @classmethod
-        def cwd(cls) -> "_WindowsPath":
-            return cls(cwd)
+    def setting_path(raw: str) -> PurePath:
+        return resolved(expanded(pure(raw.strip())))
 
-        def expanduser(self) -> "_WindowsPath":
-            return self  # ``resolve`` reads the "~"
+    def tool_path(raw: str) -> PurePath:
+        return resolved(expanded(pure(raw.strip())), home)
 
-        def resolve(self) -> PureWindowsPath:
-            return windows_path(str(self), cwd)
+    # ``file_guard``'s ``Path``: every pure method, and the ones that ask the machine answered from the recording.
+    recorded_path = type("_RecordedPath", (pure,), {
+        "cwd": classmethod(lambda cls: cls(cwd)),
+        "expanduser": lambda self: type(self)(expanded(self)),
+        "resolve": lambda self: type(self)(resolved(self)),
+    })
 
-    saved_folder = windows_path(work_folder, cwd) if work_folder else None
-    real_inside, real_under = file_guard.inside, file_guard._under
+    def folder(name: str) -> Any:
+        return recorded_path(folders[name])
 
-    def limit_folder() -> PureWindowsPath | None:
+    saved_folder = setting_path(work_folder) if work_folder else None
+
+    def limit_folder() -> PurePath | None:
         limit = get_settings().file_limit_folder
-        return (saved_folder or windows_path(limit, cwd)) if limit else None
+        return (saved_folder or setting_path(limit)) if limit else None
 
     def under_limit(given: Any) -> Any:
-        folder = saved_folder or limit_folder()
-        return task_files.TaskInputs([], Path(str(folder))) if folder else given
+        work = saved_folder or limit_folder()
+        return SimpleNamespace(files=[], work_folder=work) if work else given
 
-    def as_recorded(path: Any) -> Any:
-        """The loop hands the guard the run's folder as this machine's ``Path``."""
-        return windows_path(str(path)) if _WINDOWS_PATH.match(str(path)) else path
+    def as_recorded(path: PurePath) -> PurePath:
+        """The loop hands the guard the run's work folder as this machine's ``Path``."""
+        if windows:
+            return resolved(pure(str(path))) if _WINDOWS_PATH.match(str(path)) else path
+        return path if path.drive else pure(path.as_posix())
+
+    def same_path(first: PurePath, second: PurePath) -> bool:
+        return as_recorded(first) == as_recorded(second)
+
+    def inside(path: PurePath, root: PurePath) -> bool:
+        return any(same_path(part, root) for part in (path, *path.parents))
+
+    operon_folders = [folder(name).resolve() for name in
+                      ("config", "runtime", "runs", "browser_artifacts", "desktop_artifacts", "har") if name in folders]
+    stand_ins: dict[str, Any] = {
+        "Path": recorded_path,
+        "os": SimpleNamespace(name="nt" if windows else "posix", path=SimpleNamespace(isdir=lambda _path: False)),
+        "tool_path": tool_path,
+        "limit_folder": limit_folder,
+        "same_path": same_path,
+        "inside": inside,
+        "_under": inside,
+        "operon_folders": lambda: operon_folders,
+        "browser_profile_dir": lambda: folder("runtime") / "browser-profile",
+        "remote_access_file": lambda: folder("runtime") / "remote-access.json",
+        "schedules": SimpleNamespace(default_path=lambda: folder("runtime") / "schedules.json"),
+        "paths": SimpleNamespace(
+            user_config_dir=lambda: folder("config"), user_env_file=lambda: folder("config") / "operon.env",
+            runs_dir=lambda: folder("runs"), dotenv_file=lambda: ""),
+    }
+
+    def in_the_runs_folder(check: Any) -> Any:
+        return lambda action, **given: check(action, **{**given, "run_dir": folder("run")})
 
     with ExitStack() as stack:
-        stack.enter_context(patch.object(file_guard, "tool_path", windows_path))
-        stack.enter_context(patch.object(file_guard, "Path", _WindowsPath))
-        stack.enter_context(patch.object(
-            file_guard, "allowed_file_roots",
-            lambda: [windows_path(p, cwd) for p in get_settings().allowed_file_roots],
-        ))
-        stack.enter_context(patch.object(file_guard, "_canon", lambda v: v.replace("\\", "/").casefold()))
+        for name, stand_in in stand_ins.items():
+            stack.enter_context(patch.object(file_guard, name, stand_in))
         stack.enter_context(patch.object(task_files, "under_limit", under_limit))  # the loop saves it on the run
-        stack.enter_context(patch.object(file_guard, "limit_folder", limit_folder))
-        stack.enter_context(patch.object(
-            file_guard, "inside", lambda path, root: real_inside(as_recorded(path), as_recorded(root))))
-        stack.enter_context(patch.object(
-            file_guard, "_under", lambda path, root: real_under(path, as_recorded(root))))
+        if "run" in folders:  # the replay's own folder has another name
+            for name in ("blocked_file_path", "writes_run_record", "writes_lessons", "writes_own_folders"):
+                stack.enter_context(patch.object(loop, name, in_the_runs_folder(getattr(loop, name))))
         yield
 
 

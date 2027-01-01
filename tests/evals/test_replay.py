@@ -586,12 +586,11 @@ def test_a_run_from_another_os_judges_file_paths_its_way(tmp_path):
                                        root=tmp_path, max_steps=10))  # the guard as it ran on Windows
     (run.run_dir / "host.json").write_text(json.dumps(host))  # what the Windows machine wrote
     recording = rp.record_run(run.run_dir, task="t", mode="desktop")  # recorded after copying to Linux
-    assert recording["host"] == host
+    assert {**recording["host"], "folders": None} == {**host, "folders": None}
     assert [s["action"]["action_type"] for s in recording["steps"]][:2] == ["tool", "tool"]
     _replays(recording)
-    if os.name != "nt":  # a posix host is not emulated, so on real Windows C:\... is native and passes
-        as_linux = asyncio.run(rp.replay({**recording, "host": {"os": "posix", "home": "/root"}}))
-        assert not as_linux.ok and "step 1" in as_linux.message
+    as_linux = asyncio.run(rp.replay({**recording, "host": {"os": "posix", "home": "/root"}}))
+    assert not as_linux.ok and "step 1" in as_linux.message
     other_home = asyncio.run(rp.replay({**recording, "host": {"os": "nt", "home": None}}))
     assert not other_home.ok and "step 2" in other_home.message
 
@@ -698,6 +697,110 @@ def test_a_windows_runs_work_folder_opens_nothing_else(tmp_path):
         assert blocked(inside, r"C:\Users\alice\Elsewhere") == inside  # a folder that left the setting's
     with rp.loop_environment(), rp.recorded_path_rules(_WORK_HOST, _WORK):  # neither setting: no folder is open
         assert blocked(inside) == inside
+
+
+_ALICE = {
+    "nt": {"os": "nt", "home": r"C:\Users\alice", "cwd": r"D:\operon"},
+    "posix": {"os": "posix", "home": "/home/alice", "cwd": "/srv/operon"},
+}
+
+
+def _on(system: str, path: str) -> str:
+    """``path`` as that system writes it: ``~`` is Alice's home, ``@`` the folder her run started in."""
+    host = _ALICE[system]
+    full = path.replace("~", host["home"]).replace("@", host["cwd"])
+    return full.replace("/", "\\") if system == "nt" else full
+
+
+def _steps_in(run_folder: str) -> list[dict]:
+    return [{"before_artifact_path": run_folder + "/step_1/before.png"}]
+
+
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_a_run_from_another_computer_replays_its_own_folders(tmp_path, system):
+    """KAN-707: the run's own folder, its home and Operon's folders were this computer's in a replay."""
+    run_folder = _on(system, "@/.var/runs/abc")
+    host = {**_ALICE[system], "folders": rp._run_folders(_ALICE[system], {}, _steps_in(run_folder))}
+    turns = [call("write_file", path=_on(system, "@/.var/runs/abc/files/note.txt"), content="milk"),
+             call("write_file", path="Documents/note.txt", content="milk"),  # under the home folder
+             call("write_file", path=_on(system, "~/.operon/operon.env"), content="milk"),
+             call("write_file", path=_on(system, "@/.var/runs/other/files/note.txt"), content="milk"), done()]
+    settings = {"OPERON_DESKTOP_PLATFORM": "windows", "OPERON_TOOLS": "write_file",
+                "OPERON_ALLOWED_FILE_ROOTS": _on(system, "~")}
+    with rp.loop_environment(settings), rp.recorded_path_rules(host):  # the guard as it ran there
+        run = asyncio.run(rp.run_turns(turns, mode="desktop", intent="task", width=1280, height=800,
+                                       root=tmp_path, max_steps=10))
+    kinds = [a["action_type"] for a in run.actions]
+    assert kinds[:4] == ["tool", "tool", "wait_for_user", "wait_for_user"]
+    # What that computer left behind: its host file, its settings and its own path in the log.
+    (run.run_dir / "host.json").write_text(json.dumps(_ALICE[system]))
+    _edit_settings(tmp_path, OPERON_CONFIG_DIR=None, OPERON_RUNTIME_ROOT=None, OPERON_RUNS_ROOT=None)  # the tests' own
+    log, here = run.run_dir / "run.jsonl", json.dumps(str(run.run_dir.resolve()))[1:-1]
+    assert here in log.read_text(encoding="utf-8")
+    log.write_text(log.read_text(encoding="utf-8").replace(here, json.dumps(run_folder)[1:-1]), encoding="utf-8")
+    recording = rp.record_run(run.run_dir, task="t", mode="desktop")
+    assert recording["host"]["folders"]["run"] == run_folder
+    _replays(recording)
+
+
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_operons_own_places_on_the_runs_computer_stay_closed(tmp_path, system):
+    """KAN-707: a write the real run refused was judged as allowed. Each refused path has an allowed one beside it."""
+    from operon.agent.policy.file_guard import blocked_file_path
+
+    def blocked(path: str, tool: str = "write_file") -> bool:
+        args = {"path": path, **({"content": "milk"} if tool == "write_file" else {})}
+        action = AgentAction.model_validate(_tool(tool, **args))
+        return blocked_file_path(action, intent="task", run_dir=tmp_path) is not None
+
+    host = {**_ALICE[system], "folders": rp._run_folders(
+        _ALICE[system], {"OPERON_CONFIG_DIR": _on(system, "~/conf"), "OPERON_BROWSER_HAR_DIR": "har"},
+        _steps_in(_on(system, "@/.var/runs/abc")))}
+    refused = ["~/conf/new.txt", "~/x/../conf/new.txt", "@/.var/schedules.json", "@/.var/remote-access.json",
+               "@/.var/runs/other/files/a.txt", "@/.var/runs/memory/lessons/a.md", "@/har/a.har", "@/.env"]
+    with rp.loop_environment({"OPERON_ALLOWED_FILE_ROOTS": f"{_on(system, '~')},{_on(system, '@')}"}), \
+            rp.recorded_path_rules(host):
+        assert [p for p in refused if not blocked(_on(system, p))] == []
+        assert blocked(_on(system, "@/.var/browser-profile/Cookies"), "read_file")
+        assert blocked(r"\users\ALICE\CONF\new.txt" if system == "nt" else "//home/alice/conf/new.txt")
+        assert [p for p in ("~/config/new.txt", "@/har.txt", "@/env") if blocked(_on(system, p))] == []
+        assert blocked("/home/alice2/a.txt") and blocked(r"C:\Users\alice2\a.txt" if system == "nt" else "/a.txt")
+    older = _ALICE[system]  # a recording from before KAN-707: Operon's usual places
+    with rp.loop_environment({"OPERON_ALLOWED_FILE_ROOTS": _on(system, "~")}), rp.recorded_path_rules(older):
+        assert blocked(_on(system, "~/.operon/operon.env")) and not blocked(_on(system, "~/conf/new.txt"))
+
+
+@pytest.mark.parametrize(("settings", "run", "runtime", "runs"), [
+    pytest.param({}, "@/.var/runs/abc", "@/.var", "@/.var/runs", id="from_the_run_folder"),
+    pytest.param({"code_commit": "abc"}, "@/../repo/.var/runs/abc", "@/../repo/.var", "@/../repo/.var/runs",
+                 id="started_outside_the_checkout"),
+    pytest.param({"OPERON_RUNTIME_ROOT": "data"}, "@/data/runs/abc", "@/data", "@/data/runs", id="a_relative_setting"),
+    pytest.param({"OPERON_RUNS_ROOT": "/r", "code_commit": "abc"}, "/r/abc", "@/.var", "/r", id="a_checkout"),
+    pytest.param({"OPERON_RUNS_ROOT": "/r", "code_commit": None}, "/r/abc", "~/.operon", "/r", id="a_pip_install"),
+    pytest.param({"code_commit": None}, None, "~/.operon", "~/.operon/runs", id="no_logged_screenshot"),
+])
+def test_the_folders_of_a_run_are_read_from_its_own_files(settings, run, runtime, runs):
+    """KAN-707: never from this computer's settings or install."""
+    steps = [{}, *(_steps_in(_on("posix", run)) if run else [])]
+    folders = rp._run_folders(_ALICE["posix"], settings, steps)
+    assert (folders["runtime"], folders["runs"]) == (_on("posix", runtime), _on("posix", runs))
+    assert folders.get("run") == (_on("posix", run) if run else None)
+
+
+def test_a_linux_runs_work_folder_need_not_exist_here(tmp_path):
+    """KAN-707: the replay stopped at the start when the folder was missing on this computer."""
+    work = "/home/alice/Work"
+    turns = [call("write_file", path="Work/note.txt", content="milk"),
+             call("write_file", path="/home/alice/work/note.txt", content="milk"), done()]  # another folder on Linux
+    settings = {"OPERON_DESKTOP_PLATFORM": "windows", "OPERON_TOOLS": "write_file", "OPERON_WORK_FOLDER": work}
+    with rp.loop_environment(settings), rp.recorded_path_rules(_ALICE["posix"], work):
+        run = asyncio.run(rp.run_turns(turns, mode="desktop", intent="task", width=1280, height=800,
+                                       root=tmp_path, max_steps=10))
+    assert [a["action_type"] for a in run.actions][:2] == ["tool", "wait_for_user"]
+    (run.run_dir / "host.json").write_text(json.dumps(_ALICE["posix"]))
+    recording = rp.record_run(run.run_dir, task="t", mode="desktop")
+    assert recording["work_folder"] == work
+    _replays(recording)
 
 
 def test_a_run_whose_work_folder_was_masked_is_not_recorded(tmp_path):

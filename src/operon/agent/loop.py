@@ -3319,7 +3319,6 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3358,6 +3357,9 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
+        # Read only now: a step that reused the last look makes its model call in choose_action, and before that
+        # the service still names the earlier step's call, which would be counted twice (KAN-692).
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:

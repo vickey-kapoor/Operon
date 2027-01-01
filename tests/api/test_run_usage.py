@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -437,3 +438,75 @@ async def test_a_step_cut_off_after_its_model_turn_is_in_the_resumed_runs_total(
     total = run_usage.summarize_run_usage(run_id)
     assert logged == [1, 3]
     assert total.request_count == 3 and total.estimated_cost_usd == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize("cut_off", [False, True])
+async def test_a_step_that_reuses_the_last_look_counts_only_its_own_call(monkeypatch, tmp_path, cut_off) -> None:
+    """KAN-692, over the real loop: after a failed WAIT on a still screen the look is reused, and the step's model
+    call comes with the decision. Its record must not name the earlier step's call too, cut off or not."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    wait = AgentAction(action_type=ActionType.WAIT, wait_ms=1)
+    loop, executor = build_loop(monkeypatch, tmp_path, [wait, CLICK_SAVE])
+    run_id = (await loop.start_run(RunTaskRequest(intent="Look", start_url="https://example.com"))).run_id
+    look, choose, execute = loop.perception_service.perceive, loop.policy_service.choose_action, executor.execute
+    capture = loop.capture_service.capture
+    called: list[int] = []  # the step of each model call
+    undecided: list[int] = []  # a look whose decision was not taken yet, as the computer-use backends keep it
+
+    def call_model(step: int) -> None:
+        _save_usage(tmp_path / run_id, step, "computer_use_usage.json", 0.01)
+        called.append(step)
+        undecided.append(step)
+
+    async def perceive(screenshot, state):
+        call_model(state.step_count + 1)
+        return await look(screenshot, state)
+
+    async def choose_action(state, perception):
+        if not undecided:  # the look was reused
+            call_model(state.step_count)
+        undecided.clear()
+        return await choose(state, perception)
+
+    def debug() -> ModelDebugArtifacts:
+        path = tmp_path / run_id / f"step_{called[-1]}" / "computer_use_usage.json"
+        usage = ModelUsage.model_validate_json(path.read_text(encoding="utf-8"))
+        return _debug("perception", path.parent).model_copy(update={"usage": usage, "usage_artifact_path": str(path)})
+
+    async def capture_moving_in_step_two(*args, **kwargs):
+        frame = await capture(*args, **kwargs)
+        return frame.model_copy(update={"visual_velocity": 0.5}) if cut_off and len(called) == 1 else frame
+
+    async def execute_cut_off_in_step_two(action):
+        if cut_off and len(called) == 2:
+            raise asyncio.CancelledError
+        return await execute(action)
+
+    monkeypatch.setattr(loop.perception_service, "perceive", perceive)
+    monkeypatch.setattr(loop.perception_service, "latest_debug_artifacts", debug)
+    monkeypatch.setattr(loop.policy_service, "choose_action", choose_action)
+    monkeypatch.setattr(loop.policy_service, "latest_debug_artifacts", debug)
+    monkeypatch.setattr(loop.capture_service, "capture", capture_moving_in_step_two)
+    monkeypatch.setattr(executor, "execute", execute_cut_off_in_step_two)
+    reused = []
+    reuse = loop._maybe_reuse_prior_perception
+
+    def reuse_and_note(state, frame):
+        if (prior := reuse(state, frame)) is not None:
+            reused.append(state.step_count + 1)
+        return prior
+
+    monkeypatch.setattr(loop, "_maybe_reuse_prior_perception", reuse_and_note)
+
+    for step in (1, 2, 3):
+        with pytest.raises(asyncio.CancelledError) if cut_off and step == 2 else contextlib.nullcontext():
+            await loop.step_run(StepRequest(run_id=run_id))
+    await bg_writer.flush()
+
+    total = run_usage.summarize_run_usage(run_id)
+    assert called == [1, 2, 3]
+    assert reused == [3 if cut_off else 2]
+    assert total.request_count == 3 and total.estimated_cost_usd == pytest.approx(0.03)
+    for entry in (e for e in run_usage.load_entries(run_id) if isinstance(e, StepLog)):
+        for debug_files in (entry.perception_debug, entry.policy_debug):
+            assert Path(debug_files.raw_response_artifact_path).parent.name == f"step_{entry.step_index}"

@@ -157,6 +157,33 @@ async def test_navigate_says_why(server, tmp_path, monkeypatch):
     assert not result.success and "OPERON_BROWSER_ALLOW_PRIVATE" in result.detail and hits == []
 
 
+async def test_a_pages_fetch_sees_a_private_name_as_an_unknown_one(server, public_name, tmp_path, monkeypatch):
+    """KAN-690: a difference would tell a public page which internal names exist."""
+    port, _ = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    patched = addresses.resolve
+
+    async def resolve(host, port):
+        if host == "intranet.test":
+            return ["10.0.0.5"]
+        if host == "nosuch.test":
+            raise OSError("no such name")
+        return await patched(host, port)
+
+    monkeypatch.setattr(addresses, "resolve", resolve)
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-probe")
+    try:
+        page = await executor._current_page()
+        await page.goto(f"http://public.test:{port}/secret")
+        seen = await page.evaluate("""() => Promise.all(['intranet.test', 'nosuch.test'].map(name =>
+            fetch(`http://${name}/`, {mode: 'no-cors'}).then(r => `answered: ${r.type}`, String)))""")
+    finally:
+        await executor.aclose_run("run-probe")
+        await executor.aclose()
+    assert seen[0] == seen[1] and "TypeError" in seen[0], seen
+
+
 def _frame(handler: BaseHTTPRequestHandler) -> None:
     """Accept a websocket and send the text ``hi``."""
     key = handler.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

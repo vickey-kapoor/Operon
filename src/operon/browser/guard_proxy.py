@@ -30,11 +30,13 @@ import ssl
 import urllib.request
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 import h11
 
+from operon.core import addresses as address_rules
 from operon.core.addresses import (
     PUBLIC,
     AddressRefused,
@@ -140,10 +142,11 @@ def _upstream_for(scheme: str, host: str, port: int) -> _Upstream | None:
     return _Upstream(*where, parts.scheme.lower() == "https", authorization)
 
 
-async def _open(host: str, port: int, *, tls: bool = False) -> Stream:
+async def _open(host: str, port: int, *, tls: bool = False, server_name: str | None = None) -> Stream:
+    """``server_name`` is what a TLS certificate is checked against when ``host`` is one of its addresses."""
     context = ssl.create_default_context() if tls else None
     async with asyncio.timeout(_CONNECT_TIMEOUT_S):
-        return await asyncio.open_connection(host, port, ssl=context)
+        return await asyncio.open_connection(host, port, ssl=context, server_hostname=server_name)
 
 
 async def _open_socket(host: str, port: int) -> tuple[_Socket, _Socket]:
@@ -229,8 +232,19 @@ async def _drop[S: (Stream, tuple[_Socket, _Socket])](attempts: list[asyncio.Tas
             result[1].close()
 
 
+async def _dial_upstream[S: (Stream, tuple[_Socket, _Socket])](
+    upstream: _Upstream, connect: Callable[[str, int], Coroutine[Any, Any, S]]
+) -> S:
+    """Connect to the machine's proxy. Its addresses are tried as a server's are, so a dead one does not hold
+    the page (KAN-690). They are not judged: it is the person's own proxy and may well be private."""
+    async with asyncio.timeout(_CONNECT_TIMEOUT_S):
+        found = await address_rules.resolve(upstream.host, upstream.port)
+        return await _dial(found, upstream.port, connect)
+
+
 async def _tunnel(upstream: _Upstream, host: str, port: int) -> Stream:
-    reader, writer = await _open(upstream.host, upstream.port, tls=upstream.tls)
+    connect = partial(_open, tls=True, server_name=upstream.host) if upstream.tls else _open
+    reader, writer = await _dial_upstream(upstream, connect)
     try:
         target = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         auth = f"Proxy-Authorization: {upstream.authorization}\r\n" if upstream.authorization else ""
@@ -478,7 +492,13 @@ class GuardProxy:
             return await self._forward(client, reader, writer, request, target, host, port)
         except AddressRefused as exc:
             logger.warning("guard proxy refused a request: %s", exc)
-            await _reply(client, writer, 403, str(exc))
+            # KAN-690: a page's no-cors fetch must not learn which internal names exist, so on plain HTTP a
+            # refused name is answered as an unknown one would be here: by silence, or by an answer when the
+            # machine's proxy would get it. Only a page load is told why anyway: Chromium puts this header on
+            # one, and a script cannot add it cross-site. A tunnel's 403 looks to a page like its 502.
+            page_load = any(name == b"upgrade-insecure-requests" for name, _ in request.headers)
+            if connect or page_load or _upstream_for("http", host, port) is not None:
+                await _reply(client, writer, 403, str(exc))
         except (_Unreachable, TimeoutError, h11.RemoteProtocolError) as exc:
             logger.debug("guard proxy could not reach a server: %s", exc)
             # Plain HTTP gets no answer, so the navigation fails as it did without the proxy: a 502 page
@@ -508,9 +528,9 @@ class GuardProxy:
         if upstream is None:
             server = await _dial(addresses, port, _open_socket)
         elif upstream.tls:
-            server = await _open(upstream.host, upstream.port, tls=True)
+            server = await _dial_upstream(upstream, partial(_open, tls=True, server_name=upstream.host))
         else:
-            server = await _open_socket(upstream.host, upstream.port)
+            server = await _dial_upstream(upstream, _open_socket)
         upload: asyncio.Task[None] | None = None
         try:
             headers = _forward_headers(request)

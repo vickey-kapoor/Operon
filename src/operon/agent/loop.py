@@ -4962,29 +4962,35 @@ class AgentLoop:
         lock = self._run_locks.get(run_id)
         if lock is None:
             lock = self._run_locks[run_id] = asyncio.Lock()
-        async with lock:
-            record = await self.run_store.get_run(run_id)
-            wait = record.give_up_wait if record is not None else None
-            if (
-                record is None
-                or wait is None
-                or record.status is not RunStatus.WAITING_FOR_USER
-                or record.in_takeover
-            ):
-                raise ValueError(f"Run {run_id!r} is not waiting after giving up")
-            check_question(self, record, question)
-            record.cancel_ask()
-            record.stop_reason = wait.stop_reason
-            note_failure(record, cause=wait.cause, detail=wait.reason)
-            updated = await self._set_status_and_close(record, RunStatus.FAILED)
-            await self._save_efficiency(record)
-        # As after a step; outside the lock, or the private screens would be kept.
-        await self._delete_private_screens(run_id)
-        await self._flush_recovered_errors(run_id)
-        await self._scrub_typed_secrets(run_id)
-        current_runtime().finish_run(run_id)
-        if self.on_gave_up_ended is not None:
-            self.on_gave_up_ended(run_id, updated.status)
+        ending: AgentState | None = None
+        try:
+            async with lock:
+                record = await self.run_store.get_run(run_id)
+                wait = record.give_up_wait if record is not None else None
+                if (
+                    record is None
+                    or wait is None
+                    or record.status is not RunStatus.WAITING_FOR_USER
+                    or record.in_takeover
+                ):
+                    raise ValueError(f"Run {run_id!r} is not waiting after giving up")
+                check_question(self, record, question)
+                ending = record  # past every refusal: this call is the one that ends it
+                record.cancel_ask()
+                record.stop_reason = wait.stop_reason
+                note_failure(record, cause=wait.cause, detail=wait.reason)
+                updated = await self._set_status_and_close(record, RunStatus.FAILED)
+                await self._save_efficiency(record)
+            # As after a step; outside the lock, or the private screens would be kept.
+            await self._delete_private_screens(run_id)
+            await self._flush_recovered_errors(run_id)
+            await self._scrub_typed_secrets(run_id)
+        finally:
+            # KAN-686: once the run is marked ended, a crash in the cleanup must not keep that from the live view.
+            if ending is not None and ending.status is RunStatus.FAILED:
+                current_runtime().finish_run(run_id)
+                if self.on_gave_up_ended is not None:
+                    self.on_gave_up_ended(run_id, ending.status)
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,

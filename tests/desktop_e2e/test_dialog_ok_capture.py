@@ -26,9 +26,10 @@ raised by the final pixel check alone, so a broken setup fails instead. An execu
 day waits for the dialog to close makes them XPASS (strict makes that loud).
 
 The osworld fix is ``OPERON_OSWORLD_POST_ACTION_WAIT_S`` (a fixed wait after each input action,
-2 s by default since KAN-294, as in OSWorld's own runner). ``test_frame_after_click_with_wait_shows_result``
-passes with a wait longer than the time its dialog stays busy. The remote and settle-detect
-paths have no fix yet.
+2 s by default since KAN-294, as in OSWorld's own runner). It only helps a dialog that closes
+sooner than the wait, as in ``test_frame_after_click_with_wait_shows_result``. Raising the setting
+(capped at 10 s, on purpose below ``HOLD_LIMIT_S``) does not make the xfail pass: only an executor
+that waits for the dialog to close does. The remote and settle-detect paths have no fix yet.
 
 Opt in: ``pytest tests/desktop_e2e -m desktop_container -o addopts=""``. Needs Docker.
 """
@@ -57,7 +58,8 @@ pytestmark = pytest.mark.desktop_container
 
 # The longest the dialog stays busy after OK unless a test releases it. Only an end limit, so that
 # an executor that one day really waits for the dialog to close makes the strict xfails XPASS; far
-# above the worst click-to-capture sample (1.68 s, PR 825 run 52921527401).
+# above the worst click-to-capture sample (1.68 s, PR 825 run 52921527401). Above the 10 s cap of
+# OPERON_OSWORLD_POST_ACTION_WAIT_S on purpose: a fixed wait does not make the xfails pass.
 HOLD_LIMIT_S = 15.0
 
 SENTINEL = (255, 0, 255)
@@ -335,8 +337,8 @@ async def _click_ok_then_capture(executor, dialog: Dialog):
 
 @PATHS
 @pytest.mark.xfail(strict=True, raises=SentinelStillVisible,
-                   reason="the frame is taken while the dialog is still busy; a long enough "
-                          "OPERON_OSWORLD_POST_ACTION_WAIT_S fixes the osworld path")
+                   reason="the frame is taken while the dialog is still busy; only waiting for the "
+                          "close fixes it, not a fixed wait (capped at 10 s)")
 def test_frame_after_click_shows_result(desktop, dialog, tmp_path, path):
     """Click OK, capture straight away: the dialog should be gone. It is not while the app is busy,
     so this documents the race. An executor that waits for the close XPASSes and the mark can go."""

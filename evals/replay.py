@@ -61,6 +61,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from evals.bench_runner import message_text
+
 RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
 FORMAT = 2
 FORMATS = (1, 2)  # format 1 (before KAN-251) is Gemini only and has no model_view
@@ -1379,7 +1381,7 @@ def _play(path: Path, url: str, *, as_json: bool) -> int:
                    message=result.message, status=result.status, model_view_changes=result.model_view_changes)
         code = 0 if result.ok else 1
     except (RecordingError, OSError, ValueError, KeyError) as exc:
-        out["message"] = f"cannot replay {path.name}: {exc}"
+        out["message"] = f"cannot replay {path.name}: {message_text(exc)}"
         code = 2
     if as_json:
         print(json.dumps(out))
@@ -1412,7 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 changed = stamp_recording(data)
             except RecordingError as exc:
-                print(f"FAIL  {path}: {exc}")
+                print(f"FAIL  {path}: {message_text(exc)}")
                 return 1
             if changed:
                 path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -1424,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             print(json.dumps(record_run(args.run_dir, task=args.task, mode=args.mode), indent=2))
         except RecordingError as exc:
-            print(f"cannot record: {exc}", file=sys.stderr)
+            print(f"cannot record: {message_text(exc)}", file=sys.stderr)
             return 1
         return 0
     failed = 0
@@ -1432,7 +1434,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = asyncio.run(replay(_read_json(path)))
         except RecordingError as exc:
-            print(f"FAIL  {path}: {exc}")
+            print(f"FAIL  {path}: {message_text(exc)}")
             failed += 1
             continue
         print(("ok    " if result.ok else "FAIL  ") + result.message)

@@ -208,13 +208,18 @@ def cut_text(text: str, limit: int, *, tail: bool = False) -> str:
     return masked[-limit:] if tail else masked[:limit]
 
 
+def message_text(exc: BaseException) -> str:
+    """The whole message of ``exc``, masked, without the type name. Never raises."""
+    try:
+        text = str(exc)
+    except Exception:  # an exception whose str() raises
+        return _WITHHELD
+    return cut_text(text, sys.maxsize)
+
+
 def error_text(exc: BaseException, limit: int = 300) -> str:
     """``"TypeName: message"`` masked and cut to ``limit``. The type name stays when the message is withheld."""
-    try:
-        message = cut_text(str(exc), limit)
-    except Exception:  # an exception whose str() raises
-        message = _WITHHELD
-    return f"{type(exc).__name__}: {message}"[:limit]
+    return f"{type(exc).__name__}: {message_text(exc)[:limit]}"[:limit]
 
 
 def current_gemini_model(name: str) -> str:
@@ -573,6 +578,7 @@ def _signals_stop_group() -> Iterator[Callable[[subprocess.Popen], None]]:
         while held:
             stop(held.pop(0), None)
 
+    number: int  # the loops below use it for a Signals member and for a saved number
     for number in (signal.SIGTERM, signal.SIGHUP):
         handler = signal.getsignal(number)
         if handler is not None and handler != signal.SIG_IGN:
@@ -856,7 +862,7 @@ def _timing_of(runs_root: str | Path | None, ids: list[str | None], started: flo
             **call_counts(runs_root, ids),
             "error_at": utc_text(error_at) if seen else None,
             "error_step": last_step(runs_root, ids) if seen else None,
-            "error_after_s": round(max(0.0, error_at - started), 1) if seen and started is not None else None}
+            "error_after_s": round(max(0.0, error_at - started), 1) if error_at is not None and started is not None else None}
 
 
 def _empty_bucket() -> dict[str, Any]:
@@ -1117,7 +1123,7 @@ def write_task_log(logs_dir: str | None, task_id: str, header: str, stdout: str,
         body = f"{header}\n{when}\n=== stdout ===\n{stdout}\n\n=== stderr ===\n{stderr}\n"
         path.write_text(body, encoding="utf-8", errors="replace")
     except OSError as exc:
-        print(f"warning: could not write {path}: {exc}", file=sys.stderr)
+        print(f"warning: could not write {path}: {message_text(exc)}", file=sys.stderr)
         return None
     return str(path)
 
@@ -1327,7 +1333,7 @@ def record_stopped_task(runs_root: str, results: list[dict[str, Any]], row: Call
                  "row": row("")}))
         except OSError as exc:
             print(f"warning: the note of the running task could not be written, so a killed process would lose its "
-                  f"cost: {exc}", file=sys.stderr)
+                  f"cost: {message_text(exc)}", file=sys.stderr)
     try:
         yield
     except BaseException:
@@ -1426,7 +1432,7 @@ def cost_cap(parser: argparse.ArgumentParser, value: float | None) -> float:
     try:
         return usd(os.environ.get("MAX_RUN_COST_USD") or "0")
     except argparse.ArgumentTypeError as exc:
-        parser.error(f"MAX_RUN_COST_USD {exc}. Nothing ran.")
+        parser.error(f"MAX_RUN_COST_USD {message_text(exc)}. Nothing ran.")
 
 
 def new_run_folder(base: Path, prefix: str) -> Path:

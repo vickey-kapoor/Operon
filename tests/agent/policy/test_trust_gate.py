@@ -434,9 +434,39 @@ def test_an_enter_combination_can_submit_a_named_payment_button(monkeypatch: pyt
     assert gate.evaluate(action, click_text="Pay now").verdict is TrustVerdict.CONFIRM
     other = _click(action_type="hotkey", key="ctrl+a")
     assert gate.evaluate(other, stated_reason="I'll click Subscribe").verdict is TrustVerdict.ALLOW
-    # Risk categories still take only a plain Enter.
+    # Risk categories count Enter in a combination too (KAN-702).
     categories = TrustGate(enabled=True, categories=("payment",))
-    assert categories.evaluate(action, click_text="Pay now").verdict is TrustVerdict.ALLOW
+    assert categories.evaluate(action, click_text="Pay now").verdict is TrustVerdict.CONFIRM
+
+
+def _key(key: str):
+    return _click(action_type="hotkey" if "+" in key else "press_key", key=key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    (
+        "Enter", "Return", "KP_Enter", "NumpadEnter", "numpad_enter", "\n", "\r",
+        "ctrl+enter", "ctrl+KP_Enter", "ctrl+\n",
+    ),
+)
+def test_every_key_that_presses_enter_asks_like_enter(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    gate = _default_gate(monkeypatch)
+    categories = TrustGate(enabled=True, categories=("payment",))
+    assert gate.evaluate(_key(key), click_text="Pay $20.00").verdict is TrustVerdict.CONFIRM
+    assert gate.evaluate(_key(key), stated_reason="I'll click Subscribe").matched == "subscribe"
+    assert categories.evaluate(_key(key), stated_reason="Click 'Checkout'").category == "payment"
+    assert "checkout" in categories.risk_words(_key(key), stated_reason="Click 'Checkout'")
+
+
+@pytest.mark.parametrize("key", ("Tab", "ctrl+a", "space"))
+def test_a_key_that_does_not_press_enter_does_not_ask(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    gate = _default_gate(monkeypatch)
+    categories = TrustGate(enabled=True, categories=("payment",))
+    assert gate.evaluate(_key(key), click_text="Pay $20.00").verdict is TrustVerdict.ALLOW
+    assert gate.evaluate(_key(key), stated_reason="I'll click Subscribe").verdict is TrustVerdict.ALLOW
+    assert categories.evaluate(_key(key), stated_reason="Click 'Checkout'").verdict is TrustVerdict.ALLOW
+    assert not categories.risk_words(_key(key), stated_reason="Click 'Checkout'")
 
 
 def test_a_typed_value_is_not_judged_as_a_payment_button(monkeypatch: pytest.MonkeyPatch) -> None:

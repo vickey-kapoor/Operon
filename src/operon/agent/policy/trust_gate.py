@@ -30,8 +30,8 @@ for substrings ("Unsubscribe", "Payment history"), so the WHOLE button label mus
 the clicked element's name, the label or option of a structure control, or, when the
 action names no target, the text read under the click or a button the model's stated
 reason names (quoted or marked up, "... button / link / option / icon", "button labeled
-...", or straight after a click verb; each line is also judged on its own; for keys, only
-Enter or Return, alone or in a combination). Typed values are never judged by this rule. A
+...", or straight after a click verb; each line is also judged on its own; for keys, any key
+that presses Enter, alone or in a combination). Typed values are never judged by this rule. A
 custom ``OPERON_TRUST_CONFIRM`` replaces the built-in phrases and this rule, not the risk
 categories (their own setting). Under computer use a click has no name, so by default this
 depends on the model's words (its stated reason and, for Gemini, each call's ``intent``)
@@ -80,6 +80,7 @@ from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
 
+from operon.core.key_names import presses_enter
 from operon.core.settings import get_settings
 from operon.core.urls import (
     canonical_site,
@@ -713,7 +714,7 @@ class TrustGate:
         if self.categories and not _key_that_cannot_submit(action):
             found += [phrase for _, phrase in _risk_category_matches(click_text or "", self.categories)]
             found += [phrase for _, phrase in _reason_category_matches(stated_reason or "", self.categories)]
-        if self.payment_buttons and (not _key_that_cannot_submit(action) or _enter_combo(action)):
+        if self.payment_buttons and not _key_that_cannot_submit(action):
             found.append(match_payment_button(click_text or ""))
             found += _reason_payment_buttons(stated_reason or "")
         texts = [text for text in self._keyword_texts(stated_reason, click_text) if text]
@@ -772,7 +773,7 @@ class TrustGate:
             name = _target_name(action)
             if name:
                 matched = match_payment_button(name)
-            elif not _key_that_cannot_submit(action) or _enter_combo(action):
+            elif not _key_that_cannot_submit(action):
                 reason = "the screen under the click reads a high-risk action"
                 matched = match_payment_button(click_text or "")
                 if not matched:
@@ -803,7 +804,6 @@ def _is_structure_control(action: object) -> bool:
 # Actions that act on whatever is under the pointer or has focus: without a
 # resolved target name the gate cannot tell what they press.
 _KEY_ACTIONS = frozenset({"press_key", "hotkey"})
-_ENTER_KEYS = frozenset({"enter", "return"})
 _POINTER_ACTIONS = frozenset({"click", "double_click", "triple_click", "right_click", "press_key", "hotkey", "drag"})
 
 
@@ -823,16 +823,10 @@ def _target_name(action: object) -> str:
 
 
 def _key_that_cannot_submit(action: object) -> bool:
-    """A key press other than Enter / Return: it never takes the screen's or the reason's word."""
+    """A key press that does not press Enter, alone or in a combination: it never takes the
+    screen's or the reason's word."""
     action_type = getattr(getattr(action, "action_type", None), "value", None)
-    return action_type in _KEY_ACTIONS and str(getattr(action, "key", "") or "").strip().lower() not in _ENTER_KEYS
-
-
-def _enter_combo(action: object) -> bool:
-    """Enter or Return pressed with other keys ("ctrl+enter"), which submits many forms. Only
-    the payment-button rule counts it."""
-    keys = str(getattr(action, "key", "") or "").lower().split("+")
-    return any(key.strip() in _ENTER_KEYS for key in keys)
+    return action_type in _KEY_ACTIONS and not presses_enter(str(getattr(action, "key", "") or ""))
 
 
 def make_trust_gate() -> TrustGate:

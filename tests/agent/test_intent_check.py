@@ -566,6 +566,18 @@ async def test_the_checker_line_tells_filling_a_field_from_submitting_it(monkeyp
     assert "Enter" not in _approval_text(filled, [filled])
 
 
+@pytest.mark.parametrize(("text", "enter"), [("4\n", True), ("4\r", True), ("4", False)])
+async def test_a_line_break_in_typed_text_is_told_as_enter(monkeypatch, tmp_path: Path, text, enter) -> None:
+    from operon.agent.loop import _describe_for_approval
+
+    typed = AgentAction(action_type=ActionType.TYPE, text=text, target_element_id="card", press_enter=False)
+    line = await _lines_seen_by_the_checker(monkeypatch, tmp_path, [typed], None)
+
+    assert ("each line break in it presses Enter, which can submit" in line) is enter
+    assert ("without pressing Enter" in line) is not enter
+    assert ("and press Enter" in _describe_for_approval(typed)) is enter
+
+
 async def test_each_calls_intent_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:
     # KAN-551: the gate judged these words, so the checker sees them, each as one quoted line.
     from types import SimpleNamespace

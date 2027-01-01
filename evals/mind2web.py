@@ -357,25 +357,31 @@ def final_answer(row: dict[str, Any]) -> str | None:
 def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> dict[str, Any]:
     """Write ``<dest>/result.json`` (schema v2) and ``<dest>/trajectory/<n>.png`` from a run's saved steps.
 
-    One entry per step that took a screenshot (``after.png``, else ``before.png``); a step that ran no action gets
-    the action ``(no action)`` so the screenshot keeps its place in the order. Returns counts for the report."""
+    One entry per step, with its screenshot (``after.png``, else ``before.png``) or, when it has neither, a plain grey
+    one; a step that ran no action gets the action ``(no action)``. A run with no picture at all and no private step
+    gets no entries, so it is not graded. Returns counts for the report; ``screenshots`` counts real pictures only."""
     (dest / "trajectory").mkdir(parents=True, exist_ok=True)
     history: list[dict[str, str]] = []
     answer = None
     steps = read_steps(run_dir) if run_dir else []
+    shots: list[Path | None] = []
     for row in steps:
         answer = final_answer(row) or answer
-        index = row.get("step_index")
-        shot = None
-        for name in ("after.png", "before.png"):
-            candidate = (run_dir / f"step_{index}" / name) if run_dir else None
-            if candidate and candidate.is_file():
-                shot = candidate
-                break
-        if shot is None:
-            continue
+        folder = run_dir / f"step_{row.get('step_index')}"
+        shots.append(next((folder / n for n in ("after.png", "before.png") if (folder / n).is_file()), None))
+    keep = any(shots)
+    if not keep and run_dir:
+        from operon.store.private_screens import secret_step_indexes
+
+        keep = bool(secret_step_indexes(run_dir))
+    # KAN-598: a private step's pictures are deleted when the run ends, but its action was still taken, so the grader
+    # must see it. The grader opens one file per step, hence the grey stand-in.
+    for row, shot in zip(steps, shots) if keep else ():
         name = f"{len(history) + 1}.png"
-        shutil.copyfile(shot, dest / "trajectory" / name)
+        if shot:
+            shutil.copyfile(shot, dest / "trajectory" / name)
+        else:
+            (dest / "trajectory" / name).write_bytes(tiny_png())
         actions = step_actions(row)
         history.append({"action": "; ".join(actions) if actions else "(no action)", "screenshot": name})
     # Upstream: start from the task's website, not a search engine. The first screenshot already shows it.
@@ -383,7 +389,7 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
               "website": task["website"], "level": task.get("level"), "reference_length": task.get("reference_length"),
               "action_history": history, "agent_final_answer": answer}
     (dest / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
-    return {"steps": len(steps), "screenshots": len(history)}
+    return {"steps": len(steps), "screenshots": sum(shot is not None for shot in shots)}
 
 
 def stderr_tail(text: str, limit: int = 300, hide: Callable[[str], str] | None = None) -> str:

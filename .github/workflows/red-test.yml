@@ -45,7 +45,8 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" = "workflow_dispatch" ]; then
             pr=${PR_INPUT:-}
-            if ! printf '%s' "$pr" | grep -Eq '^[1-9][0-9]{0,6}$'; then
+            # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+            if ! [[ "$pr" =~ ^[1-9][0-9]{0,6}$ ]]; then
               echo "::error::pr is not a pull request number"
               exit 1
             fi

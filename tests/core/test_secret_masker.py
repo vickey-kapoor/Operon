@@ -476,3 +476,52 @@ def test_masking_with_a_long_value_stays_fast() -> None:
     needles.mask(text)
 
     assert time.process_time() - start < 10
+
+
+ODD_GAPS = ["  ", "\t", "\n", " \r\n ", "\u00a0"]
+
+
+@pytest.mark.parametrize("gap", ODD_GAPS)
+def test_a_secret_with_odd_spacing_is_masked_after_the_spaces_are_joined(vault_dir: Path, gap: str) -> None:
+    from operon.agent.done_check import done_check_prompt
+    from operon.agent.intent_check import build_prompt
+    from operon.agent.structure.runner import _clean
+
+    value = f"correct{gap}horse"
+    vault.set_secret("pw", value)
+    said = f"log in with {value} now"
+    joined = " ".join(said.split())
+
+    texts = [
+        said,
+        joined,
+        urllib.parse.quote(joined),
+        urllib.parse.quote_plus(joined),
+        build_prompt(said, "click", [said]),
+        done_check_prompt("log in", said),
+        _clean(said, 200),
+    ]
+    for text in texts:
+        saved = secret_text.saved_text(text)
+        assert "horse" not in saved and "[secret]" in saved, text
+    assert json.loads(secret_text.saved_json({"said": joined})) == {"said": "log in with [secret] now"}
+
+
+@pytest.mark.parametrize("edge", ["  {}", "{}\n", "\t{} "])
+def test_a_secret_with_outer_spaces_is_masked_where_joining_dropped_them(edge: str) -> None:
+    value = edge.format("zq7Xk9pw")
+
+    assert secret_text.build_needles([value]).mask("zq7Xk9pw") == "[secret]"
+
+
+def test_a_short_joined_form_leaves_ordinary_text_alone() -> None:
+    needles = secret_text.build_needles(["a  b"])
+
+    assert needles.mask("a big a b") == "a big a b"
+    assert needles.mask("x a  b") == "x [secret]"  # as it was stored it is still masked
+
+
+def test_a_secret_with_plain_spacing_gets_no_extra_needles() -> None:
+    value = "correct horse"
+
+    assert list(secret_text._with_joined_spaces([value])) == [value]

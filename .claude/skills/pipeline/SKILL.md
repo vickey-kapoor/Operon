@@ -14,7 +14,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The planning project's memory
   and run-time log do not apply; PR attribution lines follow what the session itself is told.
 
-## Two sessions per job: one builds, a fresh one checks (KAN-658, a trial)
+## Two sessions per job: one builds, a fresh one checks (KAN-658)
 The agent that wrote a change never passes it. This holds for every job, a small fix under the light pipeline too.
 The only exceptions are the builds the planning project ships itself (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects").
 - **The build session (Operon coder)** does steps 1 to 5, opens the PR as a draft, and stops there. It never marks a PR ready, not even
@@ -24,11 +24,12 @@ The only exceptions are the builds the planning project ships itself (`docs/CLAU
   `ready-to-check` on the PR: that is how Operon reviewer finds it (`docs/CLAUDE-CODE-REFERENCE.md`, "The label hands the work over").
 - **The check session (Operon reviewer)** is a new session that did not build the job. It checks the draft against the story, then does
   step 6 and the merge, as `docs/merging.md` says ("Who does it"). A PR that was sent back gets a new check session when it returns.
-- **Problems found** go back to the build session, on the same PR. What the check session finds itself goes in one list in round 1. The check session never pushes a fix. The PR is turned back to a draft before the fix is pushed, or
+- **Problems found** go back to the build session, on the same PR. What the check session finds itself goes in one list in round 1. The check session never pushes a fix. Only wording in the PR description does not go back: the check session corrects that itself (`docs/merging.md`, "Who does it"). The PR is turned back to a draft before the fix is pushed, or
   the gate may merge the fix unseen. The builder looks at that before each push, and turns the PR to a draft itself if it is still ready.
 - **A big or unclear job gets its own planning session first**: it needs more than one PR, or the story leaves a design choice
-  open. That session writes no code. It puts the plan in a Jira comment on the story and stops; the build session starts from it.
-- How the trial is judged: `docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects".
+  open. Operon planning and research decides that, and runs the session before it sends the job to Operon coder. That session writes no code. It puts
+  the plan in a Jira comment on the story and stops; the build session starts from it. A build session that finds the job is bigger than it
+  looked, so big or unclear by this measure, stops and sends it back to planning (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects").
 
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes
@@ -88,14 +89,14 @@ The only exceptions are the builds the planning project ships itself (`docs/CLAU
 - Verifier and Fable are for those PRs: that is the review in the check session. A low-risk or risky PR has no verifier step there. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The auto-merge gate trusts Codex's clean review of the head, not a comment and not the PC verifier's app checks (docs/verifier-app.md).
 - For a needs-vickey PR, start a fresh verifier (any model, `.claude/agents/verifier.md`) that did not write the change. It checks every
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Turn the PR back to a draft and send what it finds to the build session, which
-  gets it fixed (light pipeline too; the check session never writes a fix), then verify again on the new head. The gate does not read this result: it never merges these, and Operon reviewer merges them by hand (`docs/merging.md`).
+  gets it fixed (light pipeline too; the check session never writes a fix, it only corrects wording in the PR description), then verify again on the new head. The gate does not read this result: it never merges these, and Operon reviewer merges them by hand (`docs/merging.md`).
 - Codex review: at most 3 rounds. If problems remain after round 3, park the PR (see below). The Codex review after a Fable
   fix commit (below) does not count toward the 3.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that the first bullet of this step covers, with the verifier above. A plain risky PR merges on Codex's clean review of the head. Operon reviewer merges a needs-vickey PR
   by hand, under the conditions in `docs/merging.md`. Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge". Right before the hand merge,
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run).
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. The build session fixes every note
-  it makes, optional ones too, on a draft again. If Fable passed and the fix only changes wording, a clean Codex review of the new head is enough: no new verifier or Fable run (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed"). If it needs any other new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
+  it makes, optional ones too, on a draft again (the check session corrects wording in the PR description itself). If Fable passed and the fix only changes wording, a clean Codex review of the new head is enough: no new verifier or Fable run (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed"). If it needs any other new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
   review still finds problems, park the PR instead of starting another round.
 - To park a PR: post one comment listing what is left, turn the PR back to a draft and leave the story In Review

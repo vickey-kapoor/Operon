@@ -6,12 +6,17 @@ The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read i
 - **Only Operon reviewer marks a PR ready (KAN-658).** Nothing in GitHub knows if it looked: the gate skips a draft and can merge any
   ready PR. So a builder opens every PR as a draft, and turns one that is ready by mistake back to a draft at once.
 - **Before it marks a PR ready, the reviewer comments one line**: `Checked by Operon reviewer: <full head sha>, round <n>, <k> problems sent back so far`
-  (`k` counts its own, Codex's, the verifier's and Fable's). A new head needs a new look and a new line, except a clean merge of main that the gate
+  (`k` counts its own, Codex's, the verifier's and Fable's, but not wording it corrected itself). If it corrected the description, the comment also says what
+  it changed; a correction made after that comment gets a new one, with the same head and round. A new head needs a new look and a new line, except a clean merge of main that the gate
   made itself (`update-branch`, when GitHub reports a ready PR as behind). All projects post
   from the same GitHub account, so the line is a record, not proof, and it replaces no check below.
 - **Problems go back on a draft.** The reviewer turns the PR back to a draft first, then takes the `ready-to-check` label off and sends the problems. What it finds
   in its own check goes in one list in round 1. It never pushes a fix itself (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects"). The builder checks that it is a draft
   before each push (and turns it back itself if not), or the gate may merge the fix without a second look.
+- **Wording in the description does not go back (KAN-700).** When a problem is only in the wording of the PR description, whoever found it, the
+  reviewer corrects the description itself, and no new round starts. It never writes a claim it has not checked: a fact or source that is missing and that it cannot find
+  goes back to the coder, like every problem in a file and every safety problem. No pass is skipped: if Codex, the verifier or Fable raised it, that one
+  must still pass the head with the corrected description, and the review limits below stay the same.
 
 **When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over
 every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:

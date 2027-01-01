@@ -8,7 +8,28 @@ let question = null;
 let timer = null;
 let shownShot = "";
 
-function say(text) { $("note").textContent = text; }
+// KAN-697: the note is made of parts, so that no press's words hide another's. The next press clears them all.
+let press = 0; // the number of the newest press
+let text = ""; // ordinary words: a refusal of the newest press, a failed look
+let own = null; // the newest press's lost-reply words: they cover only `text`
+let late = []; // what older presses have to say, shown after the newest press's words
+// `own` and `late` hold { words, start }; start marks a "may have started" warning. The words are made at each draw, to name their task once it is not open.
+
+function draw() {
+  const parts = [own ? own.words() : text, ...late.map((entry) => entry.words())];
+  $("note").textContent = [...new Set(parts.filter(Boolean))].join(" ");
+}
+
+function say(words) {
+  text = words;
+  draw();
+}
+
+function lost(mine, entry) {
+  if (mine === press && localStorage.getItem(KEY)) own = entry;
+  else late.push(entry);
+  draw();
+}
 
 function show(id) {
   for (const section of ["pair", "home", "run"]) $(section).hidden = section !== id;
@@ -40,6 +61,13 @@ async function call(path, body) {
   const refusal = new Error(detail || "Request refused");
   refusal.status = response.status;
   refusal.said = said;
+  // KAN-697: the pairing screen shows the server's words first, also when the caller drops the error. Only a
+  // "may have started" warning stays after them.
+  if (response.status === 401 && path !== "/api/pair") {
+    late = [own, ...late].filter((entry) => entry && entry.start);
+    own = null;
+    say(refusal.message);
+  }
   throw refusal;
 }
 
@@ -52,12 +80,26 @@ function noGoodAnswer(error) {
 }
 
 async function attempt(action) {
+  const mine = ++press;
+  own = null;
+  late = [];
+  say("");
   try {
-    say("");
     await action();
   } catch (error) {
-    say(error.message);
+    if (mine === press) say(error.message);
+    else if (!localStorage.getItem(KEY)) return; // the pairing words stay
+    else if (error.late) {
+      late.push(error.late); // a refused older button or Start
+      draw();
+    } else if (!text && !own) say(error.message); // an older read: nothing was sent
   }
+}
+
+// KAN-697: a poll is not a press, so it leaves the lost-reply words up.
+async function poll() {
+  say("");
+  await refresh();
 }
 
 function stopPolling() {
@@ -94,7 +136,9 @@ async function open(id) {
   $("shot").hidden = true;
   $("steps").replaceChildren();
   $("report").textContent = "";
+  $("run-intent").textContent = ""; // KAN-697: the last task's name is not this one's
   show("run");
+  draw(); // a slow good Start opens its task without a press
   await refresh();
 }
 
@@ -109,10 +153,11 @@ async function refresh() {
     if (id !== runId) return;
     render(run);
     await picture(run);
-    if (id === runId && !run.done) timer = setTimeout(() => attempt(refresh), 3000);
+    if (id === runId && !run.done && localStorage.getItem(KEY)) timer = setTimeout(poll, 3000);
   } catch (error) {
-    say(error.message);
-    if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(() => attempt(refresh), 10000);
+    // KAN-697: never over a refusal. Older presses' words do not hide that the open task cannot be read.
+    if (!text) say(error.message);
+    if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(poll, 10000);
   }
 }
 
@@ -177,9 +222,36 @@ function on(id, event, action) {
   });
 }
 
-async function act(path, body) {
-  await call(base() + path, body);
+// KAN-697: with no good answer the press may have gone through. Say so, look again and never send it again.
+// True only after a good answer. The words name their task when it is no longer the open one.
+async function act(path, body, maybe) {
+  const mine = press;
+  const id = runId;
+  const intent = $("run-intent").textContent; // empty when pressed before the task loaded
+  const name = intent.length > 60 ? intent.slice(0, 60) + "..." : intent;
+  try {
+    await call(base() + path, body);
+  } catch (error) {
+    if (!localStorage.getItem(KEY)) {
+      if (error.status === 401) throw error;
+      return false; // unpaired meanwhile: the pairing words stay
+    }
+    if (!noGoodAnswer(error)) {
+      const about = name ? 'About "' + name + '": ' : "About another task: ";
+      error.late = { words: () => (id === runId ? "" : about) + error.message };
+      throw error;
+    }
+    lost(mine, { words: () => {
+      const here = id === runId;
+      const about = here ? "" : name ? ' about "' + name + '"' : " about another task";
+      return "Operon gave no good answer" + about + "; " + maybe
+        + ". Check " + (here ? "the" : "that") + " task before you try again.";
+    } });
+    if (id === runId) await refresh();
+    return false;
+  }
   await refresh();
+  return true;
 }
 
 on("pair-form", "submit", async () => {
@@ -191,12 +263,17 @@ on("pair-form", "submit", async () => {
 on("start-form", "submit", async () => {
   const task = { intent: $("intent").value, permission_mode: $("ask").checked ? "ask" : "risky" };
   if ($("start-url").value) task.start_url = $("start-url").value;
+  const mine = press;
   let run;
   try {
     run = await json("/api/runs", task);
   } catch (error) {
-    if (!noGoodAnswer(error)) throw error;
-    say("Operon didn't answer, and the task may have started. Look for it in the list before you press Start again.");
+    if (!noGoodAnswer(error)) {
+      error.late = { words: () => error.message };
+      throw error;
+    }
+    lost(mine, { start: true, words: () =>
+      "Operon didn't answer, and the task may have started. Look for it in the list before you press Start again." });
     await listRuns().catch(() => {}); // a list that cannot be read keeps the message above
     return;
   }
@@ -204,18 +281,16 @@ on("start-form", "submit", async () => {
   await open(run.run_id);
 });
 on("back", "click", home);
-on("pause", "click", () => act("/pause", {}));
-on("stop", "click", () => act("/stop", {}));
-on("approve", "click", () => act("/approve", { question }));
-on("decline", "click", () => act("/decline", { question }));
-on("end-task", "click", () => act("/end", { question }));
+on("pause", "click", () => act("/pause", {}, "the task may have been paused"));
+on("stop", "click", () => act("/stop", {}, "the task may have been stopped"));
+on("approve", "click", () => act("/approve", { question }, "your yes may have arrived"));
+on("decline", "click", () => act("/decline", { question }, "your no may have arrived"));
+on("end-task", "click", () => act("/end", { question }, "the task may have ended"));
 on("answer-form", "submit", async () => {
-  await act("/answer", { question, text: $("answer").value });
-  $("answer").value = "";
+  if (await act("/answer", { question, text: $("answer").value }, "your answer may have arrived")) $("answer").value = "";
 });
 on("message-form", "submit", async () => {
-  await act("/message", { note: $("message").value });
-  $("message").value = "";
+  if (await act("/message", { note: $("message").value }, "your note may have arrived")) $("message").value = "";
 });
 on("report-button", "click", async () => {
   const report = await json(base() + "/report");

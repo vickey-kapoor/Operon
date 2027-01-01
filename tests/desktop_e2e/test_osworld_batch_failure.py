@@ -163,8 +163,9 @@ def test_a_failed_osworld_batch_says_where_it_stopped(desktop, entry_point, tmp_
     typed = ""
     while time.monotonic() < deadline:
         proc = sh(desktop, f"cat {TYPED_FILE}")
-        if proc.returncode == 0 and proc.stdout.strip():
-            typed = proc.stdout
+        if proc.returncode == 0 and len(proc.stdout) >= 3:
+            time.sleep(0.3)  # a wrongly typed "xyz" would still show
+            typed = sh(desktop, f"cat {TYPED_FILE}").stdout
             break
         time.sleep(0.3)
     assert typed == "abc"  # "xyz" was never typed

@@ -20,7 +20,7 @@ from operon.environments.osworld import _plain_snippet
 from operon.models.common import RunStatus
 from operon.models.policy import ActionType, AgentAction
 
-from .helpers import WHEN_SHOWN_SOURCE, sh
+from .helpers import WHEN_SHOWN_SOURCE, sh, wait_until
 from .test_linux_desktop import call, run_script, say
 
 pytestmark = pytest.mark.desktop_container
@@ -161,7 +161,8 @@ def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_pa
         say("The task is complete."),
     ]
     status, _steps, _client, log = asyncio.run(
-        run_script(desktop, tmp_path, "Scroll down in the window", script, grade=lambda: events(desktop))
+        run_script(desktop, tmp_path, "Scroll down in the window", script,
+                   grade=lambda: settled_events(desktop, 3))
     )
     assert status is RunStatus.SUCCEEDED
     assert log == ["wheel-down"] * 3
@@ -326,10 +327,10 @@ def _drag_script(start: list[int], end: list[int]) -> list[dict]:
     ]
 
 
-def _drag(desktop, tmp_path, start: list[int], end: list[int]) -> list[str]:
+def _drag(desktop, tmp_path, start: list[int], end: list[int], presses: int) -> list[str]:
     _status, _steps, _client, log = asyncio.run(
         run_script(desktop, tmp_path, "Drag in the window", _drag_script(start, end),
-                   grade=lambda: events(desktop))
+                   grade=lambda: settled_events(desktop, presses))
     )
     return log
 
@@ -339,9 +340,9 @@ def test_drag_from_a_flat_area_is_refused_by_the_visual_servo(desktop, window, t
     empty space. Dragging from the flat area logs no press; a drag from the label logs one."""
     points = window("flat")
     end = [points["flat"][0] - 150, points["flat"][1]]
-    assert _drag(desktop, tmp_path / "flat", points["flat"], end) == []
+    assert _drag(desktop, tmp_path / "flat", points["flat"], end, 0) == []
     sh(desktop, f"rm -f {EVENT_LOG}")
-    assert _drag(desktop, tmp_path / "label", points["label"], end) == ["press"]
+    assert _drag(desktop, tmp_path / "label", points["label"], end, 1) == ["press"]
 
 
 def test_less_than_arrives_intact_on_linux_desktop(desktop, window, tmp_path):
@@ -351,9 +352,13 @@ def test_less_than_arrives_intact_on_linux_desktop(desktop, window, tmp_path):
         call("type_text_at", **grid(points["entry"]), text=text, press_enter=True),
         say("The task is complete."),
     ]
+    def log_line() -> str:
+        wait_until(lambda: sh(desktop, f"cat {EVENT_LOG}").stdout.endswith("\n"), WAIT_LIMIT_S)
+        return sh(desktop, f"cat {EVENT_LOG}").stdout
+
     status, _steps, _client, typed = asyncio.run(
         run_script(desktop, tmp_path, "Type the text exactly", script,
-                   grade=lambda: sh(desktop, f"cat {EVENT_LOG}").stdout)
+                   grade=log_line)
     )
     assert status is RunStatus.SUCCEEDED
     assert typed == text + "\n"

@@ -54,8 +54,9 @@ entry.pack(fill="both", expand=True)
 
 
 def on_return(_event):
-    with open("/tmp/kan290_typed.txt", "w", encoding="utf-8") as handle:
+    with open("/tmp/kan290_typed.txt.tmp", "w", encoding="utf-8") as handle:
         handle.write(entry.get())
+    os.replace("/tmp/kan290_typed.txt.tmp", "/tmp/kan290_typed.txt")
 
 
 entry.bind("<Return>", on_return)

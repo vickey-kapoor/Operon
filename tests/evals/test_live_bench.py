@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import json
+import shutil
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -12,6 +15,7 @@ import pytest
 
 from evals import live_bench
 from evals.desktop_tasks import DESKTOP_TASKS
+from evals.leaderboard.season import SeasonRun
 from evals.live_bench import (
     Verdict,
     classify,
@@ -1203,3 +1207,56 @@ async def test_tasks_refuse_a_server_that_asks_before_named_risks(tmp_path, monk
     args = live_bench.build_parser(suite, mode).parse_args(["--out-dir", str(tmp_path), "--json"])
     with pytest.raises(SystemExit, match="OPERON_BENCHMARK=on"):
         await live_bench.run_bench(args, judge=None)
+
+
+def kan_685_bench(tmp_path: Path, monkeypatch, *flags: str) -> argparse.Namespace:
+    """A two-task season run against a stand-in server; the second task is held out."""
+    working, held = select_tasks("smoke", None, None)[:2]
+    season_run = SeasonRun(season=1, suite="smoke", season_hash="0" * 64, working=[working], held_out=[("held-1", held)])
+    monkeypatch.setattr(live_bench, "season_for", lambda args: season_run)
+
+    async def fake_run_task(client, task, judge, **kwargs):
+        return _costly(task.name, 0.5)
+
+    monkeypatch.setattr(live_bench, "run_task", fake_run_task)
+    real_client = httpx.AsyncClient
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off", "lessons": "off", "stuck_model": "off", "wait_before_giving_up": "off", "trust_categories": "off", "fresh_look": "watch"}))
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    return live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), *flags])
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+@pytest.mark.parametrize("when", ['"complete": false', '"complete": true'])
+async def test_kan_685_a_live_report_that_cannot_be_saved_is_printed(tmp_path, monkeypatch, capsys, flags, when) -> None:
+    args = kan_685_bench(tmp_path, monkeypatch, *flags)
+    working, held = (t.name for t in select_tasks("smoke", None, None)[:2])
+    real = Path.write_text
+
+    def full_disk(self, text, *args_, **kwargs):
+        if self.name.endswith(".tmp") and when in text:
+            real(self, text[: len(text) // 2], *args_, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args_, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        await live_bench.run_bench(args, judge=None)
+    seen = capsys.readouterr()
+    assert "::error::the report could not be saved" in seen.err
+    assert working in seen.out and held not in seen.out + seen.err
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+async def test_kan_685_screens_that_cannot_be_copied_never_stop_the_table(tmp_path, monkeypatch, capsys) -> None:
+    args = kan_685_bench(tmp_path, monkeypatch, "--keep-screens")
+
+    def full(*args_, **kwargs):
+        raise shutil.Error([("a", "b", "No space left on device")])
+
+    monkeypatch.setattr(live_bench, "save_final_screens", full)
+    monkeypatch.setattr(live_bench, "save_recordings", full)
+    assert await live_bench.run_bench(args, judge=None) == 0
+    seen = capsys.readouterr()
+    assert "saved " in seen.out
+    assert "the screens were not all copied" in seen.err and "the recordings were not all saved" in seen.err

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import fnmatch
 import json
 import math
 import os
@@ -817,25 +818,59 @@ def _clean(text: str) -> str:
 
 # Pictures, videos and packed files are left as they are: the VM they show never holds a key.
 NOT_TEXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".ods", ".zip")
+REPORTS = ("sanity-*.json", "runroom-*.json", "result.json")  # printed when scrub had to delete one
+
+
+def without_keys(data: bytes) -> bytes:
+    """``data`` with every model key replaced, by its value (where this process holds it) and by its shape."""
+    for name in KEY_NAMES:
+        if os.environ.get(name):
+            data = data.replace(os.environ[name].encode(), b"[key]")
+    return re.sub(KEY_RE.pattern.encode(), b"[key]", data)
+
+
+def print_report(path: Path, clean: bytes) -> None:
+    """A report that had to be deleted, on one line of the log (KAN-685)."""
+    text = clean.decode("utf-8", "replace")
+    try:
+        text = json.dumps(json.loads(text), separators=(",", ":"))
+    except ValueError:
+        text = " ".join(text.split())
+    print(f"::warning::{path.name} could not be saved without its keys, so its content was deleted; it follows",
+          flush=True)
+    print(text, flush=True)
 
 
 def scrub(folder: Path) -> int:
-    """Take every model key out of the text files under ``folder``, by its value (where this process holds it) and by
-    its shape; returns how many files changed. The repository is public, so run it before an upload. A file that cannot
-    be read or written raises: then nothing is uploaded."""
-    values = [os.environ[name].encode() for name in KEY_NAMES if os.environ.get(name)]
-    shape, changed = re.compile(KEY_RE.pattern.encode()), 0
-    for path in folder.rglob("*"):
-        if path.is_symlink() or not path.is_file() or path.suffix.lower() in NOT_TEXT:
-            continue
-        data = path.read_bytes()
-        clean = data
-        for value in values:
-            clean = clean.replace(value, b"[key]")
-        clean = shape.sub(b"[key]", clean)
-        if clean != data:
-            path.write_bytes(clean)
+    """Take every model key out of the text files under ``folder``; returns how many files changed. The repository is
+    public, so run it before an upload. A file that cannot be written is deleted, and a deleted report is printed; a
+    ``sanity-*.json`` report is left empty, so ``spent_before`` refuses to count it as nothing. One bad file does not
+    stop the others; the first OSError is raised at the end, and then nothing is uploaded."""
+    changed, failed = 0, None
+    for path in list(folder.rglob("*")):  # a list: files are replaced while walking
+        try:
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() in NOT_TEXT:
+                continue
+            data = path.read_bytes()
+            clean = without_keys(data)
+            if clean == data:
+                continue
+            try:
+                sanity_app.write_clean(path, clean)
+            except OSError:
+                if not path.exists() and any(fnmatch.fnmatch(path.name, name) for name in REPORTS):
+                    print_report(path, clean)
+                    if fnmatch.fnmatch(path.name, "sanity-*.json"):
+                        try:
+                            path.touch()  # KAN-685: the delete made room; the next model must not start
+                        except OSError:
+                            print(f"::error::the cost in {path.name} is not counted against the shared cap", flush=True)
+                raise
             changed += 1
+        except OSError as exc:
+            failed = failed or exc
+    if failed:
+        raise failed
     return changed
 
 

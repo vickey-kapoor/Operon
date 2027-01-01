@@ -139,6 +139,7 @@ printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
   "api repos/"*) printf '%s\\n' "$STUB_MAIN_SHA" ;;
   "issue list"*) printf '%s' "$STUB_OPEN" ;;
+  "label create"*) exit "${STUB_LABEL_RC:-0}" ;;
 esac
 """
 
@@ -294,6 +295,92 @@ def test_the_free_score_comment_step_posts_only_for_a_change(tmp_path: Path) -> 
         calls = log.read_text(encoding="utf-8").splitlines()
         assert any(c.startswith("issue comment 9") for c in calls) is posts, (verdict, calls)
         assert any(c.startswith("issue create") for c in calls) is posts, (verdict, calls)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("found_at", "list_fails", "looks", "found"),
+    [(1, False, 1, True), (3, False, 3, True), (0, False, 3, False), (0, True, 3, False), (2, True, 2, True)],
+    ids=["look-1", "look-3", "never", "list-fails", "list-fails-once"],
+)
+def test_a_lost_reply_to_the_free_score_issue_is_looked_for_and_never_created_twice(
+    tmp_path: Path, found_at: int, list_fails: bool, looks: int, found: bool
+) -> None:
+    """KAN-678: `gh issue create` can fail after GitHub made the issue."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    step = next(s for s in FREE_STEPS if "gh issue comment" in s.get("run", ""))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "free").mkdir()
+    (tmp_path / "free" / "free-score.json").write_text('{"verdict": "worse"}', encoding="utf-8")
+    (tmp_path / "free" / "line.txt").write_text("Free score: x\n", encoding="utf-8")
+    # The REST list runs through the step's own --jq filter, with a pull request first. `gh issue list` stays empty,
+    # as a lagging search would. A failing list still prints a number, which is no answer.
+    lost = (
+        'case "$1 $2" in\n'
+        '  "issue create") exit 1 ;;\n'
+        '  "api repos/o/r/issues?labels=free-score&state=open&per_page=100")\n'
+        '    look=$(grep -c "^api repos/o/r/issues?" "$STUB_LOG")\n'
+        '    rc=0; issues=\'{"number": 7, "pull_request": {"url": "x"}}\'\n'
+        '    if [ "$STUB_LIST_FAILS" = 1 ] && [ "$look" != "$STUB_FOUND_AT" ]; then\n'
+        '      rc=1; issues=\'{"number": 8}\'\n'
+        '    elif [ "$STUB_FOUND_AT" != 0 ] && [ "$look" -ge "$STUB_FOUND_AT" ]; then\n'
+        '      issues="$issues, {\\"number\\": 9}"\n'
+        '    fi\n'
+        '    [ "$3" = --jq ] || exit 2\n'
+        '    printf \'[%s]\' "$issues" | jq -r "$4"\n'
+        '    exit "$rc" ;;\n'
+        "esac\n"
+    )
+    gh = STUB_GH.replace('case "$*" in', lost + 'case "$*" in')
+    for name, body in (("gh", gh), ("sleep", '#!/bin/sh\necho "$@" >> "$STUB_SLEEPS"\n')):
+        (tmp_path / "bin" / name).write_text(body, encoding="utf-8")
+        (tmp_path / "bin" / name).chmod(0o755)
+    log = tmp_path / "gh.log"
+    sleeps = tmp_path / "sleeps.log"
+    sleeps.write_text("", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log),
+           "STUB_SLEEPS": str(sleeps), "STUB_OPEN": "", "STUB_MAIN_SHA": "", "STUB_FOUND_AT": str(found_at),
+           "STUB_LIST_FAILS": "1" if list_fails else "0", "REPO": "o/r", "RUNNER_TEMP": str(tmp_path),
+           "RUN_URL": "https://example.invalid/run/1"}
+    done = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=False, timeout=30,
+                          capture_output=True, text=True)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert sum(c.startswith("issue create") for c in calls) == 1
+    assert sum(c.startswith("issue list") for c in calls) == 1  # only the look-up before the create
+    assert sum(c.startswith("api repos/o/r/issues?") for c in calls) == looks
+    assert sleeps.read_text(encoding="utf-8").splitlines() == ["5"] * (looks - 1)
+    assert [c.split()[2] for c in calls if c.startswith("issue comment")] == (["9"] if found else [])
+    assert done.returncode == (0 if found else 1), done.stderr
+    assert "::warning::" in done.stdout
+
+
+@needs_bash
+def test_a_lost_label_reply_does_not_skip_the_issue_or_the_comment(tmp_path: Path) -> None:
+    """KAN-678: `gh label create` can fail; the failure issue and the night's comment still go out."""
+    calls = _run_report(tmp_path / "report", "success failure", main_sha="abc123", STUB_LABEL_RC="1")
+    assert any(c.startswith("label create nightly-failure") for c in calls)
+    assert sum(c.startswith("issue create") for c in calls) == 1, calls
+
+    step = next(s for s in FREE_STEPS if "gh issue comment" in s.get("run", ""))
+    work = tmp_path / "free-step"
+    (work / "bin").mkdir(parents=True)
+    gh = work / "bin" / "gh"
+    gh.write_text(STUB_GH + 'case "$1 $2" in "issue create") echo https://github.com/o/r/issues/9 ;; esac\n', encoding="utf-8")
+    gh.chmod(0o755)
+    (work / "free").mkdir()
+    (work / "free" / "free-score.json").write_text('{"verdict": "worse"}', encoding="utf-8")
+    (work / "free" / "line.txt").write_text("Free score: x\n", encoding="utf-8")
+    log = work / "gh.log"
+    log.write_text("", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{work / 'bin'}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log), "STUB_OPEN": "",
+           "STUB_MAIN_SHA": "", "STUB_LABEL_RC": "1", "REPO": "o/r", "RUN_URL": "https://example.invalid/run/1",
+           "RUNNER_TEMP": str(work)}
+    subprocess.run(["bash", "-c", step["run"]], cwd=work, env=env, check=True, timeout=30)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any(c.startswith("label create free-score") for c in calls)
+    assert any(c.startswith("issue create") for c in calls), calls
+    assert any(c.startswith("issue comment 9") for c in calls), calls
 
 
 def test_the_type_check_job_also_checks_windows_code() -> None:

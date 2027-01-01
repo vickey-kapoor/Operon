@@ -1236,8 +1236,44 @@ STOPPED_NOTE = "now_running.json"
 def write_atomically(path: Path, text: str) -> None:
     """``text`` as ``path``, whole or not at all: a kill in the middle leaves the file as it was."""
     partial = path.with_name(f".{path.name}.tmp")
-    partial.write_text(text, encoding="utf-8")
-    os.replace(partial, path)
+    try:
+        partial.write_text(text, encoding="utf-8")
+        os.replace(partial, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def shown_if_unsaved(show: Callable[[], None]) -> Iterator[None]:
+    """A report that cannot be saved (a full disk) is said, ``show()`` prints what was paid for, and the error goes
+    on (KAN-685)."""
+    try:
+        yield
+    except OSError as exc:
+        print(f"::error::the report could not be saved ({type(exc).__name__}: {exc.strerror}); what it held follows",
+              flush=True)
+        show()
+        raise
+
+
+# What a result row may put in a public log: no free text, as an error or a reason could hold a secret.
+PRINTED_KEYS = ("id", "task_id", "domain", "level", "task_type", "run_id", "status", "run_status", "failure_cause",
+                "passed", "score", "ungraded", "cut_off", "cost_usd", "seconds", "steps", "usage")
+
+
+def print_saved(results: list[dict[str, Any]], summary: dict[str, Any]) -> None:
+    """The scores and costs of a report that could not be saved, as one line of JSON (KAN-685)."""
+    if not results:
+        return
+    rows = []
+    for result in results:
+        row = {key: result[key] for key in PRINTED_KEYS if key in result}
+        if isinstance(checks := result.get("app_checks"), dict):
+            row["app_checks"] = {name: value.get("ok") for name, value in checks.items() if isinstance(value, dict)}
+        rows.append(row)
+    print(json.dumps({"summary": summary, "results": rows}, separators=(",", ":")), flush=True)
 
 
 def stopped_row(runs_root: str, new: list[str], row: dict[str, Any], seconds: int,
@@ -1646,11 +1682,11 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)  # before the machine: a bad --out starts none (KAN-685)
     env = env_factory()
     results: list[dict[str, Any]] = []
     spent = 0.0
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     target = out / f"{spec.prog}-{time.strftime('%Y%m%dT%H%M%S')}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # the dashboard's run stamp (UTC)
 
@@ -1720,18 +1756,23 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                 charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
-            save()  # after every task: a later failure or Ctrl+C must not lose finished scores
             label = ("ERROR" if result.get("status") == "error" else "TIMEOUT" if result.get("status") == "timed_out"
                      else "PASS" if result["passed"] else "fail")
-            print(f"{label} {task['domain']} {task['id'][:8]} {cost_text(result)} {result['seconds']}s")
+            print(f"{label} {task['domain']} {task['id'][:8]} {cost_text(result)} {result['seconds']}s", flush=True)
+            save()  # after every task: a later failure or Ctrl+C must not lose finished scores
         finished = True
     finally:
-        save(complete=finished, ended=True)
-        if after_run:
-            after_run(results, out, git_sha)
-        close = getattr(env, "close", None)
-        if close:
-            close()
+        try:
+            with shown_if_unsaved(lambda: print_saved(results, summarize(results))):
+                save(complete=finished, ended=True)
+        finally:
+            try:
+                if after_run:
+                    after_run(results, out, git_sha)
+            finally:
+                close = getattr(env, "close", None)
+                if close:
+                    close()
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     if fail_without_score and no_score(results):
         print(f"::error::{no_score_line(results)}")

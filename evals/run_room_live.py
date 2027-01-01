@@ -16,6 +16,7 @@ stops if every model failed both tasks. Paid: each run needs Vickey's OK and her
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -94,8 +95,13 @@ def write_turn(out: Path, row: dict[str, Any]) -> None:
     folder = turn_folder(out, row["task"], row["model"])
     folder.mkdir(parents=True, exist_ok=True)
     partial = folder / f".{RESULT}.part"
-    partial.write_text(json.dumps(row, indent=1), encoding="utf-8")
-    os.replace(partial, folder / RESULT)
+    try:
+        partial.write_text(json.dumps(row, indent=1), encoding="utf-8")
+        os.replace(partial, folder / RESULT)
+    except OSError:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+        raise
 
 
 def result_row(task: str, model: str, *, page: str, verdict: str, page_reason: str = "", model_reason: str = "",
@@ -324,10 +330,10 @@ def drive(task: str, model: str, folder: Path, *, urls: dict[str, str], site: An
                     print(f"::warning::no video of {task} with {model}: {exc}", flush=True)
                 browser.close()
     finally:
-        sanity_app.stop_server(server)
-        said = sanity_app.scrub(log.read_text(encoding="utf-8", errors="replace"),
-                                [env.get(name, "") for name in sanity_app.KEY_NAMES])
-        log.write_text(said, encoding="utf-8")
+        try:
+            sanity_app.stop_server(server)
+        finally:
+            sanity_app.clean_log(log, [env.get(name, "") for name in sanity_app.KEY_NAMES])
     return {"person": person}
 
 
@@ -446,7 +452,13 @@ def run_turn(out: Path, task: str, model: str, cap: float, *, stub: bool = False
     row |= {"started_at": begun["started_at"], "seconds": round(time.monotonic() - clock), **extra}
     if stand_in and stand_in.failed:
         row |= {"page": "fail", "page_reason": f"the stand-in model failed: {stand_in.failed}"}
-    write_turn(out, row)
+    try:
+        write_turn(out, row)
+    except OSError as exc:  # KAN-685: a paid result is printed; the "started" record still counts the turn
+        print(f"::error::the result of {task} with {model} could not be saved ({type(exc).__name__}); it follows",
+              flush=True)
+        print(sanity.without_keys(json.dumps(row).encode()).decode(), flush=True)
+        raise
     return row
 
 

@@ -200,8 +200,7 @@ def sync_confluence(day: str, section_html: str, base: str, page_id: str, email:
             _http(url, data=json.dumps(payload).encode(), headers=headers, method="PUT", tries=1)
             break
         except Exception as exc:
-            if attempt < 2:
-                time.sleep(10 * (attempt + 1))
+            time.sleep(10 * (attempt + 1))  # the last look waits too: the page may be saved a moment later
             try:
                 page, body = read()
             except Exception as unread:

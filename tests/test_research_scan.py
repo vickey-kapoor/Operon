@@ -63,7 +63,12 @@ class FakePage:
     def __init__(self, monkeypatch, *puts: str) -> None:
         self.version, self.body, self.sent, self.puts = 1, "<p>intro</p>", [], list(puts)
         monkeypatch.setattr(scan.urllib.request, "urlopen", self.urlopen)
-        monkeypatch.setattr(scan.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(scan.time, "sleep", self.sleep)
+        self.late: str | None = None
+
+    def sleep(self, _s) -> None:
+        if self.late:
+            self.version, self.body, self.late = self.version + 1, self.late, None
 
     def urlopen(self, req, timeout):
         if req.get_method() == "GET":
@@ -79,6 +84,9 @@ class FakePage:
             raise TimeoutError("lost")
         if payload["version"]["number"] != self.version + 1:
             raise urllib.error.HTTPError(req.full_url, 409, "conflict", {}, None)
+        if how == "lost, saved a moment later":
+            self.late = payload["body"]["storage"]["value"]
+            raise TimeoutError("lost")
         self.version, self.body = self.version + 1, payload["body"]["storage"]["value"]
         if how == "saved, reply lost":
             raise TimeoutError("lost")
@@ -99,6 +107,12 @@ def test_a_write_lost_before_saving_is_rebuilt_from_the_page_as_it_is_now(monkey
     page = FakePage(monkeypatch, "lost after an edit")
     assert sync() is True
     assert page.sent == [2, 3] and "<p>theirs</p>" in page.body and page.body.count("Weekly scan 2026-11-14") == 1
+
+
+def test_the_look_after_the_last_write_waits_for_a_late_save(monkeypatch):
+    page = FakePage(monkeypatch, "refused", "refused", "lost, saved a moment later")
+    assert sync() is True
+    assert page.sent == [2, 2, 2] and page.body.count("Weekly scan 2026-11-14") == 1
 
 
 def test_three_refused_writes_raise_the_writes_own_error(monkeypatch):

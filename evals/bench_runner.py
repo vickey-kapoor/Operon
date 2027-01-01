@@ -929,6 +929,49 @@ def _rounded(usage: dict[str, Any]) -> dict[str, Any]:
     return usage
 
 
+def add_answered(into: dict[str, int], value: Any) -> dict[str, int]:
+    """Add an ``answered_by`` (model id to the requests it answered in place of the model asked, KAN-708) to ``into``.
+    ``value`` is data: plain model ids (capped in count, the rest "other") and counts from 1."""
+    for name, count in (value.items() if isinstance(value, dict) else ()):
+        if (number := _amount(count)) is None or number < 1:
+            continue
+        key = _model_key(name)
+        if key not in into and len(into) >= MAX_USAGE_MODELS:
+            key = "other"
+        into[key] = into.get(key, 0) + int(number)
+    return into
+
+
+def answered_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """``answered_by`` and ``tasks_with_other_model`` over the rows that have one; empty when none does."""
+    total: dict[str, int] = {}
+    tasks = 0
+    for result in results:
+        usage = result.get("usage")
+        if found := add_answered({}, usage.get("answered_by") if isinstance(usage, dict) else None):
+            add_answered(total, found)
+            tasks += 1
+    return {"answered_by": total, "tasks_with_other_model": tasks} if total else {}
+
+
+def answered_names(found: dict[str, Any]) -> str:
+    return " and ".join(MODEL_LABELS.get(model, model) for model in found["answered_by"])
+
+
+def answered_suffix(found: dict[str, Any]) -> str:
+    """What a report's label adds for a summary's ``answered_by``; "" without one."""
+    return f" · some calls answered by {answered_names(found)}" if found.get("answered_by") else ""
+
+
+def answered_words(found: dict[str, Any], asked: str) -> str:
+    """The sentence for a summary's ``answered_by``; "" when every call was answered by the model asked."""
+    if not found.get("answered_by"):
+        return ""
+    calls, tasks = sum(found["answered_by"].values()), found["tasks_with_other_model"]
+    return (f"{calls} model call{'' if calls == 1 else 's'} in {tasks} task{'' if tasks == 1 else 's'} "
+            f"{'was' if calls == 1 else 'were'} answered by {answered_names(found)}, not by {asked}")
+
+
 def clean_usage(value: Any) -> dict[str, Any] | None:
     """A task's ``usage`` read from a report, which is data from an artifact: known keys, finite non-negative numbers,
     plain model ids (capped in count) and the fixed kinds. None when it is not one. A clean value stays the same."""
@@ -942,6 +985,8 @@ def clean_usage(value: Any) -> dict[str, Any] | None:
             if (bucket := _clean_bucket(row)) is not None:
                 key = _model_key(name) if group == "by_model" else name if name in USAGE_KINDS else "other"
                 _add_to(usage[group], key, bucket)
+    if answered := add_answered({}, value.get("answered_by")):
+        usage["answered_by"] = answered
     return _rounded(usage)
 
 
@@ -952,7 +997,9 @@ def merge_usage(usages: list[dict[str, Any] | None]) -> dict[str, Any] | None:
         return None
     total = _new_usage()
     for usage in known:
-        _add_bucket(total, {k: v for k, v in usage.items() if k not in ("by_model", "by_kind")})
+        _add_bucket(total, {k: v for k, v in usage.items() if k not in ("by_model", "by_kind", "answered_by")})
+        if "answered_by" in usage:
+            add_answered(total.setdefault("answered_by", {}), usage["answered_by"])
         for group in ("by_model", "by_kind"):
             for name, bucket in usage[group].items():
                 _add_to(total[group], name, bucket)
@@ -1001,13 +1048,16 @@ def _add_call(usage: dict[str, Any], kind: str, payload: Any) -> None:
     _add_bucket(usage, bucket)
     _add_to(usage["by_model"], model, bucket)
     _add_to(usage["by_kind"], kind, bucket)
+    if answered := add_answered({}, payload.get("answered_by")):
+        add_answered(usage.setdefault("answered_by", {}), answered)
 
 
 def call_usage(record: Any) -> dict[str, Any]:
     """The ``usage`` of one acting step from its usage record, for a runner with no run folder (grounding).
     A step with no record counts as one call, with its tokens, cost and request count unknown."""
     usage = _new_usage()
-    fields = ("model", "estimated_cost_usd", "request_count", "lost_calls", *USAGE_TOKEN_SOURCES.values())
+    fields = ("model", "estimated_cost_usd", "request_count", "lost_calls", "answered_by",
+              *USAGE_TOKEN_SOURCES.values())
     _add_call(usage, "acting", {k: getattr(record, k, None) for k in fields})
     return _rounded(usage)
 
@@ -1379,7 +1429,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files", 0) for r in results),
-            **lost_summary(results), **unpriced_summary(results),
+            **lost_summary(results), **unpriced_summary(results), **answered_summary(results),
             "by_domain": {d: f"{p}/{t}" for d, (p, t) in sorted(by_domain.items())}}
 
 
@@ -1755,7 +1805,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")
                   + (" · exact task" if exact_task else "")
                   + (" · done proof" if done_proof else "")
-                  + (" · done check" if done_check else ""),
+                  + (" · done check" if done_check else "")
+                  + answered_suffix(answered_summary(results)),
                   "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
                   "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped,
@@ -1815,6 +1866,9 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                 if close:
                     close()
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
+    asked = MODEL_LABELS.get(args.model) or model_id or args.model or "Gemini"
+    if said := answered_words(answered_summary(results), asked):
+        print(f"::warning::{said}")
     if fail_without_score and no_score(results):
         print(f"::error::{no_score_line(results)}")
         return 1

@@ -187,6 +187,16 @@ def hotkey_keys(
     return split_parts(key)
 
 
+def presses_enter(key: str | None) -> bool:
+    """True when ``key`` presses Enter, in any spelling the executors know, alone or in a chord."""
+    return "enter" in hotkey_keys(key or "")
+
+
+def text_presses_enter(text: str | None) -> bool:
+    """True when typed ``text`` holds a line break, which the executors type as Enter."""
+    return "\n" in (text or "") or "\r" in (text or "")
+
+
 # Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
 # browser, Operon's own window). Each is a chord of canonical key names, modifiers first as people
 # write it, matched against the keys of a hotkey however they are spelled or ordered (alt, altleft,

@@ -60,6 +60,7 @@ from evals.bench_runner import (
     BenchSpec,
     add_list_flag,
     add_run_flags,
+    answered_suffix,
     check_model_flags,
     clean_fresh_look,
     clean_lost,
@@ -934,7 +935,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "fresh_look": bench_runner.SHARED_SETTINGS["OPERON_FRESH_LOOK"],
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "password_line": not args.demo and bool(SPEC.client_password),  # a demo asks no model
-        "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
+        "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else "") + answered_suffix(summary),
         "summary": summary, "results": rows,
         "prices": run_prices(rows, started_at),
         "tasks_planned": planned, "suite_size": suite_size, "complete": complete,

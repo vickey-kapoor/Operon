@@ -384,7 +384,9 @@ def _run_folders(host: dict, settings: dict, steps: list[dict]) -> dict[str, str
     cwd = pure(host.get("cwd") or home)
 
     def setting(name: str) -> PurePath | None:
-        return cwd / settings[name] if settings.get(name) else None
+        value = pure(settings[name]) if settings.get(name) else None
+        # A "~" stays as written: the guard expands it for some of its checks and not for others.
+        return value if value is None or value.parts[:1] == ("~",) else cwd / value
 
     run = next((folder.parent for step in steps if step.get("before_artifact_path")
                 for folder in (cwd / step["before_artifact_path"]).parents if folder.name.startswith("step_")), None)
@@ -1340,13 +1342,18 @@ def recorded_path_rules(host: dict | None, work_folder: str | None = None):
             return resolved(pure(str(path))) if _WINDOWS_PATH.match(str(path)) else path
         return path if path.drive else pure(path.as_posix())
 
+    def under(path: PurePath, root: PurePath) -> bool:
+        return as_recorded(root) in (as_recorded(path), *as_recorded(path).parents)
+
     def same_path(first: PurePath, second: PurePath) -> bool:
-        return as_recorded(first) == as_recorded(second)
+        one, other = as_recorded(first), as_recorded(second)
+        # A Mac's disk (its homes are in /Users) finds a folder in any case, which the real guard asks the disk.
+        return one == other or (home.parts[:2] == ("/", "Users") and str(one).casefold() == str(other).casefold())
 
     def inside(path: PurePath, root: PurePath) -> bool:
         return any(same_path(part, root) for part in (path, *path.parents))
 
-    operon_folders = [folder(name).resolve() for name in
+    operon_folders = [folder(name).expanduser().resolve() for name in
                       ("config", "runtime", "runs", "browser_artifacts", "desktop_artifacts", "har") if name in folders]
     stand_ins: dict[str, Any] = {
         "Path": recorded_path,
@@ -1355,7 +1362,7 @@ def recorded_path_rules(host: dict | None, work_folder: str | None = None):
         "limit_folder": limit_folder,
         "same_path": same_path,
         "inside": inside,
-        "_under": inside,
+        "_under": under,
         "operon_folders": lambda: operon_folders,
         "browser_profile_dir": lambda: folder("runtime") / "browser-profile",
         "remote_access_file": lambda: folder("runtime") / "remote-access.json",

@@ -770,6 +770,23 @@ def test_operons_own_places_on_the_runs_computer_stay_closed(tmp_path, system):
         assert blocked(_on(system, "~/.operon/operon.env")) and not blocked(_on(system, "~/conf/new.txt"))
 
 
+@pytest.mark.parametrize(("home", "other_case_refused"), [("/Users/alice", True), ("/home/alice", False)])
+def test_a_macs_folders_are_matched_in_any_case(tmp_path, home, other_case_refused):
+    """KAN-707: also a folder setting written with "~", which the real guard expands."""
+    from operon.agent.policy.file_guard import blocked_file_path
+
+    def blocked(path: str) -> bool:
+        action = AgentAction.model_validate(_tool("write_file", path=path, content="milk"))
+        return blocked_file_path(action, intent="task", run_dir=tmp_path) is not None
+
+    host = {"os": "posix", "home": home, "cwd": "/srv/operon"}
+    host["folders"] = rp._run_folders(host, {"OPERON_BROWSER_HAR_DIR": "~/har"}, [])
+    with rp.loop_environment({"OPERON_ALLOWED_FILE_ROOTS": home}), rp.recorded_path_rules(host):
+        assert blocked(f"{home}/har/x/a.txt") and not blocked(f"{home}/hare/a.txt")
+        assert blocked(f"{home}/HAR/x/a.txt") is other_case_refused
+        assert blocked(f"{home.upper()}/a.txt")  # an allowed folder opens as written only, as in the real run
+
+
 @pytest.mark.parametrize(("settings", "run", "runtime", "runs"), [
     pytest.param({}, "@/.var/runs/abc", "@/.var", "@/.var/runs", id="from_the_run_folder"),
     pytest.param({"code_commit": "abc"}, "@/../repo/.var/runs/abc", "@/../repo/.var", "@/../repo/.var/runs",

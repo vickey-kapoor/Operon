@@ -156,14 +156,14 @@ def insert_section(doc: str, section: str) -> str:
     return f"{head}{HEADING}\n\n{section}\n{tail.lstrip()}"
 
 
-def _http(url: str, *, data: bytes | None = None, headers: dict | None = None, method: str | None = None) -> str:
+def _http(url: str, *, data: bytes | None = None, headers: dict | None = None, method: str | None = None, tries: int = 3) -> str:
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-    for attempt in range(3):
+    for attempt in range(tries):
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return resp.read().decode("utf-8")
         except Exception:
-            if attempt == 2:
+            if attempt == tries - 1:
                 raise
             time.sleep(10 * (attempt + 1))
     raise RuntimeError("unreachable")
@@ -178,19 +178,38 @@ def sync_confluence(day: str, section_html: str, base: str, page_id: str, email:
     auth = base64.b64encode(f"{email}:{token}".encode()).decode()
     headers = {"Authorization": f"Basic {auth}", "Content-Type": "application/json"}
     url = f"{base}/rest/api/content/{page_id}"
-    page = json.loads(_http(f"{url}?expand=body.storage,version", headers=headers))
-    body = page["body"]["storage"]["value"]
+
+    def read() -> tuple[dict, str]:
+        page = json.loads(_http(f"{url}?expand=body.storage,version", headers=headers))
+        return page, page["body"]["storage"]["value"]
+
+    page, body = read()
     if f"Weekly scan {day}" in body:
         return False
-    marker = re.search(rf"<h2[^>]*>{re.escape(CONFLUENCE_HEADING)}</h2>", body)
-    body = body[: marker.end()] + section_html + body[marker.end() :] if marker else body + section_html
-    payload = {
-        "version": {"number": page["version"]["number"] + 1, "message": f"Weekly scan {day}"},
-        "title": page["title"],
-        "type": "page",
-        "body": {"storage": {"value": body, "representation": "storage"}},
-    }
-    _http(url, data=json.dumps(payload).encode(), headers=headers, method="PUT")
+    for attempt in range(3):
+        marker = re.search(rf"<h2[^>]*>{re.escape(CONFLUENCE_HEADING)}</h2>", body)
+        body = body[: marker.end()] + section_html + body[marker.end() :] if marker else body + section_html
+        payload = {
+            "version": {"number": page["version"]["number"] + 1, "message": f"Weekly scan {day}"},
+            "title": page["title"],
+            "type": "page",
+            "body": {"storage": {"value": body, "representation": "storage"}},
+        }
+        try:
+            # KAN-699: sent once. A lost reply may mean it was saved, so read the page before writing again.
+            _http(url, data=json.dumps(payload).encode(), headers=headers, method="PUT", tries=1)
+            break
+        except Exception as exc:
+            if attempt < 2:
+                time.sleep(10 * (attempt + 1))
+            try:
+                page, body = read()
+            except Exception as unread:
+                raise exc from unread
+            if f"Weekly scan {day}" in body:
+                break
+            if attempt == 2:
+                raise
     return True
 
 

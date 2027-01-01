@@ -303,6 +303,7 @@ function scoreOf(run) {
     if (none) return { why: `had no score: ${none[1]}` };
     // One part of the OSWorld full list (KAN-524): a healthy run, only not the whole list.
     if (flag.startsWith("part ")) return { why: `was ${flag}` };
+    if (flag.startsWith("chosen list: ")) return { why: `was a chosen list: ${flag.slice("chosen list: ".length)}` };
     return { why: part ? `was partial: ${part[1]}` : ungraded ? `was not graded: ${ungraded[1]}` : `was flagged: ${flag}` };
   }
   if (run.mode === "grounding") {
@@ -362,7 +363,8 @@ function pickRun(runs) {
 }
 
 // ---------- OSWorld's full list ----------
-// Runs of mode "osworldfull" are parts of one 360-task list (KAN-524); together they are OSWorld-Verified's score.
+// Runs of mode "osworldfull" are parts of one 360-task list (KAN-524); together they are OSWorld-Verified's score. A run
+// of a chosen list of tasks (KAN-698, config.chosen_tasks) is no part: it is listed with its own result and never counts.
 
 // A half-done list would read as a bad score (unscored tasks count as not passed), so most of it must have one.
 const PASS_SCORED_SHARE = 0.9;
@@ -371,7 +373,7 @@ const PASS_SCORED_SHARE = 0.9;
 function listCount(run) {
   const flag = String((run.config && run.config.flagged) || "");
   if (flag.startsWith("no score:")) return { scored: 0, listed: null };
-  const counted = /^(?:part \d+ of \d+|partial): (\d+) of (\d+) tasks$/.exec(flag);
+  const counted = /^(?:part \d+ of \d+|partial|chosen list): (\d+) of (\d+) tasks$/.exec(flag);
   if (counted) return { scored: Number(counted[1]), listed: Number(counted[2]) };
   return { scored: run.summary.tasks || 0, listed: run.summary.tasks || 0 };
 }
@@ -380,7 +382,7 @@ function listCount(run) {
 function fullListPasses(runs, tasks) {
   const setups = new Map();
   for (const run of [...runs].sort(byNewest).reverse()) {
-    if (run.mode !== "osworldfull") continue;
+    if (run.mode !== "osworldfull" || (run.config || {}).chosen_tasks) continue;
     const c = run.config || {};
     // A known profile names the model by itself: older parts saved no profile and another backend.
     const profile = profileOf(run);
@@ -471,19 +473,22 @@ function progressText(pass) {
 // OSWorld-Verified: a pass with a score for most of the list, picked by mainOf, wins over any 25-task run. Without the task
 // rows a repeat cannot be ruled out, so nothing is added up.
 function withFullList(item, runs, tasks, tasksFailed) {
-  const parts = runs.filter((r) => r.mode === "osworldfull").sort(byNewest);
-  if (!parts.length) return item;
-  if (tasks === null) return { ...item, parts, run: null, score: null, sample: null, loading: true, why: "The full list is loading…" };
+  const full = runs.filter((r) => r.mode === "osworldfull").sort(byNewest);
+  const chosen = full.filter((r) => (r.config || {}).chosen_tasks);
+  const parts = full.filter((r) => !chosen.includes(r));
+  // Only chosen lists: no pass to add up, and the row says so.
+  if (!parts.length) return { ...item, chosen, why: item.runs.length || !chosen.length ? item.why : "Only chosen lists of tasks" };
+  if (tasks === null) return { ...item, parts, chosen, run: null, score: null, sample: null, loading: true, why: "The full list is loading…" };
   if (tasksFailed || parts.some((r) => r.summary.tasks && !tasks.some((t) => t.run_key === r.key))) {
-    return { ...item, parts, unsummed: true, why: item.runs.length ? item.why : "Full list: task results could not be loaded" };
+    return { ...item, parts, chosen, unsummed: true, why: item.runs.length ? item.why : "Full list: task results could not be loaded" };
   }
   const passes = fullListPasses(parts, tasks);
   const scored = passes.filter(passQualifies);
   const pass = scored.length ? mainOf(scored) : null;
-  if (pass) return { ...item, parts, passes, pass, run: pass, score: scoreOf(pass), why: null, sample: null };
+  if (pass) return { ...item, parts, chosen, passes, pass, run: pass, score: scoreOf(pass), why: null, sample: null };
   const flag = passes[0].config.flagged;
   const why = item.runs.length ? item.why : `Full list: ${flag ? `flagged: ${flag}` : progressText(passes[0])}`;
-  return { ...item, parts, passes, why };
+  return { ...item, parts, chosen, passes, why };
 }
 
 // The benchmarks with their runs, newest first.
@@ -1438,6 +1443,9 @@ function detailView(path) {
     unsummed ? fold("parts", "The parts", (body) => body.append(
       soft("Task results could not be loaded, so the parts are not added up."), ...runsTable(item.parts, item.parts).filter(Boolean)),
     String(item.parts.length)) : null,
+    // Each chosen list shows its own result and cost.
+    item.chosen && item.chosen.length ? fold("chosen", "Chosen lists of tasks",
+      (body) => body.append(...runsTable(item.chosen, item.chosen).filter(Boolean)), String(item.chosen.length)) : null,
   ];
   const smaller = item.id === "osworld/osworld" ? runs : runs.filter((r) => r !== run);
   return [...head, el("h2", {}, "The rest"), ...folds, ...rest(item, run, smaller)];

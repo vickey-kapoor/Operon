@@ -205,16 +205,21 @@ $22 and a part of 90 about $5.50. One task may take up to 35 minutes at worst (2
 ```
 python -m evals.osworld_full make-list --osworld-repo <OSWorld checkout>     # free; only to remake the list
 python -m evals.osworld_full run --osworld-repo <checkout> --part 1/4 --max-cost-usd 8 [--max-minutes 330] [--resume <report.json> ...] [--videos]
+python -m evals.osworld_full run --osworld-repo <checkout> --tasks "6f81754e 358aa0a7" --max-cost-usd 8 [--resume <report.json> ...]
 python -m evals.osworld_full run --part 1/4 --list [--resume <report.json> ...] [--gemini-model <model>]   # free: the tasks still without a score
 python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]   # free
 python -m evals.osworld_full split --machines 4 --max-cost-usd 8 [--limit 20] [--resume <report.json> ...]   # free
 ```
 
-- From GitHub: `osworld-full-bench.yml`, by hand: one part per run, or `machines` parts at once on free runners
+- From GitHub: `osworld-full-bench.yml`, by hand: one part or a chosen list (`tasks`) per run, or `machines` parts at once on free runners
   (`docs/osworld-runner.md`).
 - `split` prints the parts of one run as JSON: each part's `--part k/N`, `--limit` and share of the one cap (by task
   count, rounded down to cents). Joined, they run the same tasks as one run with that `--limit`.
 - `--part k/n` is `tasks[k-1::n]`; groups and domains are balanced when `n` divides 24.
+- `--tasks` (KAN-698) runs a chosen list instead of a part: ids separated by spaces, each whole or its first 8 or more
+  characters, in the list's order; not with `--part`, `--only` or `--limit`. The report holds `chosen_tasks`: it resumes
+  and merges only with reports of the same list, and a merge counts those tasks alone. The dashboard flags it
+  `chosen list: X of N tasks` and it never counts toward OSWorld-Verified.
 - `--resume` skips tasks with a score in a report of the same benchmark, model, done check, step limit, task timeout,
   list and OSWorld commit. A score (`is_score`, also used by `merge` and the dashboard flag) is a passed, failed or
   timed_out row whose task did not break down (`broke_down`, "A run with no score" below; a pass always counts); other

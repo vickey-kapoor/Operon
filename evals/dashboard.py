@@ -596,21 +596,28 @@ def osworld_v2_as_run(report: dict, stamp: str | None = None) -> dict:
 
 def osworld_full_as_run(report: dict, stamp: str | None = None) -> dict:
     """One part of the full OSWorld list (KAN-524) as a run of its own (mode and suite ``osworldfull``), never mixed
-    with the 25-task ``osworld``. Unless every task of the list has a score it is flagged, so it stays out of trends."""
+    with the 25-task ``osworld``. Unless every task of the list has a score it is flagged, so it stays out of trends.
+    A run of a chosen list of tasks (KAN-698) is always flagged, and its ``task_list`` names the choice."""
     run = osworld_as_run(report, stamp)
     config = run["config"]
     part = report.get("part")
     listed = report.get("suite_size") or len(load_list()["tasks"])
     scored = sum(is_osworld_full_score(r) for r in report["results"])
-    if scored < listed and not str(config.get("flagged")).startswith("no score:"):  # a run with no score keeps that
+    chosen = report.get("chosen_tasks")
+    if chosen:
+        config["chosen_tasks"] = len(chosen)
+    if (chosen or scored < listed) and not str(config.get("flagged")).startswith("no score:"):  # no score keeps that
         where = f"part {str(part).replace('/', ' of ')}" if part else "partial"
-        config["flagged"] = f"{where}: {scored} of {listed} tasks"
+        config["flagged"] = (f"chosen list: {scored} of {len(chosen)} tasks" if chosen
+                             else f"{where}: {scored} of {listed} tasks")
     if part:
         config["part"] = part
     config["osworld_commit"] = report.get("osworld_commit")
     # add_change compares runs over the same list, step limit and time limit only.
     config["task_list"] = (f"{str(report.get('task_list_sha256'))[:12]}-{report.get('max_steps')}steps-"
                            f"{report.get('task_timeout')}s")
+    if chosen:
+        config["task_list"] += f"-chosen-{hashlib.sha256(','.join(chosen).encode()).hexdigest()[:12]}"
     return {**run, "suite": "osworldfull", "mode": "osworldfull"}
 
 

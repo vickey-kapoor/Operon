@@ -723,3 +723,144 @@ def test_kan_507_each_task_is_given_its_cost_cap(repo, tmp_path, monkeypatch) ->
     monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
     _run(repo, tmp_path / "out", "--limit", "1", "--max-task-cost-usd", "0.5")
     assert caps == [0.5]
+
+
+# KAN-698: a chosen list of tasks.
+CHOSEN_24 = ("6f81754e 358aa0a7 bb83cab4 68a25bd4 af23762e 8e116af7 347ef137 dd60633f 3b27600c 185f29bd 7ff48d5b "
+             "d1acdb87 7aeae0e2 9656a811 b8adbc24 c82632a4 f5c13cdd 415ef462 82e3c869 4c26e3f3 12382c62 6a33f9b9 "
+             "9d425400 3299584d")
+# Places in TASKS of a chosen list of three.
+THREE = (2, 90, 301)
+THREE_IDS = [TASKS[i]["id"] for i in THREE]
+THREE_TYPED = f"{TASKS[301]['id']} {TASKS[2]['id'][:8]}  {TASKS[90]['id'][:13]}"
+
+
+def _short(rows: list[str]) -> str:
+    return " ".join(i[:8] for i in rows)
+
+
+def test_the_chosen_tasks_come_in_the_lists_order() -> None:
+    chosen = osworld_full.choose_tasks(TASKS, CHOSEN_24)
+    assert chosen == [t for t in TASKS if t["id"][:8] in CHOSEN_24.split()] and len(chosen) == 24
+    assert osworld_full.choose_tasks(TASKS, " ".join(reversed(CHOSEN_24.split()))) == chosen
+    assert [t["id"] for t in osworld_full.choose_tasks(TASKS, THREE_TYPED)] == THREE_IDS
+
+
+@pytest.mark.parametrize("text, words", [
+    ("6f81754e\n358aa0a7", ("nothing else",)), ("6f81754e\t358aa0a7", ("nothing else",)),
+    ("6F81754E", ("nothing else",)), ("6f81754e,358aa0a7", ("nothing else",)), ("6f81754e\n", ("nothing else",)),
+    ("   ", ("only spaces",)), ("6f81754", ("6f81754", "too short")), ("00000000", ("00000000", "not in the list")),
+    ("6f81754e 6f81754e", ("6f81754e", "twice")),
+    (f"6f81754e {next(t['id'] for t in TASKS if t['id'].startswith('6f81754e'))}", ("6f81754e", "twice")),
+])
+@pytest.mark.parametrize("free", [[], ["--list"]])
+def test_a_bad_chosen_list_is_refused(repo, tmp_path, capsys, text: str, words: tuple, free: list[str]) -> None:
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", *free, f"--tasks={text}", operon=operon), *words,
+             "Nothing ran")
+    assert not operon.envs and not (tmp_path / "out").exists()
+
+
+def test_a_refused_character_is_not_echoed() -> None:
+    with pytest.raises(osworld_full.Refused) as refused:
+        osworld_full.choose_tasks(TASKS, "$(secret)")
+    assert "secret" not in str(refused.value)
+
+
+def test_a_start_that_fits_two_tasks_is_refused_and_a_whole_id_is_not() -> None:
+    listed = [{"id": "aaaaaaaa"}, {"id": "aaaaaaaa-1"}, {"id": "bbbbbbbb-1"}, {"id": "bbbbbbbb-2"}]
+    with pytest.raises(osworld_full.Refused, match="bbbbbbbb fits 2 tasks"):
+        osworld_full.choose_tasks(listed, "bbbbbbbb")
+    assert osworld_full.choose_tasks(listed, "aaaaaaaa") == [listed[0]]
+
+
+@pytest.mark.parametrize("extra", [["--part", "1/4"], ["--part", "1/1"], ["--only", "6f"], ["--limit", "5"]])
+@pytest.mark.parametrize("free", [[], ["--list"], ["--job-minutes"]])
+def test_a_chosen_list_takes_no_other_choice(repo, tmp_path, capsys, extra: list[str], free: list[str]) -> None:
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", "--tasks", "6f81754e", *extra, *free, operon=operon),
+             "--tasks is the whole choice", "Nothing ran")
+    assert not operon.envs and not (tmp_path / "out").exists()
+
+
+def test_split_takes_no_tasks(capsys) -> None:
+    _refused(capsys, lambda: _split(capsys, 2, "5", "--tasks", "6f81754e"), "unrecognized")
+
+
+def _chosen_list(capsys, *extra: str) -> list[str]:
+    assert osworld_full.main(["run", "--list", "--tasks", THREE_TYPED, *extra]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def test_the_free_list_shows_the_chosen_tasks_and_their_count(tmp_path, capsys) -> None:
+    lines = _chosen_list(capsys, "--limit", "0")
+    assert [line.split()[1] for line in lines[:-1]] == THREE_IDS and lines[-1] == "3 of 3 chosen tasks to run"
+
+
+def test_a_chosen_list_runs_exactly_its_tasks_and_saves_them(repo, tmp_path) -> None:
+    operon = _Operon()
+    assert _run(repo, tmp_path / "out", "--tasks", THREE_TYPED, operon=operon) == 0
+    report = _report(tmp_path / "out")
+    assert [r["id"] for r in report["results"]] == THREE_IDS and len(operon.envs) == 3
+    assert report["chosen_tasks"] == THREE_IDS and report["part"] is None and report["tasks_planned"] == 3
+    assert report["suite_size"] == 360
+
+
+def test_a_part_report_keeps_the_keys_it_had(repo, tmp_path) -> None:
+    assert "chosen_tasks" not in _part_report(repo, tmp_path)
+
+
+def _chosen_report(tmp_path: Path, name: str, rows: list[tuple[int, str]], ids: list[str] = THREE_IDS,
+                   **changes) -> Path:
+    return _write(tmp_path, name, rows, chosen_tasks=ids, **changes)
+
+
+def test_a_stopped_chosen_list_resumes_only_the_unscored_tasks(repo, tmp_path, capsys) -> None:
+    first = _chosen_report(tmp_path, "a", [(2, "passed"), (90, "error")])
+    lines = _chosen_list(capsys, "--resume", str(first))
+    assert [line.split()[1] for line in lines[:-1]] == THREE_IDS[1:] and lines[-1] == "2 of 3 chosen tasks to run"
+    _run(repo, tmp_path / "out", "--tasks", THREE_TYPED, "--resume", str(first))
+    report = _report(tmp_path / "out")
+    assert [r["id"] for r in report["results"]] == THREE_IDS[1:] and report["chosen_tasks"] == THREE_IDS
+    rest = _chosen_report(tmp_path, "b", [(90, "failed"), (301, "passed")])
+    _refused(capsys, lambda: _chosen_list(capsys, "--resume", str(first), "--resume", str(rest)),
+             "every chosen task already has a score")
+
+
+def test_a_chosen_list_and_anything_else_are_never_joined(repo, tmp_path, capsys) -> None:
+    part = _write(tmp_path, "a", [(0, "passed")])  # a report from before the field
+    mine = _chosen_report(tmp_path, "b", [(2, "passed")])
+    other = _chosen_report(tmp_path, "c", [(90, "passed")], ids=THREE_IDS[:2])
+    short = _short(THREE_IDS)
+    for extra, resumed, words in [
+        (["--tasks", THREE_TYPED], part, f"its chosen tasks are none, not 3 tasks: {short}"),
+        (["--part", "1/90"], mine, f"its chosen tasks are 3 tasks: {short}, not none"),
+        (["--tasks", THREE_TYPED], other, f"its chosen tasks are 2 tasks: {_short(THREE_IDS[:2])}, not 3 tasks"),
+    ]:
+        for free in ([], ["--list"]):
+            operon = _Operon()
+            _refused(capsys, lambda: _run(repo, tmp_path / "out", *extra, *free, "--resume", str(resumed),
+                                          operon=operon), words, "Nothing ran")
+            assert not operon.envs
+    _refused(capsys, lambda: _split(capsys, 2, "5", "--resume", str(mine)), "its chosen tasks are 3 tasks")
+    for pair in ([part, mine], [mine, part], [mine, other]):
+        _refused(capsys, lambda: osworld_full.main(["merge", *map(str, pair)]), "its chosen tasks are")
+
+
+def test_merge_of_one_chosen_list_counts_its_tasks_only(tmp_path, capsys) -> None:
+    a = _chosen_report(tmp_path, "a", [(2, "passed"), (90, "error")])
+    out = tmp_path / "merged.json"
+    assert osworld_full.main(["merge", str(a)]) == 0
+    assert "PARTIAL: 1 of 3 chosen tasks: passed 1 / 3" in capsys.readouterr().out
+    b = _chosen_report(tmp_path, "b", [(90, "failed"), (301, "passed")])
+    assert osworld_full.main(["merge", str(a), str(b), "--out", str(out)]) == 0
+    said = capsys.readouterr().out
+    assert "Chosen tasks: passed 2 / 3" in said and "Full score" not in said and "PARTIAL" not in said
+    merged = json.loads(out.read_text(encoding="utf-8"))
+    assert merged["chosen_tasks"] == THREE_IDS
+    assert (merged["totals"]["listed"], merged["totals"]["complete"]) == (3, True)
+    for key, groups in (("domain", merged["by_domain"]), ("group", merged["by_group"])):
+        assert {k: int(v.split("/")[1]) for k, v in groups.items()} == collections.Counter(TASKS[i][key] for i in THREE)
+    outside = _chosen_report(tmp_path, "c", [(5, "passed")])
+    _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(outside)]), "not in the chosen list")
+    assert osworld_full.merge([str(_write(tmp_path, "d", [(0, "passed")]))])["chosen_tasks"] is None

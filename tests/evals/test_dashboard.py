@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
@@ -2474,3 +2475,36 @@ def test_a_vpi_bench_report_is_not_imported_from_another_benchmarks_artifact(tmp
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: pytest.fail("imported"))
     assert import_reports([tmp_path], _NoConn(), {}) == []
+
+
+def _chosen_list_report(statuses: list[str], chosen: int = 24) -> dict:
+    """A full-list run of a chosen list (KAN-698) with these task statuses."""
+    raw = _full_list_report()
+    task = raw["results"][0]
+    raw["results"] = [{**task, "id": f"t{i}", "status": s, "passed": s == "passed", "cost_usd": 0.5,
+                       "failure_cause": "api_error" if s == "error" else None} for i, s in enumerate(statuses)]
+    raw["summary"] = {**raw["summary"], "tasks": len(statuses), "passed": statuses.count("passed"),
+                      "cost_usd": 0.5 * len(statuses)}
+    return {**raw, "chosen_tasks": [f"t{i}" for i in range(chosen)], "part": None, "suite_size": 360,
+            "task_list_sha256": "a" * 64, "max_steps": 50, "task_timeout": 1500.0}
+
+
+@pytest.mark.parametrize("statuses, flag", [
+    (["passed"] * 14 + ["failed"] * 10, "chosen list: 24 of 24 tasks"),
+    (["passed"] * 3 + ["error"], "chosen list: 3 of 24 tasks"),
+    (["error", "error"], "no score:"),
+])
+def test_a_chosen_list_run_is_always_flagged_and_keeps_its_cost(statuses: list[str], flag: str) -> None:
+    report = prepare(_chosen_list_report(statuses), {})
+    run, _ = to_rows(report)
+    assert run["flagged"].startswith(flag) and report["config"]["chosen_tasks"] == 24
+    assert run["summary"]["cost_usd"] == 0.5 * len(statuses)
+    ids = ",".join(f"t{i}" for i in range(24))
+    assert report["config"]["task_list"] == f"{'a' * 12}-50steps-1500.0s-chosen-{hashlib.sha256(ids.encode()).hexdigest()[:12]}"
+
+
+def test_a_full_list_part_has_no_chosen_list() -> None:
+    raw = _chosen_list_report(["passed"])
+    del raw["chosen_tasks"]
+    config = prepare(raw, {})["config"]
+    assert "chosen_tasks" not in config and config["task_list"].endswith("-1500.0s")

@@ -256,7 +256,12 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
 
 - **Inputs.** `part` (`k/n`, `n` at most 24), `resume_run_ids`, `limit` (default 5; 0 = all of the part),
   `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),
-  `gemini_model`, `done_check`, `machines` (default 1). No `only` and no hybrid.
+  `gemini_model`, `done_check`, `exact_task`, `machines` (default 1), `tasks` (default empty). No `only` and no hybrid;
+  `tasks` picks a list.
+- **Chosen list (KAN-698).** `tasks` takes task ids separated by spaces, each whole or its first 8 or more characters
+  (lowercase, no commas or new lines). Leave `part` at 1/4 and `machines` at 1, and set `limit` to 0 (it starts at 5).
+  The tasks run in the list's order, not the typed one. To resume, give the same list and the earlier run ids. The
+  dashboard shows the run's own result and never counts it toward OSWorld-Verified.
 - **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
   again. The free `earlier` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
   VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free

@@ -2191,3 +2191,49 @@ def test_kan_685_a_report_that_cannot_be_cleared_prints_its_costs_before_it_is_r
             kept = json.loads(out.splitlines()[-1])
             assert [r["cost_usd"] for r in kept["results"]] == [0.25, 0.25] and kept["summary"]["cost_usd"] == 0.5
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def grade_with_a_retry(tmp_path: Path, monkeypatch, how: str) -> dict:
+    """The first grading gives pass1 no label, so it is asked again; that retry breaks with a ValueError, in its
+    grader ("run", after its calls) or in the copy before it ("copy")."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    (grader / "src" / "run.py").write_text(CALLING_GRADER, encoding="utf-8")
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    real_stage = m.stage_trajectory
+    tries = []
+
+    def stage(source, dest, task_text):
+        if how == "copy" and dest.parent.parent.name == "retry1":
+            raise ValueError("bad result.json")
+        real_stage(source, dest, task_text)
+
+    def run(cmd, **kwargs):
+        tries.append(cmd)
+        done = subprocess.run(cmd, **kwargs)
+        if len(tries) == 1:  # drop pass1's label
+            path = m.grader_output_path(Path(cmd[cmd.index("--output_path") + 1]), "gpt-6-luna")
+            kept = [line for line in path.read_text(encoding="utf-8").splitlines() if "pass1" not in line]
+            path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        if how == "run" and len(tries) == 2:
+            raise ValueError("bad output")
+        return done
+
+    monkeypatch.setattr(m, "stage_trajectory", stage)
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-6-luna"], run=run) == 0
+    assert len(tries) >= (2 if how == "run" else 1)
+    return json.loads(report.read_text(encoding="utf-8"))
+
+
+@forked
+def test_kan_685_a_retry_that_breaks_after_its_calls_leaves_the_cost_unknown(tmp_path: Path, monkeypatch) -> None:
+    data = grade_with_a_retry(tmp_path, monkeypatch, "run")
+    assert data["grader_cost_usd"] is None and m.GRADER_BROKE_GAP in data["grader_cost_note"]
+
+
+@forked
+def test_kan_685_a_retry_that_breaks_before_the_grader_ran_keeps_the_cost(tmp_path: Path, monkeypatch) -> None:
+    data = grade_with_a_retry(tmp_path, monkeypatch, "copy")
+    assert data["grader_cost_usd"] > 0 and "grader_cost_note" not in data

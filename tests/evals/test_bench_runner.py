@@ -252,3 +252,14 @@ def test_kan_685_the_env_is_closed_when_the_end_of_run_extras_cannot_write(tmp_p
                                env_factory=lambda: SimpleNamespace(close=lambda: closed.append(True)),
                                run_task=None, after_run=after_run)
     assert closed == [True]
+
+
+def test_kan_685_a_bad_out_folder_starts_no_machine(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    spec = SimpleNamespace(prog="osworld")
+    args = SimpleNamespace(out=str(tmp_path / "file" / "out"), done_check="off")
+    started = []
+    with pytest.raises(OSError):
+        bench_runner.run_suite(spec, args, [], suite_size=0, model_id=None, env_factory=lambda: started.append(True),
+                               run_task=None)
+    assert started == []

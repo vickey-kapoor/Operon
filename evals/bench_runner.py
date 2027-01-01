@@ -1682,11 +1682,11 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)  # before the machine: a bad --out starts none (KAN-685)
     env = env_factory()
     results: list[dict[str, Any]] = []
     spent = 0.0
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     target = out / f"{spec.prog}-{time.strftime('%Y%m%dT%H%M%S')}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # the dashboard's run stamp (UTC)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import io
 import json
 import re
 import shlex
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from PIL import Image
 
 from evals import (
     dashboard,
@@ -429,3 +431,33 @@ async def test_kan_685_a_screens_report_that_cannot_be_saved_prints_the_table_on
     title = grounding.format_report(grounding.summarize([])).splitlines()[0]
     assert out.count(title) == 1 and "$0." in out.split("::error::")[1]
     assert not list((tmp_path / "out").glob(".*.tmp"))
+
+
+async def test_kan_685_a_screenshot_that_cannot_be_written_is_not_called_a_report(
+        tmp_path, monkeypatch, capsys) -> None:
+    def generate(folder):
+        (folder / "code.png").write_bytes(grounding_png())
+        return [{"id": t.id, "instruction": t.instruction, "image": "code.png", "bbox": [0, 0, 1, 1],
+                 "data_type": t.data_type, "screen": t.screen} for t in practice_screens.TARGETS]
+
+    real = Path.write_bytes
+
+    def full_disk(self, data):
+        if self.name == "screen.png":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, data)
+
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    monkeypatch.setattr(practice_screens, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(practice_screens, "generate", generate)
+    monkeypatch.setattr(Path, "write_bytes", full_disk)
+    args = practice_screens.build_parser().parse_args(["run", "--out-dir", str(tmp_path / "out"), "--concurrency", "1"])
+    with pytest.raises(OSError, match="No space"):
+        await practice_screens.run(args, make_backend=SimpleNamespace())
+    assert "the report could not be saved" not in capsys.readouterr().out
+
+
+def grounding_png() -> bytes:
+    image = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(image, "PNG")
+    return image.getvalue()

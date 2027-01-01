@@ -780,10 +780,10 @@ def test_a_macs_folders_are_matched_in_any_case(tmp_path, home, other_case_refus
         return blocked_file_path(action, intent="task", run_dir=tmp_path) is not None
 
     host = {"os": "posix", "home": home, "cwd": "/srv/operon"}
-    host["folders"] = rp._run_folders(host, {"OPERON_BROWSER_HAR_DIR": "~/har"}, [])
+    host["folders"] = rp._run_folders(host, {"OPERON_BROWSER_HAR_DIR": "~/data/har"}, [])
     with rp.loop_environment({"OPERON_ALLOWED_FILE_ROOTS": home}), rp.recorded_path_rules(host):
-        assert blocked(f"{home}/har/x/a.txt") and not blocked(f"{home}/hare/a.txt")
-        assert blocked(f"{home}/HAR/x/a.txt") is other_case_refused
+        assert blocked(f"{home}/data/har/a.txt") and not blocked(f"{home}/data/hare/a.txt")
+        assert blocked(f"{home}/DATA/har/a.txt") is other_case_refused
         assert blocked(f"{home.upper()}/a.txt")  # an allowed folder opens as written only, as in the real run
 
 

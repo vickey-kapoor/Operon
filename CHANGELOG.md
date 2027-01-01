@@ -44,6 +44,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   chosen Claude model is never swapped for another (KAN-626).
 
 ### Fixed
+- Claude Sonnet 5.5 cache reads are priced at $0.10 per million tokens, Anthropic's price since 2026-10-07; they were
+  counted at $0.20 (KAN-651).
 - A stored secret no longer stays half readable in the text of a failed check of the model's action, and is now
   masked in JSON written inside JSON when it holds a quote, a backslash, a line break or non-English letters.
   `operon runs` masks the task text it prints (KAN-504).

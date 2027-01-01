@@ -53,9 +53,11 @@ def frames_of(run_dir: Path) -> list[Path]:
         if (p / "before.png").is_file() and not screenshot_is_secret(n, True, secret)
     ]
     for n, step in reversed(steps):
+        # KAN-598: a private step's after.png is deleted when the run ends; an older one is not the final screen
+        if screenshot_is_secret(n, False, secret):
+            break
         if (step / "after.png").is_file():
-            if not screenshot_is_secret(n, False, secret):
-                shots.append(step / "after.png")
+            shots.append(step / "after.png")
             break
     return shots
 

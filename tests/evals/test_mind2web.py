@@ -26,6 +26,7 @@ from evals import mind2web as m
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.store.private_screens import delete_private_screens
 from tests.evals.fake_operon_process import fake_operon_python, gone
 from tests.evals.test_bench_runner import full_disk_report, printed_report
 from tests.fixtures import openai_rules
@@ -363,6 +364,61 @@ def test_the_grader_never_gets_an_answer_that_was_sent_back(tmp_path: Path, rows
     result = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))
     assert result["agent_final_answer"] == answer
     assert counts["steps"] == len(result["action_history"]) == len(rows)  # the step itself stays
+
+
+def private_run(tmp_path: Path, rows: list[dict], private: int | None) -> Path:
+    """A saved run whose private screens were then deleted the way an ended run's are."""
+    write_run(tmp_path / "runs", "r1", rows)
+    run = tmp_path / "runs" / "r1"
+    if private is not None:
+        (run / f"step_{private}" / "private_screen").write_text("")
+        delete_private_screens(run, tmp_path / "browser", tmp_path / "desktop")
+    return run
+
+
+PRIVATE_TASK = {"task_id": "t1", "confirmed_task": "Do X", "website": "https://a.test/"}
+
+
+def test_kan_598_a_private_step_keeps_its_action_with_a_grey_picture(tmp_path: Path) -> None:
+    run = private_run(tmp_path, [step(1, {"action_type": "navigate", "url": "https://a.test/"}),
+                                 step(2, {"action_type": "type", "text": "hunter2"}),
+                                 step(3, {"action_type": "press_key", "key": "Enter"})], private=2)
+    assert not list((run / "step_2").glob("*.png")) and not (run / "step_3" / "before.png").exists()
+    (run / "step_3" / "after.png").write_bytes(m.tiny_png(10))
+    assert m.write_trajectory(PRIVATE_TASK, run, tmp_path / "t1") == {"steps": 3, "screenshots": 2}
+    history = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))["action_history"]
+    assert [s["action"] for s in history] == ["navigate https://a.test/", 'type "hunter2"', "press_key Enter"]
+    shots = [(tmp_path / "t1" / "trajectory" / s["screenshot"]).read_bytes() for s in history]
+    assert shots == [m.tiny_png(9), m.tiny_png(), m.tiny_png(10)]
+    assert m.trajectory_names_are_plain(tmp_path / "t1", "t1")
+    assert not list((run / "step_2").glob("*.png")) and not (run / "step_3" / "before.png").exists()
+
+
+def test_kan_598_a_run_with_only_private_steps_is_graded_on_its_actions(tmp_path: Path) -> None:
+    run = private_run(tmp_path, [step(1, {"action_type": "type", "text": "hunter2"})], private=1)
+    assert m.write_trajectory(PRIVATE_TASK, run, tmp_path / "t1") == {"steps": 1, "screenshots": 0}
+    history = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))["action_history"]
+    assert history == [{"action": 'type "hunter2"', "screenshot": "1.png"}]
+    assert (tmp_path / "t1" / "trajectory" / "1.png").read_bytes() == m.tiny_png()
+
+
+def test_kan_598_a_run_with_no_picture_and_no_private_step_stays_empty(tmp_path: Path) -> None:
+    run = private_run(tmp_path, [step(1, {"action_type": "press_key", "key": "Enter"})], private=None)
+    for shot in run.glob("step_*/*.png"):
+        shot.unlink()
+    assert m.write_trajectory(PRIVATE_TASK, run, tmp_path / "t1") == {"steps": 1, "screenshots": 0}
+    assert json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))["action_history"] == []
+    assert not list((tmp_path / "t1" / "trajectory").iterdir())
+
+
+def test_kan_598_a_step_that_saved_no_picture_keeps_its_action(tmp_path: Path) -> None:
+    run = private_run(tmp_path, [step(1, {"action_type": "press_key", "key": "Tab"}),
+                                 step(2, {"action_type": "press_key", "key": "Enter"})], private=None)
+    for shot in (run / "step_1").glob("*.png"):
+        shot.unlink()
+    assert m.write_trajectory(PRIVATE_TASK, run, tmp_path / "t1") == {"steps": 2, "screenshots": 1}
+    history = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))["action_history"]
+    assert [s["action"] for s in history] == ["press_key Tab", "press_key Enter"]
 
 
 def test_a_missing_run_writes_an_empty_trajectory(tmp_path: Path) -> None:

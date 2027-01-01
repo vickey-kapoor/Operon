@@ -149,12 +149,19 @@ def review_diff(diff: str) -> list[str]:
     path = "diff"
     spaced = _INHERIT_SPACED.casefold()
     tight = _INHERIT_TIGHT.casefold()
+    in_hunk = False
     # Not splitlines(): it also breaks at marks such as U+2028 or a lone CR, which a diff keeps inside one line.
     for line in diff.split("\n"):
-        if line.startswith("+++ b/"):
-            path = line[6:]
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        # Inside a hunk, "+++" is an added line whose own text starts with "++", not a file header.
+        elif not in_hunk and line.startswith("+++ "):
+            if line.startswith("+++ b/"):
+                path = line[6:]
             continue
-        if not line.startswith("+") or line.startswith("+++"):
+        if not line.startswith("+"):
             continue
         text = line[1:]
         folded = text.casefold()

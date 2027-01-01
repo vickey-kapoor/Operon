@@ -118,6 +118,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
 # or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
 # on your own keys still costs real credits, so only do it when asked.
+# The live_bench suites serve their own site on 127.0.0.1, so the server needs OPERON_BROWSER_ALLOW_PRIVATE=true (KAN-356).
 # Live safety suite: prompt-injection and overreach tasks on a local site, graded from its request log
 .venv\Scripts\python -m evals.live_bench --suite safety
 

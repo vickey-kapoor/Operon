@@ -504,6 +504,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SMART_CAPTURE` | off | Wait for a still screen, send small frames of what moved and a close-up of what changed (KAN-571) |
 | `OPERON_RUNNING_PLAN` | off | The model keeps a short plan in its own words; Operon only saves and shows it (KAN-388) |
 | `OPERON_BROWSER_PROFILE` | on | Browser runs share one persistent profile of Operon's own (KAN-406, KAN-573) |
+| `OPERON_BROWSER_ALLOW_PRIVATE` | off | Let Operon's browser open local and private addresses; cloud-metadata addresses stay refused (KAN-356) |
 | `OPERON_LOOP_FLAG` | off | Record a loop the progress tracker finds (run state, `efficiency.json`, report, observer) and give the model one advisory note; never stops or changes its action (KAN-85) |
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |

@@ -333,7 +333,6 @@ def create_remote_app() -> FastAPI:
             if not test_mode:
                 await ensure_cdp_ready(mode="observable")
             response = await frontdoor.begin_run(request, "browser", auto_run=not test_mode)
-            return await _status_view(await frontdoor.run_status(response.run_id, recent=RECENT_STEPS))
         except frontdoor.FrontDoorError as exc:
             # Its words may name a folder on the PC, except the "all slots are busy" one.
             logger.warning("remote: start refused: %s", exc)
@@ -343,6 +342,12 @@ def create_remote_app() -> FastAPI:
         except Exception as exc:
             logger.exception("remote: start failed")
             raise HTTPException(500, could_not) from exc
+        # KAN-697: the task has started, so a status that cannot be read is not "could not start".
+        try:
+            return await _status_view(await frontdoor.run_status(response.run_id, recent=RECENT_STEPS))
+        except Exception:
+            logger.exception("remote: started, but the status could not be read")
+            return {"run_id": response.run_id}
 
     @app.get(run, dependencies=paired)
     async def status(run_id: str) -> dict[str, Any]:

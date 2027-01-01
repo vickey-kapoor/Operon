@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from functools import cache, partial
 from pathlib import Path
 from typing import Any
@@ -1929,7 +1930,9 @@ def test_sweep_reports_a_merge_and_a_separate_job_starts_ci_on_main() -> None:
     assert run.index("merged=0") < run.index('updated=""') < run.index("trap ") < run.index("pr_gate.py paused") < run.index("while read -r n")
     assert """trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"; echo "updated=$updated" >> "$GITHUB_OUTPUT"' EXIT""" in run
     assert run.count("merged=0") == 1
-    assert run.index("gh pr merge") < run.index("merged=1") < run.index('done < "$work/prs"')
+    # KAN-697: the late-merge loop sets merged=1 too, before the open PRs; this is the one in their own loop.
+    late = run.index('done < "$work/late"')
+    assert run.index("gh pr merge") < run.index("merged=1", late) < run.index('done < "$work/prs"')
     assert "${{" not in run
     assert start["permissions"] == {"actions": "write", "contents": "read"}
     assert start["needs"] == "sweep"
@@ -2283,7 +2286,11 @@ case "$*" in
     n=${2##*x}
     printf '{"ref":"refs/heads/feat/x%s","object":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}\n' "$n" ;;
   "api repos/o/r/pulls?state=open"*) echo '[]' ;;
-  "api"*"issues?state=open"*) echo '[]' ;;
+  "api repos/o/r/pulls?state=closed"*)
+    [ -z "$FAKE_CLOSED_RC" ] || exit "$FAKE_CLOSED_RC"
+    if [ -n "$FAKE_LATE_DIR" ]; then cat "$FAKE_LATE_DIR/closed.json"; else echo '[]'; fi ;;
+  "api repos/o/r/pulls/"[0-9][0-9]) cat "$FAKE_LATE_DIR/${2##*/}.json" ;;
+  "api"*"issues?state=open"*) echo "${FAKE_PAUSE:-[]}" ;;
   "api"*"/comments"*) echo "${FAKE_COMMENTS:-[]}" ;;
   "api"*"/files"*) echo '[]' ;;
   "api"*"/status") echo '{}' ;;
@@ -2372,6 +2379,82 @@ def test_sweep_looks_before_it_calls_a_failed_merge_refused(
         assert (f"::warning::PR {n}: merge refused" in done.stdout) == (result == "refused")
         assert (f"pr edit {n} --repo o/r --add-label auto-merged" in calls) == (result == "merged")
         assert (f"api --method DELETE repos/o/r/git/refs/heads/feat%2Fx{n}" in calls) == (result == "merged")
+
+
+def _closed_prs(tmp_path: Path) -> str:
+    """Closed PRs 11 to 16 for the fake ``gh``; only 11 is a late merge by the gate that still needs finishing."""
+    now = datetime.now(timezone.utc)
+    rows = [
+        (11, 1, "low-risk", "github-actions[bot]", []),
+        (12, 1, "risky", "someone", []),
+        (13, 1, "low-risk", "github-actions[bot]", ["auto-merged"]),
+        (14, 1, "needs-vickey", "github-actions[bot]", []),
+        (15, 4, "risky", "github-actions[bot]", []),
+        (16, None, "risky", "", []),  # closed, never merged
+    ]
+    folder = tmp_path / "late"
+    folder.mkdir()
+    listed = []
+    for number, days, label, by, more in rows:
+        pr = {
+            "number": number,
+            "merged": days is not None,
+            "merged_at": None if days is None else (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "merged_by": {"login": by} if by else None,
+            "labels": [{"name": name} for name in [label, *more]],
+            "head": {"sha": "a" * 40, "ref": f"feat/x{number}", "repo": {"full_name": "o/r"}},
+            "base": {"ref": "main", "sha": "c" * 40, "repo": {"full_name": "o/r", "default_branch": "main"}},
+        }
+        (folder / f"{number}.json").write_text(json.dumps(pr), encoding="utf-8")
+        listed.append(pr)
+    (folder / "closed.json").write_text(json.dumps(listed), encoding="utf-8")
+    return str(folder)
+
+
+# KAN-697: GitHub can show a merge only after the sweep that sent it stopped looking.
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+def test_a_later_sweep_finishes_a_merge_that_github_showed_late(tmp_path: Path) -> None:
+    done, calls, out = _run_delete_sweep(
+        tmp_path, FAKE_VERDICT="not-ready", FAKE_LATE_DIR=_closed_prs(tmp_path)
+    )
+    changes = [c for c in calls if c.startswith(("pr merge", "pr edit", "pr comment", "api --method"))]
+    assert changes == [
+        "api --method DELETE repos/o/r/git/refs/heads/feat%2Fx11",
+        "pr edit 11 --repo o/r --add-label auto-merged",  # last, so a cut-off sweep is finished by the next one
+    ]
+    assert "PR 11: finished an earlier merge" in done.stdout
+    assert (tmp_path / "timeout.log").read_text(encoding="utf-8").splitlines() == ["60 delete-branch"]
+    assert out == ["merged=1", "updated="]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+def test_a_closed_list_that_cannot_be_read_warns_and_the_open_prs_are_still_handled(tmp_path: Path) -> None:
+    done, calls, out = _run_delete_sweep(tmp_path, FAKE_VERDICT="ready", FAKE_CLOSED_RC="1")
+    assert "::warning::could not read the closed PRs" in done.stdout
+    assert [c.split()[2] for c in calls if c.startswith("pr merge")] == ["5", "6"]
+    assert out == ["merged=1", "updated="]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+def test_a_late_merge_that_cannot_be_read_warns_and_the_sweep_goes_on(tmp_path: Path) -> None:
+    folder = _closed_prs(tmp_path)
+    (Path(folder) / "11.json").write_text("<html>", encoding="utf-8")
+    done, calls, out = _run_delete_sweep(tmp_path, FAKE_VERDICT="not-ready", FAKE_LATE_DIR=folder)
+    assert "::warning::PR 11: could not read the closed PR" in done.stdout
+    assert not any(c.startswith(("pr edit 11 ", "api --method DELETE")) for c in calls)
+    assert "api repos/o/r/pulls/6" in calls
+    assert out == ["merged=0", "updated="]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+def test_a_paused_sweep_finishes_no_late_merge(tmp_path: Path) -> None:
+    pause = json.dumps([{"number": 1, "state": "open", "labels": [{"name": "auto-work-paused"}]}])
+    done, calls, out = _run_delete_sweep(
+        tmp_path, FAKE_VERDICT="ready", FAKE_LATE_DIR=_closed_prs(tmp_path), FAKE_PAUSE=pause
+    )
+    assert "Auto-work is paused" in done.stdout
+    assert len(calls) == 1 and "issues?state=open" in calls[0]
+    assert out == ["merged=0", "updated="]
 
 
 def _run_delete_sweep(tmp_path: Path, **fakes: str) -> tuple[Any, list[str], list[str]]:

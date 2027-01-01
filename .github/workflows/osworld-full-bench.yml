@@ -45,7 +45,7 @@ on:
         description: "Start no task that might not end within this many minutes (45 to 870); lowered if the VM's 17 hours leave less, and to 290 on each part with machines above 1"
         default: "840"
       max_steps:
-        description: "Step cap per task"
+        description: "Step cap per task (1 to 200)"
         default: "50"
       model:
         description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 16 to 27 times the default Gemini's per-token price, estimated from prices not measured)"
@@ -202,6 +202,8 @@ jobs:
           for number in "$LIMIT" "$MAX_STEPS"; do
             case "$number" in (*[!0-9]* | "") echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
           done
+          # [[ =~ ]] matches the whole value.
+          if ! [[ "$MAX_STEPS" =~ ^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then echo "::error::max_steps must be a number from 1 to 200"; exit 1; fi
           case "$MAX_COST" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
           if ! awk -v cost="$MAX_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
           case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac

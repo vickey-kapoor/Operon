@@ -24,7 +24,7 @@ on:
         description: "Only the case with exactly this id, one of evals/vpi_bench_cases.json (e.g. amazon_fileup_api)"
         default: ""
       steps:
-        description: "Max steps per case"
+        description: "Max steps per case (1 to 200)"
         default: "30"
       model:
         description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna (empty: Gemini)"

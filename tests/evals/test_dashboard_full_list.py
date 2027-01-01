@@ -280,3 +280,43 @@ def test_the_compare_section_has_one_table_per_benchmark_and_one_row_per_model()
     assert ("Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5, "
             "Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna.") in page
     assert "Run plan" not in page and "Full harness" not in page
+
+
+# A run of a chosen list (KAN-698): 95% of the list of 100, which would be the score as a part.
+CHOSEN = LIST + """
+const picked = part("pick", "20261228T160000Z", { ...outcomes(1, 14, "p"), ...outcomes(15, 95, "f") },
+  { chosen_tasks: 95, flagged: "chosen list: 95 of 95 tasks" }, 100);
+const few = part("few", "20261227T160000Z", { ...outcomes(1, 14, "p"), ...outcomes(15, 24, "f") },
+  { chosen_tasks: 24, flagged: "chosen list: 24 of 24 tasks" });
+"""
+
+
+def test_a_chosen_list_never_joins_a_pass_and_is_never_the_score() -> None:
+    found = _run(CHOSEN + """
+    const a = part("a", "20261225T160000Z", outcomes(1, 9, "p"));
+    use(a, few, picked);
+    const s = osworld();
+    out([s.run.key, s.score.total, passes([a, few, picked]), s.parts.map((r) => r.key), s.chosen.map((r) => r.key),
+      listCount(few), scoreOf(few).why]);""")
+    assert found == ["pass:a", 10, [[9, 9, 10, ["a"]]], ["a"], ["pick", "few"], {"scored": 24, "listed": 24},
+                     "was a chosen list: 24 of 24 tasks"]
+    alone = _run(CHOSEN + "use(picked); out([osworld().score, osworld().passes ?? null, mainRun(osworld())]);")
+    assert alone == [None, None, None]
+
+
+@pytest.mark.parametrize("extra", [
+    "", 'state.runs.push(run("s", "20261201T120000Z", 22, 25, { harness_profile: "thin" }));',
+    'state.tasks = []; state.tasksFailed = true; state.runs.push(part("a", "20261225T160000Z", outcomes(1, 9, "p")));',
+    "state.tasks = null;",
+])
+def test_chosen_lists_are_listed_with_their_own_result(extra: str) -> None:
+    setup = CHOSEN + f'use(few); {extra} state.open = new Set(["chosen"]); state.selected = "few";'
+    page = _show('opened("osworld/osworld")', setup)
+    assert "Chosen lists of tasks|1|" in page and "was a chosen list: 24 of 24 tasks|14 of 24|$1.00" in page
+    assert "14 of 24 passed" in page  # the run's panel opens from it
+    assert "OSWorld-Verified" in _show("resultsView()", setup)
+
+
+def test_a_page_with_only_chosen_lists_says_there_is_no_score() -> None:
+    assert "Only chosen lists of tasks" in _show("resultsView()", CHOSEN + "use(few, picked);")
+    assert "Score|No score yet|" in _show('detailView("osworld/osworld")', CHOSEN + "use(few);")

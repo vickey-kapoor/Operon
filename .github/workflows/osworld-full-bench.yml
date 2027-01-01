@@ -7,6 +7,7 @@
 # With machines above 1 (KAN-579) no VM is started: `check` also plans one part per machine, `split` runs each on a free
 # hosted runner (one Approve for all of them, no VM cost), and `join` (free, no secret) joins their reports into the
 # osworld-full-joined artifact. The one max_cost_usd is shared between the parts, so the run can pass it by up to N tasks.
+# With `tasks` (KAN-698) only the chosen tasks run, on the VM, instead of a part.
 # start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
 # One Approve click in the `paid-runs` environment (KAN-282, KAN-471): start-vm and the job on the VM wait for it at the
 # same time. The VM (about $0.20 an hour) bills from the click, and the job starts as soon as start-vm's runner is
@@ -76,6 +77,9 @@ on:
         type: choice
         default: "1"
         options: ["1", "2", "4", "8"]
+      tasks:
+        description: "Run only these tasks: ids separated by spaces, each a full id or its first 8 or more characters. Then leave part at 1/4 and machines at 1, and set limit to 0"
+        default: ""
 
 permissions:
   contents: read
@@ -179,6 +183,7 @@ jobs:
       DONE_CHECK: ${{ inputs.done_check }}
       EXACT_TASK: ${{ inputs.exact_task }}
       MACHINES: ${{ inputs.machines }}
+      TASKS: ${{ inputs.tasks }}
     outputs:
       runner_label: ${{ steps.label.outputs.label }}
       minutes: ${{ steps.minutes.outputs.minutes }}
@@ -205,6 +210,12 @@ jobs:
           case "$EXACT_TASK" in (on | off) ;; (*) echo "::error::exact_task must be on or off"; exit 1;; esac
           case "$MACHINES" in (1 | 2 | 4 | 8) ;; (*) echo "::error::machines must be 1, 2, 4 or 8"; exit 1;; esac
           if [ "$MACHINES" != 1 ] && [ "$PART" != "1/4" ]; then echo "::error::With machines above 1 the whole list is split: leave part at 1/4"; exit 1; fi
+          if [ -n "$TASKS" ]; then
+            case "$TASKS" in (*[!abcdef0123456789\ -]*) echo "::error::tasks must be task ids (the characters a-f, 0-9 and -), separated by spaces"; exit 1;; esac
+            if [ "$PART" != "1/4" ]; then echo "::error::With tasks only the chosen tasks run: leave part at 1/4"; exit 1; fi
+            if [ "$MACHINES" != 1 ]; then echo "::error::With tasks the run uses our VM: set machines to 1"; exit 1; fi
+            if [ "$LIMIT" != "0" ]; then echo "::error::With tasks every chosen task runs: limit starts at 5 and must be set to 0"; exit 1; fi
+          fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
@@ -221,13 +232,15 @@ jobs:
       - name: Check there is a task of this part left to run
         if: inputs.machines == '1'
         run: |
-          args=(run --list --part "$PART" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK" --model "$MODEL")
+          args=(run --list --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK" --model "$MODEL")
+          if [ -n "$TASKS" ]; then args+=(--tasks="$TASKS"); else args+=(--part "$PART"); fi
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           for report in "$RUNNER_TEMP"/resume/*.json; do
             if [ -f "$report" ]; then args+=(--resume "$report"); fi
           done
           tasks="$(python3 -m evals.osworld_full "${args[@]}")"
+          if [ -n "$TASKS" ]; then echo "$tasks"; fi
           if [ -z "$tasks" ]; then
             echo "::error::Every task of part $PART already has a score: the VM was not started"; exit 1
           fi
@@ -303,6 +316,7 @@ jobs:
       MAX_COST: ${{ inputs.max_cost_usd }}
       MAX_MINUTES: ${{ inputs.max_minutes }}
       MAX_STEPS: ${{ inputs.max_steps || '50' }}
+      TASKS: ${{ inputs.tasks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -343,9 +357,10 @@ jobs:
             minutes="$left"
           fi
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
-          args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$minutes"
+          args=(run --osworld-repo "$HOME/OSWorld-full" --max-minutes "$minutes"
                 --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --exact-task "$EXACT_TASK"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
+          if [ -n "$TASKS" ]; then args+=(--tasks="$TASKS"); else args+=(--part "$PART"); fi
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
@@ -362,8 +377,10 @@ jobs:
       - name: Summary
         if: always()
         run: |
+          title="part $PART"
+          if [ -n "$TASKS" ]; then title="chosen tasks"; fi
           {
-            echo "### OSWorld full list, part $PART"
+            echo "### OSWorld full list, $title"
             echo
             echo '```'
             tail -n 25 osworld.log 2>/dev/null || echo "no log"

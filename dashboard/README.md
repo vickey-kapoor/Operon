@@ -13,7 +13,8 @@ cost". A row shows the newest run that has a score; on the same day a pixels-onl
 score more than 45 days old says how old it is, a sample shows one block per task, and OSWorld 2.0 shows the 44.4%
 goal until it has a score.
 
-OSWorld-Verified is scored from the full list of 360 tasks, run in parts. Parts of the same setup, task list and
+OSWorld-Verified is scored from the full list of 360 tasks, run in parts. A run of a chosen list of tasks is no part:
+it never counts toward the score, and the page lists it with its own result under "Chosen lists of tasks". Parts of the same setup, task list and
 OSWorld version make one pass; a part that runs a task again that did not end in error starts a new pass. A task counts once, and a task
 with no score yet counts as not passed. A pass is the score once at least 90% of its tasks have one; until then the
 row shows the runs of 25 tasks. A pass with a part flagged for anything else (tools on, no price, a cost cap) is no

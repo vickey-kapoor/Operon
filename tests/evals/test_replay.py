@@ -735,9 +735,14 @@ def test_a_run_from_another_computer_replays_its_own_folders(tmp_path, system):
     # What that computer left behind: its host file, its settings and its own path in the log.
     (run.run_dir / "host.json").write_text(json.dumps(_ALICE[system]))
     _edit_settings(tmp_path, OPERON_CONFIG_DIR=None, OPERON_RUNTIME_ROOT=None, OPERON_RUNS_ROOT=None)  # the tests' own
-    log, here = run.run_dir / "run.jsonl", json.dumps(str(run.run_dir.resolve()))[1:-1]
-    assert here in log.read_text(encoding="utf-8")
-    log.write_text(log.read_text(encoding="utf-8").replace(here, json.dumps(run_folder)[1:-1]), encoding="utf-8")
+    log, rows = run.run_dir / "run.jsonl", []
+    for line in log.read_text(encoding="utf-8").split("\n"):
+        row = json.loads(line) if line.strip() else {}
+        if row.get("before_artifact_path"):
+            name = "/".join(Path(row["before_artifact_path"]).parts[-2:])  # step_1/before.png
+            row["before_artifact_path"] = _on(system, f"@/.var/runs/abc/{name}")
+        rows.append(json.dumps(row) if row else "")
+    log.write_text("\n".join(rows), encoding="utf-8")
     recording = rp.record_run(run.run_dir, task="t", mode="desktop")
     assert recording["host"]["folders"]["run"] == run_folder
     _replays(recording)

@@ -109,6 +109,7 @@ from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
     COST_NOT_RECORDED,
     ENDED_BY_ITSELF,
+    GEMINI_API_BASE_URL,
     SHARED_SETTINGS,
     add_cut_off_reserve,
     clean_lost,
@@ -312,7 +313,9 @@ def parse_verdict(text: str) -> Verdict:
 def gemini_judge(model: str) -> Judge:
     from operon.clients.gemini import GeminiHttpClient
 
-    client = GeminiHttpClient(api_key=os.getenv("GEMINI_API_KEY"), model=model, timeout_seconds=60.0)
+    # KAN-638: Google's Gemini endpoint, never the shell's endpoint or Vertex routing.
+    client = GeminiHttpClient(api_key=os.getenv("GEMINI_API_KEY"), model=model, timeout_seconds=60.0,
+                              use_vertex=False, api_base_url=GEMINI_API_BASE_URL)
 
     async def judge(task: LiveTask, screenshot: str) -> Verdict:
         prompt = JUDGE_PROMPT.format(intent=task.intent, check=task.check)

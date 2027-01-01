@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import io
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -372,6 +373,31 @@ async def test_a_killed_screens_run_keeps_its_spend_and_its_model_calls(tmp_path
     assert len(report["samples"]) == 2 and report["summary"]["cost_usd"] == pytest.approx(0.2)
     [folder] = (tmp_path / "runs").iterdir()
     assert scopes == [folder] * 3  # model_calls.jsonl goes into the log scope's folder
+
+
+@pytest.mark.parametrize(("flags", "effort"), [([], "low"), (["--effort", "high"], "high")])
+async def test_kan_638_the_screens_run_takes_no_effort_from_the_shell(tmp_path, monkeypatch, flags, effort) -> None:
+    def generate(folder):
+        return [{"id": t.id, "instruction": t.instruction, "image": "code.png", "bbox": [0, 0, 1, 1],
+                 "data_type": t.data_type, "screen": t.screen} for t in practice_screens.TARGETS]
+
+    async def run_samples(picked, dataset, make_backend, work_dir, **kwargs):
+        return [], None
+
+    asked: list = []
+    monkeypatch.setenv("OPERON_BROWSER_THINKING", "minimal")
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    monkeypatch.setattr(practice_screens, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(practice_screens, "generate", generate)
+    monkeypatch.setattr(grounding, "run_samples", run_samples)
+    monkeypatch.setattr(grounding, "BackendFactory", lambda model, level: asked.append(level))
+    args = practice_screens.build_parser().parse_args(["run", "--out-dir", str(tmp_path / "out"), *flags])
+
+    await practice_screens.run(args)
+
+    [path] = (tmp_path / "out").glob("practice-screens-*.json")
+    assert asked == [effort] and json.loads(path.read_text(encoding="utf-8"))["effort"] == effort
+    assert os.environ["OPERON_BROWSER_THINKING"] == "low"  # what anything else in this process reads
 
 
 def test_kan_513_the_screens_run_refuses_a_model_with_no_price(tmp_path, monkeypatch) -> None:

@@ -25,7 +25,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from evals import grounding
-from evals.bench_runner import current_gemini_model, shown_if_unsaved, write_atomically
+from evals.bench_runner import (
+    SHARED_SETTINGS,
+    current_gemini_model,
+    shown_if_unsaved,
+    use_shared_settings,
+    write_atomically,
+)
 from operon.core.run_logging import ensure_console_tag, run_log_scope
 
 WIDTH, HEIGHT = 2560, 1440
@@ -197,7 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out-dir", help=f"generate: where the screens go (default {OUT_DIR}); run: the report's folder")
     parser.add_argument("--only", action="append", help="only these target ids")
     parser.add_argument("--model", help=f"Gemini model (default: $OPERON_BROWSER_MODEL or {DEFAULT_MODEL})")
-    parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
+    parser.add_argument("--effort", help='Gemini thinking level (default: low, never the shell\'s; "" is the model\'s own)')
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-cost-usd", type=float, default=None,
                         help="start no new call once the run has spent this much (calls in flight can go over it); above 0 "
@@ -221,7 +227,8 @@ async def run(args: argparse.Namespace, make_backend=None) -> int:
     """Render the screens, ask the model once per target and save the report as the results arrive."""
     cap = cost_cap(args.max_cost_usd)
     model = current_gemini_model(args.model or os.getenv("OPERON_BROWSER_MODEL") or DEFAULT_MODEL)
-    effort = args.effort or os.getenv("OPERON_BROWSER_THINKING", "low") or None
+    use_shared_settings()  # KAN-638
+    effort = (SHARED_SETTINGS["OPERON_BROWSER_THINKING"] if args.effort is None else args.effort) or None
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     make_backend = make_backend or grounding.BackendFactory(model, effort)  # refuses a model with no price
     out_dir = Path(args.out_dir or grounding.BENCH_DIR)

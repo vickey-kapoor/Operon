@@ -71,6 +71,7 @@ import httpx
 
 from evals.bench_runner import (
     GEMINI_API_BASE_URL,
+    SHARED_SETTINGS,
     call_usage,
     checkout_version,
     current_gemini_model,
@@ -83,6 +84,7 @@ from evals.bench_runner import (
     run_prices,
     task_timing,
     usd,
+    use_shared_settings,
     write_atomically,
 )
 from evals.failure_cause import no_score_line
@@ -731,7 +733,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--per-set", type=int, default=DEFAULT_PER_SET, help="samples per set")
     parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.5-flash-lite)")
-    parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
+    parser.add_argument("--effort", help='Gemini thinking level (default: low, never the shell\'s; "" is the model\'s own)')
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
         "--max-cost-usd", type=usd, default=_max_cost_default(),
@@ -746,7 +748,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--zoom", choices=("off", "dense", "always"),
-        help="refine each click on a zoomed crop (KAN-82; sets OPERON_ZOOM, default: $OPERON_ZOOM or dense)",
+        help="refine each click on a zoomed crop (KAN-82; sets OPERON_ZOOM, default: dense, never the shell's)",
     )
     parser.add_argument("--list", action="store_true", help="list the selected samples and exit (no model calls)")
     parser.add_argument("--json", action="store_true")
@@ -786,7 +788,8 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
             print(f"{s.id:24} {s.set:10} {s.data_type:5} {s.source:28} {s.instruction}")
         return 0
     model = current_gemini_model(args.model or _default_model())
-    effort = args.effort or os.getenv("OPERON_BROWSER_THINKING", "low") or None
+    use_shared_settings()  # KAN-638: before effort and zoom are read
+    effort = (SHARED_SETTINGS["OPERON_BROWSER_THINKING"] if args.effort is None else args.effort) or None
     if args.zoom:
         os.environ["OPERON_ZOOM"] = args.zoom
     zoom = zoom_settings()

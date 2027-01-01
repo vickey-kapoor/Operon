@@ -126,6 +126,17 @@ _UNRECORDED_MODEL_CALLS = {
 _ON = frozenset({"1", "true", "on", "yes"})
 
 
+def message_text(exc: BaseException) -> str:
+    """The whole masked message of ``exc``, as ``bench_runner.message_text``: a report helper may not import that module
+    (a test in ``tests/ci/test_pr_gate.py``). Never raises; if it cannot be masked, it is withheld (KAN-689)."""
+    from operon.core.secret_text import WITHHELD, saved_text
+
+    try:
+        return saved_text(str(exc))
+    except Exception:  # fail closed: the raw text must not get out
+        return WITHHELD
+
+
 def require_no_unrecorded_model_calls(settings: dict) -> None:
     """Refuse settings that turn on a model call the recording does not capture (raises :class:`RecordingError`)."""
     for name, what in _UNRECORDED_MODEL_CALLS.items():
@@ -1480,7 +1491,7 @@ def _play(path: Path, url: str, *, as_json: bool) -> int:
                    message=result.message, status=result.status, model_view_changes=result.model_view_changes)
         code = 0 if result.ok else 1
     except (RecordingError, OSError, ValueError, KeyError) as exc:
-        out["message"] = f"cannot replay {path.name}: {exc}"
+        out["message"] = f"cannot replay {path.name}: {message_text(exc)}"
         code = 2
     if as_json:
         print(json.dumps(out))
@@ -1513,7 +1524,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 changed = stamp_recording(data)
             except RecordingError as exc:
-                print(f"FAIL  {path}: {exc}")
+                print(f"FAIL  {path}: {message_text(exc)}")
                 return 1
             if changed:
                 path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -1525,7 +1536,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             print(json.dumps(record_run(args.run_dir, task=args.task, mode=args.mode), indent=2))
         except RecordingError as exc:
-            print(f"cannot record: {exc}", file=sys.stderr)
+            print(f"cannot record: {message_text(exc)}", file=sys.stderr)
             return 1
         return 0
     failed = 0
@@ -1533,7 +1544,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = asyncio.run(replay(_read_json(path)))
         except RecordingError as exc:
-            print(f"FAIL  {path}: {exc}")
+            print(f"FAIL  {path}: {message_text(exc)}")
             failed += 1
             continue
         print(("ok    " if result.ok else "FAIL  ") + result.message)

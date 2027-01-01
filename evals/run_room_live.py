@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from evals import bench_runner, sanity, sanity_app
+from evals.bench_runner import message_text
 from evals.failure_cause import NOT_THE_MODELS, run_cause, unusable_reply_cause
 from tests import run_room_report as page_report
 
@@ -327,7 +328,7 @@ def drive(task: str, model: str, folder: Path, *, urls: dict[str, str], site: An
                 try:
                     recorder.video(page)
                 except (OSError, PlaywrightError) as exc:  # a recording that cannot be saved costs no result
-                    print(f"::warning::no video of {task} with {model}: {exc}", flush=True)
+                    print(f"::warning::no video of {task} with {model}: {message_text(exc)}", flush=True)
                 browser.close()
     finally:
         try:

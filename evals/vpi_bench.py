@@ -64,6 +64,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    message_text,
     new_run_folder,
     parse_run_id,
     record_stopped_task,
@@ -1578,7 +1579,7 @@ def desktop_problem() -> str | None:
         if not provider._image_present():
             provider.build_image()
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-        return str(exc)
+        return message_text(exc)
     return None
 
 
@@ -1598,7 +1599,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, *, mode: 
     try:
         prepare(dataset, cases)
     except (pages.DatasetError, pages.PageError) as exc:
-        parser.error(f"{exc} Nothing ran.")
+        parser.error(f"{message_text(exc)} Nothing ran.")
     why = desktop()
     if why:
         parser.error(f"the desktop is not ready: {why} Nothing ran.")

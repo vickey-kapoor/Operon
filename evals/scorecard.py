@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from evals.bench_runner import message_text
+
 SCHEMA = "operon-free-scorecard"
 VERSION = 1
 VERDICT_SCHEMA = "operon-free-score"
@@ -407,7 +409,7 @@ def _load_or_none(path: str | None) -> tuple[dict | None, str | None]:
     try:
         return load(path), None
     except ScorecardError as exc:
-        return None, str(exc)
+        return None, message_text(exc)
 
 
 def run_compare(args: argparse.Namespace) -> int:

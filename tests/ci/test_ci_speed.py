@@ -5,10 +5,13 @@ Linux runs the full offline suite. Windows defers CI and evaluation tooling on P
 
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -216,6 +219,64 @@ def test_the_gitleaks_download_retries_a_busy_github_and_still_checks_the_hash()
     assert " --retry 5 --retry-all-errors --connect-timeout 30 " in curl
     assert " --max-time 60 --retry-max-time 180 " in curl  # a stalled try ends, and the retries stop well inside the job's limit
     assert run.index("curl ") < run.index('echo "${GITLEAKS_SHA256}') < run.index("sha256sum -c -") < run.index("tar -x")
+
+
+def _gitleaks_job() -> dict[str, Any]:
+    security = yaml.safe_load((ROOT / ".github/workflows/security.yml").read_text(encoding="utf-8"))
+    return security["jobs"]["gitleaks"]
+
+
+def test_the_saved_gitleaks_copy_is_restored_before_the_checkout_in_a_job_with_no_key() -> None:
+    job = _gitleaks_job()
+    cache, checkout = job["steps"][:2]
+    assert cache["uses"].startswith("actions/cache@") and checkout["uses"].startswith("actions/checkout@")
+    assert cache["timeout-minutes"] <= 2 and "continue-on-error" not in cache  # a required check (KAN-319)
+    assert cache["env"]["SEGMENT_DOWNLOAD_TIMEOUT_MINS"] == "1"
+    assert cache["with"] == {"path": "${{ runner.temp }}/gitleaks-saved",
+                             "key": "gitleaks-${{ env.GITLEAKS_VERSION }}-${{ env.GITLEAKS_SHA256 }}"}
+    assert "secrets." not in str(job)
+
+
+def _tarball(text: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        info = tarfile.TarInfo("gitleaks")
+        info.size = len(text)
+        archive.addfile(info, io.BytesIO(text))
+    return buffer.getvalue()
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
+@pytest.mark.parametrize(
+    ("saved", "downloads", "installs"),
+    [("good", False, True), ("changed", False, False), ("changed", True, True), (None, True, True), (None, False, False)],
+)
+def test_gitleaks_installs_from_a_checked_saved_copy_or_the_download(
+    tmp_path: Path, saved: str | None, downloads: bool, installs: bool
+) -> None:
+    run = next(step["run"] for step in _gitleaks_job()["steps"] if step.get("name") == "Install gitleaks")
+    good, temp = _tarball(b"the pinned tool"), tmp_path / "temp"
+    temp.mkdir()
+    (tmp_path / "release.tar.gz").write_bytes(good)
+    copy = temp / "gitleaks-saved" / "gitleaks.tar.gz"
+    if saved:
+        copy.parent.mkdir()
+        copy.write_bytes(good if saved == "good" else _tarball(b"something else"))
+    curl = tmp_path / "curl"
+    body = 'while [ "$1" != -o ]; do shift; done; cp "$RELEASE" "$2"' if downloads else "exit 22"
+    curl.write_text(f"#!/usr/bin/env bash\necho called >> \"$CALLS\"\n{body}\n")
+    curl.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(temp),
+           "GITLEAKS_VERSION": "0.0.0", "GITLEAKS_SHA256": hashlib.sha256(good).hexdigest(),
+           "RELEASE": str(tmp_path / "release.tar.gz"), "CALLS": str(tmp_path / "calls")}
+
+    done = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True, timeout=30)
+
+    assert (done.returncode == 0) is installs, done.stdout + done.stderr
+    assert (tmp_path / "calls").exists() is (saved != "good")
+    assert (temp / "gitleaks").exists() is installs
+    if installs:
+        assert (temp / "gitleaks").read_bytes() == b"the pinned tool" and copy.read_bytes() == good
 
 
 def test_a_push_and_a_dispatch_on_main_share_a_concurrency_group() -> None:

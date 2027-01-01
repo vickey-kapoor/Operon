@@ -25,6 +25,8 @@ import sys
 import time
 from pathlib import Path
 
+from evals.bench_runner import message_text
+
 TASK = "Add one pack of AA batteries to the cart in the shop, then stop."
 
 
@@ -65,7 +67,7 @@ async def _stop(http, run_id: str) -> None:
     try:
         (await http.post(f"/app/api/runs/{run_id}/stop")).raise_for_status()
     except httpx.HTTPError as exc:
-        print(f"could not stop run {run_id}: {exc}", file=sys.stderr)
+        print(f"could not stop run {run_id}: {message_text(exc)}", file=sys.stderr)
 
 
 async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: float) -> dict:

@@ -3265,7 +3265,9 @@ def _free_modules() -> set[str]:
 # evals.waa (KAN-184) left this set when a paid workflow started running it (now waa-bench.yml).
 # evals.practice_screens (KAN-577) calls a paid model when run by hand, and evals.practice imports it: both stay
 # needs-vickey.
-_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench", "evals.practice", "evals.practice_screens"}
+# evals.month_budget (KAN-713) holds the month's cap and says whether a paid run may spend: only Vickey merges it.
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench", "evals.month_budget", "evals.practice",
+                          "evals.practice_screens"}
 
 
 def _helper_modules() -> set[str]:

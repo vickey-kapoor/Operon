@@ -347,6 +347,18 @@ def _zip_run(run_id: str, *, raw: bool) -> tuple[RunStatus, bytes]:
     return state.status, buffer.getvalue()
 
 
+def saved_as_running(run_id: str) -> bool:
+    """Whether the run's state.json says it is running. False for a missing or refused folder or file."""
+    try:
+        state_path = safe_run_dir(runs_root(), run_id) / "state.json"
+    except FileNotFoundError:
+        return False
+    if not state_path.exists():
+        return False
+    state = load_state_from_path(state_path)
+    return state.run_id == run_id and state.status is RunStatus.RUNNING
+
+
 def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> AgentState | None:
     """Mark stale running browser runs as failed when no live session remains."""
     try:

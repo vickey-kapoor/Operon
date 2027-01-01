@@ -532,7 +532,9 @@ async def test_a_look_after_an_ended_runs_save_was_lost_does_not_end_it_again(mo
     await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
     monkeypatch.setattr(background_writer, "_replace", real)
 
-    await _look(page, run_id)
+    assert await _look(page, run_id) == "succeeded"
+    loop.run_store._runs.clear()  # as after a restart
+    assert await _look(page, run_id) == "succeeded"
 
     assert _run_ends(tmp_path, run_id) == ["finished"]
 
@@ -553,6 +555,42 @@ async def test_a_look_at_a_stopped_saved_run_whose_save_was_lost_does_not_end_it
     await STOPS["desktop"](run_id)
     monkeypatch.setattr(background_writer, "_replace", real)
 
-    await _look(page, run_id)
+    assert await _look(page, run_id) == "cancelled"
+    current_runtime().stopped_saved_runs.clear()  # as after a restart
+    assert await _look(page, run_id) == "cancelled"
 
     assert len(_run_ends(tmp_path, run_id)) == 1
+
+
+async def test_a_look_does_not_save_an_ended_run_whose_file_is_right(monkeypatch, tmp_path):
+    """KAN-686."""
+    loop = _run_without_a_page(monkeypatch, tmp_path)
+    run_id = loop.run_store.create_run("Save the form", start_url="https://example.com/").run_id
+    await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
+    real, swapped = background_writer._replace, []
+
+    def spy(tmp, path):
+        swapped.append(path.name)
+        real(tmp, path)
+
+    monkeypatch.setattr(background_writer, "_replace", spy)
+    assert await _look("run", run_id) == "succeeded"
+
+    assert "state.json" not in swapped
+
+
+@pytest.mark.parametrize("page", ["list", "run"])
+async def test_a_look_tries_the_lost_save_again_until_the_disk_takes_it(monkeypatch, tmp_path, page):
+    """KAN-686."""
+    loop = _run_without_a_page(monkeypatch, tmp_path)
+    run_id = loop.run_store.create_run("Save the form", start_url="https://example.com/").run_id
+    await browser.step_run(StepRequest(run_id=run_id))
+    real = _lose_state_saves(monkeypatch)
+    await loop.run_store.set_status(run_id, RunStatus.SUCCEEDED)
+
+    assert await _look(page, run_id) == "running"
+    assert _run_ends(tmp_path, run_id) == ["finished"]
+    monkeypatch.setattr(background_writer, "_replace", real)
+
+    assert await _look(page, run_id) == "succeeded"
+    assert _run_ends(tmp_path, run_id) == ["finished"]

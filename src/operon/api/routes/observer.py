@@ -22,6 +22,7 @@ from operon.api.observer import (
     list_runs,
     load_run_snapshot,
     reconcile_orphaned_browser_run,
+    saved_as_running,
 )
 from operon.api.run_export import EXPORT_WITHHELD, needs_cleaning
 from operon.api.run_usage import usage_dashboard
@@ -44,16 +45,30 @@ def _executor_of_run(run_id: str):
 
 
 async def _reconcile(run_id: str, current_url: str | None) -> None:
-    """Mark a browser run whose page is gone as interrupted, unless this process knows how it ended.
+    """Mark a browser run whose page is gone as interrupted, unless this process knows it stopped running.
 
-    KAN-686: the ending's save may still be queued (or lost), so the file can show a finished run as running.
-    No await before the look in memory: nothing may change between the caller's page read and it."""
+    KAN-686: that run's last save may still be queued or have been lost, so the file can show it as running.
+    A lost save is saved again here. No await before the look in memory: nothing may change between the
+    caller's page read and it."""
     if current_url is None:
-        own = _loops.loop_for_run(run_id)
-        held = _held_record(run_id, own if own is not None else get_agent_loop())
-        ended = held is not None and held.status is not RunStatus.RUNNING
-        if ended or run_id in current_runtime().stopped_saved_runs:
-            await bg_writer.flush()  # so the snapshot shows the real ending
+        record = current_runtime().stopped_saved_runs.get(run_id)
+        if record is not None:
+            store = _loops.desktop_read_view().run_store
+        else:
+            own = _loops.loop_for_run(run_id)
+            loop = own if own is not None else get_agent_loop()
+            record = _held_record(run_id, loop)
+            if record is not None and record.status is not RunStatus.RUNNING:
+                store = loop.run_store
+            else:
+                record = None
+        if record is not None:
+            await bg_writer.flush()  # a queued save lands
+            if saved_as_running(run_id):
+                # The save was lost. No await between that read and this save. If the disk still refuses it,
+                # the page shows "running" and the next look tries again.
+                await store.save_state(record)
+                await bg_writer.flush()
             return
     reconcile_orphaned_browser_run(run_id, has_live_session=current_url is not None)
 

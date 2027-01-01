@@ -424,7 +424,7 @@ class GroundingDataset(Dataset):
     def __init__(self, cache_dir: Path = CACHE_DIR, http: httpx.Client | None = None,
                  saved_dir: Path | None = None, store_dir: Path | None = None) -> None:
         super().__init__(cache_dir, http)
-        self.http = _RetryingHttp(self.http)  # type: ignore[assignment]  # only get and head are used
+        self.http = _RetryingHttp(self.http)  # only get and head are used
         self.saved_dir, self.store_dir = saved_dir, store_dir
         self.pins: dict[str, str] = json.loads(PINS_FILE.read_text(encoding="utf-8"))
         self._locks: dict[str, threading.Lock] = {}

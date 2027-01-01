@@ -57,7 +57,7 @@ Approve), `~/.operon` and a local `.env`.
   - **Wording in the PR description starts no new round (KAN-700).** When a problem is only in the description's wording, Operon reviewer corrects
     the description itself and says what it changed in its "Checked by" comment (`docs/merging.md`, "Who does it"). It never writes a claim it has not
     checked: when a fact or its source is missing and it cannot find it, that goes back to the coder. So does every problem in a file (code, tests,
-    docs, lesson lines) and every safety problem, also when it was the description that showed it.
+    docs, lesson lines) and every safety problem, also when it was the description that showed it. When unsure, it is not wording, and it goes back.
   - **Round 1 lists every problem.** The reviewer reads the whole change before it sends anything back, then sends all it found in one list, small ones
     too. Every later round is a new session, so it reads the whole change too, and checks everything that changed since the last checked head, not only the fixes.
     A real problem found late is still reported, with a note that round 1 missed it. None of this limits what Codex, the verifier or Fable look at.
@@ -65,8 +65,10 @@ Approve), `~/.operon` and a local `.env`.
     word, and where it was given. A bare "yes" that arrives without its question is not acted on: ask the sender for the question.
   - **Operon planning and research decides that a job is big or unclear (KAN-700)**, and plans it in its own session before sending it to Operon
     coder (the pipeline skill, "Two sessions per job", says what counts as big and where the plan goes). If Operon coder finds during a build that a
-    job is bigger than it looked, so big or unclear by that measure, the build session stops, leaves any PR a draft without the `ready-to-check` label and writes what it found in a
-    Jira comment on the story, and the Operon coder chat sends the job back to the planning project.
+    job is bigger than it looked (it needs more than one PR, or much more than the story says), the build session stops, leaves any PR a draft without the
+    `ready-to-check` label and writes what it found in a Jira comment on the story. The Operon coder chat takes the job off its queue and sends it back to the planning project.
+    The story stays In Progress, so nobody else takes it, until the plan is on it: then the planning project moves it back to To Do and sends it again, and
+    it joins the queue like any other job. A job that is only unclear does not go back: take the safest reading ("When a build hits something unexpected", below).
   - **The split is permanent (Vickey, 2027-01-01, on a card: "Keep it, with two small changes"; KAN-658, KAN-700).** It applies to every job except
     the builds in the next line. The two changes are who corrects the description and who decides that a job is big, both above.
   - The builds the planning project already had running do not change hands: the planning project takes those all the way.
@@ -245,7 +247,7 @@ Approve), `~/.operon` and a local `.env`.
   and can be undone, Claude decides and lists it in the 6 PM review. Otherwise it waits there for her yes. This changes
   nothing she is always asked about (above).
   - A story turns out much bigger than the spec said: pause it and ask in the review. In Operon coder, send it back to the planning project, which
-    does the asking ("Who does what", above).
+    plans it and does the asking ("Who does what", above).
   - The audit missed something and code would break: fix it if it is inside the spec, else ask in the review.
   - A test or check keeps failing: retry, then park the PR and say why. Never weaken the check.
   - Two builds touch the same code: run them one after the other.

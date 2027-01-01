@@ -29,7 +29,7 @@ The only exceptions are the builds the planning project ships itself (`docs/CLAU
 - **A big or unclear job gets its own planning session first**: it needs more than one PR, or the story leaves a design choice
   open. Operon planning and research decides that, and runs the session before it sends the job to Operon coder. That session writes no code. It puts
   the plan in a Jira comment on the story and stops; the build session starts from it. A build session that finds the job is bigger than it
-  looked, so big or unclear by this measure, stops and sends it back to planning (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects").
+  looked (more than one PR, or much more than the story says) stops, and it goes back to planning; for one that is only unclear it takes the safest reading (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects").
 
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes

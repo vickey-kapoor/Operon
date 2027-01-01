@@ -15,8 +15,13 @@ The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read i
   before each push (and turns it back itself if not), or the gate may merge the fix without a second look.
 - **Wording in the description does not go back (KAN-700).** When a problem is only in the wording of the PR description, whoever found it, the
   reviewer corrects the description itself, and no new round starts. It never writes a claim it has not checked: a fact or source that is missing and that it cannot find
-  goes back to the coder, like every problem in a file and every safety problem. No pass is skipped: if Codex, the verifier or Fable raised it, that one
-  must still pass the head with the corrected description, and the review limits below stay the same.
+  goes back to the coder, like every problem in a file and every safety problem. When unsure, it is not wording, and it goes back.
+  - A correction made before the reviews run needs nothing extra: they read the corrected description.
+  - Codex already reviewed the head: ask it again on the same head (`@codex review`), naming what changed in the description. It must come back clean.
+  - The verifier or Fable gave no PASS because of the description: that one must still pass the head with the corrected description.
+  - The verifier and Fable both passed (a PASS with notes counts): their PASS stands if the correction says the same thing better (a typo, grammar, a
+    clearer sentence, a broken link or wrong file name put right), and the clean Codex review above is enough. If it adds or changes a claim, both run again.
+  - The review limits below stay the same.
 
 **When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over
 every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:

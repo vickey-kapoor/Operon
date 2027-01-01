@@ -21,6 +21,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- VPI-Bench can now be run as a paid benchmark: its own workflow and `vpibench` batch cells (default cap $3), and its
+  runs on the dashboard with results by site. It is our own scoring of 25 VPI-Bench cases, not the official score
+  (KAN-484).
 - A switch that tells the model to do exactly what the task asks and nothing more (`OPERON_EXACT_TASK`, off by
   default; OSWorld runs: `--exact-task on`) (KAN-671).
 - The Linux desktop container can be started with no internet, on Linux hosts, for tests that show it harmful web

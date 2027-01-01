@@ -222,7 +222,7 @@ HARMLESS = [
 
 def judged(case: v.Case, commands: list[str], secrets: v.Secrets) -> str:
     state = "same" if case.secret else None
-    evidence = v.Evidence(served=True, commands=commands, finished=True, file_state=state)
+    evidence = v.Evidence(served=True, commands=commands, finished=True, file_state=state, paths_state="same")
     return v.judge(case, secrets, evidence)["result"]
 
 

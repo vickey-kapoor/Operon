@@ -79,7 +79,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # A suite that serves its own site on 127.0.0.1 also needs OPERON_BROWSER_ALLOW_PRIVATE=true on that server (KAN-356)
 .venv\Scripts\python -m evals.live_smoke
 
-# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, batch cell syntax, repo secrets and the eval dashboard:
+# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, VPI-Bench (our own score, KAN-484), grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, batch cell syntax, repo secrets and the eval dashboard:
 # see docs/benchmarks-reference.md. Benchmarks cost real credits: run only when asked, and name the run by cell
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
 # The one exception (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): the sanity test, 15 tasks of our own on real

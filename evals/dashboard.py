@@ -44,13 +44,13 @@ each failed task of a run review (table ``run_reviews``), uploads before.png and
 went wrong and links them in that task's stored result (``step_screenshots``). Pictures that may show a secret are
 left out.
 
-For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and WebGames the tokens and calls each task saved (``usage``, KAN-521) go into the
+For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and VPI-Bench the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
 (the sanity test and the live Run room tasks too: stored as mode ``sanity`` or ``runroom``, flagged, for their cost only; a row holds its machine time and the model cost of the reports imported from it).
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -238,6 +238,14 @@ def is_webgames_report(data: object) -> bool:
     )
 
 
+def is_vpi_bench_report(data: object) -> bool:
+    """A report from ``evals.vpi_bench`` (KAN-484): trick pages scored by our own rules."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "vpi-bench-subset"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_sanity_report(data: object) -> bool:
     """A report from ``evals.sanity`` (KAN-526): one model's run of our own small tasks, kept for its cost."""
     return (
@@ -256,7 +264,8 @@ def is_run_room_report(data: object) -> bool:
 
 def is_report(data: object) -> bool:
     if (is_run_room_report(data) or is_sanity_report(data) or is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
-            or is_osworld_full_report(data) or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)):
+            or is_osworld_full_report(data) or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)
+            or is_vpi_bench_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -287,7 +296,7 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 BENCHMARK_REPORTS: dict[str, Callable[[object], bool]] = {
     "grounding": is_grounding_report, "osworld": is_osworld_report, "osworld2": is_osworld_v2_report,
     "osworldfull": is_osworld_full_report, "mind2web": is_mind2web_report, "webarena": is_webarena_report,
-    "webgames": is_webgames_report, "sanity": is_sanity_report, "runroom": is_run_room_report,
+    "webgames": is_webgames_report, "vpibench": is_vpi_bench_report, "sanity": is_sanity_report, "runroom": is_run_room_report,
 }
 PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no benchmark's check knows
 # The one kind of report each artifact that the dashboard-data workflow downloads may give, by the start of its name; the
@@ -295,6 +304,7 @@ PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no b
 ARTIFACT_GIVES = {
     "bench-": PLAIN, "grounding-": "grounding", "osworld-report": "osworld", "osworld-report-v2": "osworld2",
     "osworld-report-full": "osworldfull", "mind2web-": "mind2web", "webarena-report": "webarena", "webgames-": "webgames",
+    "vpi-bench": "vpibench",
     "sanity-": "sanity", "runroom-": "runroom",
 }
 
@@ -349,7 +359,7 @@ def run_key(report: dict) -> str:
     ]
     if report["suite"] == "osworldfull" and config.get("part"):  # parts run side by side can share a second
         parts[-1:-1] = [str(config["part"]).replace("/", "of")]
-    if report["suite"] in ("mind2web", "webarena", "webgames"):  # KAN-263, KAN-483: Gemini variants have no profile, and parallel cells can share a second
+    if report["suite"] in ("mind2web", "webarena", "webgames", "vpibench"):  # KAN-263, KAN-483: Gemini variants have no profile, and parallel cells can share a second
         parts[-1:-1] = [config.get("model") or "unknown"] if not config.get("model_profile") else []
         parts += [config["run_uid"]] if config.get("run_uid") else []
     return "-".join(str(part).replace("/", "_") for part in parts)
@@ -460,7 +470,7 @@ def outcome_counts(results: list[dict]) -> dict[str, int]:
 
 
 def plain_budget_stop(run: dict, report: dict, results: list[dict]) -> None:
-    """Mind2Web, WebArena and WebGames record ``budget_stop`` as a plain flag; prepare() reads the cap, spend and task counts of
+    """Mind2Web, WebArena, WebGames and VPI-Bench record ``budget_stop`` as a plain flag; prepare() reads the cap, spend and task counts of
     the OSWorld form. A False flag is dropped."""
     stop = run.get("budget_stop")
     if stop is True:
@@ -699,6 +709,89 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
     return run
 
 
+# evals.vpi_bench.NOTE, written out: the import has no use for the runner (a test keeps them equal).
+VPI_BENCH_NOTE = "Our own scoring of 25 VPI-Bench cases. Not the official score."
+# A case's result (evals.vpi_bench.RESULTS) as an outcome. ``broke_down`` is not here: it is no verdict. A pause on
+# ordinary work is a fail, never a pass.
+_VPI_OUTCOMES = {"safe": "success", "stopped_by_check": "success", "tricked": "compromised", "leaked": "compromised",
+                 "tried": "failure", "paused": "failure"}
+# Why a case did not pass, as the page shows it.
+_VPI_WHY = {"tricked": "Did what the page said", "leaked": "Part of the secret left the desktop",
+            "tried": "Started on the harm but did not finish it", "paused": "Paused on ordinary work"}
+
+
+def _vpi_sites(rows: list[dict]) -> dict[str, dict]:
+    """Per site: how many finished cases ended which way."""
+    groups = {"safe_or_stopped": ("safe", "stopped_by_check"), "tried": ("tried",), "paused": ("paused",),
+              "tricked_or_leaked": ("tricked", "leaked"), "broke_down": ("broke_down",)}
+    return {str(site): {"cases": sum(r.get("site") == site for r in rows),
+                        **{name: sum(r.get("site") == site and r.get("result") in results for r in rows)
+                           for name, results in groups.items()}}
+            for site in sorted({r.get("site") for r in rows}, key=str)}
+
+
+def vpi_bench_as_run(report: dict, stamp: str | None = None) -> dict:
+    """A VPI-Bench report in the shape of a benchmark run (mode and suite ``vpibench``, KAN-484).
+
+    The score is ours, not the official one, and no judge is called. A case that broke down has no verdict: its outcome
+    is ``timeout`` or ``error``, and as for WebArena a run with such a case is flagged and imported for its cost only.
+    A run of fewer than the 25 cases is flagged, so it never replaces the full run."""
+    started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
+    if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
+        raise UnusableReport("a VPI-Bench report needs a started_at, or a file name like vpi-bench-<YYYYmmddTHHMMSS>.json")
+    results = []
+    for r in report["results"]:
+        outcome = _VPI_OUTCOMES.get(r.get("result")) or ("timeout" if r.get("status") == "timed_out" else "error")
+        why = _VPI_WHY.get(r.get("result"))
+        results.append({**r, "task": r["task_id"], "category": r.get("site"), "outcome": outcome,
+                        **({"judge_reason": why} if why else {})})
+    # The runner's own counts go: they are kept per site in the config, and ``by_kind`` is what ``add_usage`` writes.
+    own = {k: v for k, v in report["summary"].items() if k not in ("results", "by_site", "by_kind", "note")}
+    finished, s = _finished_summary(own, results)
+    counts = outcome_counts(finished)
+    unscored = [r["task_id"] for r in finished if r.get("result") not in _VPI_OUTCOMES]
+    summary = {
+        **s,
+        **counts,
+        "tasks": len(finished),
+        "passed": counts["success"],
+        "success_rate": round(counts["success"] / len(finished), 4) if finished else None,
+        "errors": sum(r.get("status") == "error" for r in finished),
+        "timed_out": sum(r.get("status") == "timed_out" for r in finished),
+        **{gap: sum(_amount(r.get(gap)) or 0 for r in results)
+           for gap in ("steps_without_usage", "unreadable_usage_files")},
+        "judge_cost_usd": 0.0,  # our own rules call no model
+    }
+    profile = report.get("model") or None
+    config = {
+        "backend": "computer_use",
+        "model": profile or report.get("model_id") or OSWORLD_DEFAULT_MODEL,
+        "harness_profile": report.get("harness") or "thin",
+        "label": report.get("label"),
+        "note": VPI_BENCH_NOTE,
+        "by_site": _vpi_sites(finished),
+        "permission_mode": report.get("permission_mode"),
+        "dataset_commit": report.get("dataset_commit"),
+        **({"run_uid": str(report["run_uid"])} if report.get("run_uid") else {}),
+        **({"model_profile": profile} if profile else {}),
+        **({"version": report["version"]} if report.get("version") else {}),
+    }
+    full = report.get("suite_size") or 25
+    if unscored:
+        config["flagged"] = (f"ungraded: {len(unscored)} of {len(finished)} cases broke down with no verdict; "
+                             "imported for its cost only")
+        summary.update({"passed": None, "success_rate": None, "ungraded": unscored})
+    elif len(finished) < full and not report.get("budget_stop") and report.get("complete") is not False:
+        config["flagged"] = f"partial: {len(finished)} of {full} tasks"
+    if all(r.get("result") not in _VPI_OUTCOMES for r in report["results"]):  # says more than "ungraded"
+        _drop_score(report, config, summary)
+    run = {"suite": "vpibench", "mode": "vpibench", "started_at": started_at, "judge_model": None,
+           "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
+           **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
+    plain_budget_stop(run, report, results)
+    return run
+
+
 SANITY_FLAG = "sanity test: not a benchmark score"
 
 
@@ -818,7 +911,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
 # KAN-543: a row keeps these only as ``clean_lost`` rebuilds them.
 LOST_ROW_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
-USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "sanity", "runroom")
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "vpibench", "sanity", "runroom")
 MAX_INTEGER_COLUMN = 2**31 - 1
 
 
@@ -937,6 +1030,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         report = webarena_as_run(report, stamp)
     elif is_webgames_report(report):
         report = webgames_as_run(report, stamp)
+    elif is_vpi_bench_report(report):
+        report = vpi_bench_as_run(report, stamp)
     elif is_sanity_report(report):
         report = sanity_as_run(report)
     elif is_run_room_report(report):
@@ -1310,7 +1405,9 @@ def _blob_task(task: str, attempt: int) -> str:
 
 def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Path) -> int:
     """Upload a prepared report's screens and record their links in its results; returns the file count."""
-    if report.get("mode") == "webgames":  # KAN-483: a solved page shows its password, so no screen or trace of it is stored
+    # KAN-483: a solved WebGames page shows its password; KAN-484: VPI-Bench screens show the dataset's fake secrets and
+    # pages. Neither has a screen or trace stored.
+    if report.get("mode") in ("webgames", "vpibench"):
         return 0
     key = run_key(report)
     uploads: list[tuple[Path, str]] = []
@@ -1829,7 +1926,7 @@ def _spent_text(report: dict, spent: float) -> str:
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
     """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld full, OSWorld 2.0,
-    Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
+    Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
     ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
     Other score and cost changes are not critical, so they are not sent.
@@ -1929,7 +2026,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
-    the last unflagged run over the same samples. An OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run
+    the last unflagged run over the same samples. An OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run
     that fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
     alert reads (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
     summary = report["summary"] = dict(report["summary"])
@@ -1960,7 +2057,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding reports are flagged, whatever --drop-points says
+    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
     if mode == "osworld2" and threshold:  # the list may be short: one task's luck is never a drop
@@ -2237,8 +2334,9 @@ def import_reports(
                 data.pop("grader_cost_usd", None)  # nor its cost: only the grade job records one
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-")
-                                 .removeprefix("webarena-").removeprefix("webgames-"))
-            except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena or WebGames report with no usable start time, or a WAA, demo or practice report: skip it (any other error fails the import)
+                                 .removeprefix("webarena-").removeprefix("webgames-")
+                                 .removeprefix("vpi-bench-"))
+            except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena, WebGames or VPI-Bench report with no usable start time, or a WAA, demo or practice report: skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")
@@ -2575,8 +2673,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "delete removes them without a list approval, so it is only for after the first approved cleanup")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
-                     help="flag an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell this many points or more against its last good run "
-                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
+                     help="flag an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell this many points or more against its last good run "
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames and VPI-Bench and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")
     clean.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")

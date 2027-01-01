@@ -438,7 +438,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     splitter.add_argument("--limit", type=int, default=0, help="tasks of the whole run; 0 = all still without a score")
     splitter.add_argument("--resume", action="append", default=[], metavar="REPORT")
     splitter.add_argument("--max-steps", type=int, default=50)
-    splitter.add_argument("--task-timeout", type=float, default=1500.0)
+    splitter.add_argument("--task-timeout", type=bench_runner.seconds_above_0, default=1500.0)
     splitter.add_argument("--done-check", choices=("off", "on"), default="off")
     splitter.add_argument("--exact-task", choices=("off", "on"), default="off")
     splitter.add_argument("--model", default="")

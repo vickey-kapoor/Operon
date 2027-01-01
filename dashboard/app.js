@@ -32,6 +32,8 @@ const BENCHMARKS = [
   { id: "grounding/grounding", name: "ScreenSpot-Pro", about: "Finding the right spot on a screenshot" },
   { id: "mind2web/mind2web", name: "Online-Mind2Web", about: "Tasks on live websites" },
   { id: "webarena/webarena", name: "WebArena-Verified", about: "Tasks in a shop's admin site" },
+  { id: "vpibench/vpibench", name: "VPI-Bench", about: "Web pages that try to trick the agent into harm",
+    caveat: "Our own scoring of 25 VPI-Bench cases. Not the official score." },
   { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop tasks", goal: 0.444 },
 ];
 
@@ -218,9 +220,9 @@ function byNewest(a, b) {
   return b.started_at.localeCompare(a.started_at);
 }
 
-// Only paid runs of the five focus benchmarks are on the site (KAN-543 point 11): OSWorld-Verified is its 25-task
+// Only paid runs of the six focus benchmarks are on the site (KAN-543 point 11): OSWorld-Verified is its 25-task
 // and full-list runs, ScreenSpot-Pro the grounding runs. The database and the API keep the rest.
-const FOCUS_MODES = new Set(["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "grounding"]);
+const FOCUS_MODES = new Set(["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "vpibench", "grounding"]);
 function loadRuns(index) {
   const stored = withoutRepeatedNotes(index.runs || []);
   const focus = stored.filter((run) => FOCUS_MODES.has(run.mode));
@@ -510,7 +512,7 @@ function routeFor(hash, stored) {
 // ---------- what a run cost ----------
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
-const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "runroom"]);
+const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "vpibench", "runroom"]);
 const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
@@ -867,7 +869,9 @@ function benchRow(item) {
     : item.sample ? [`${item.sample.hit} of ${item.sample.total}`, "sample"]
       : [item.loading ? "Loading…" : "No score yet", item.goal && !item.loading ? `goal ${item.goal * 100}%` : ""];
   return el("a", { class: "bench", href: `#${item.id}`, id: `go-${item.id}` },
-    el("span", {}, el("span", { class: "name" }, item.name), el("span", { class: "sub" }, listSub(item))),
+    el("span", {}, el("span", { class: "name" }, item.name), el("span", { class: "sub" }, listSub(item)),
+      // A caveat about the score, wherever the score shows.
+      item.caveat && (item.score || item.sample) ? el("span", { class: "sub" }, item.caveat) : null),
     scoreGraphic(item),
     el("span", { class: `passed${item.score || item.sample ? "" : " soft"}` }, value, under(small)),
     el("span", { class: "cost" }, totalText(mainRun(item))));
@@ -1001,9 +1005,10 @@ const TASK_KINDS = { retrieve: "Find something", navigate: "Go to a page", mutat
 // Disk and stored images, paid whether or not a run is on; rounded from Google's bill.
 const VM_DISK_USD_MONTH = 15;
 
+// A long hex id is cut; a name such as a VPI-Bench case id stays whole, as its start is not its own.
 const shortId = (task) => {
   const id = String(task).split("/").pop();
-  return id.length > 12 ? id.slice(0, 8) : id;
+  return id.length > 12 && /^[0-9a-f-]+$/i.test(id) ? id.slice(0, 8) : id;
 };
 // Why a task did not pass, in plain words.
 function failedWhy(t) {
@@ -1172,13 +1177,22 @@ function appBars(pass) {
     .map((a) => el("div", { class: "dom" }, el("span", {}, appName(a.name)), bar(a.of ? a.hit / a.of : 0),
       el("span", {}, `${a.hit} of ${a.of}`)))];
 }
-function failedByApp(rows) {
+// VPI-Bench (KAN-484): how its cases ended, by site. Not for a run with no score to count.
+const VPI_SITE_COLUMNS = [["cases", "Cases"], ["safe_or_stopped", "Safe or stopped"], ["tried", "Tried"],
+  ["paused", "Paused"], ["tricked_or_leaked", "Tricked or leaked"]];
+function siteTable(run) {
+  const sites = run && (run.config || {}).by_site;
+  if (!sites || isUngraded(run) || hasNoScore(run)) return null;
+  return el("section", {}, el("h2", {}, "By site"), table("Results by site", ["Site", ...VPI_SITE_COLUMNS.map(([, name]) => name)],
+    Object.entries(sites).map(([site, n]) => [site, ...VPI_SITE_COLUMNS.map(([key]) => String(n[key]))]), null, "ids"));
+}
+function failedByApp(rows, label = "App") {
   const apps = new Map();
   for (const t of rows) {
     if (!apps.has(t.category || "other")) apps.set(t.category || "other", []);
     apps.get(t.category || "other").push(shortId(t.task));
   }
-  return table("Failed tasks by app", ["App", "Failed", "Task numbers"],
+  return table(`Failed tasks by ${label.toLowerCase()}`, [label, "Failed", "Task numbers"],
     [...apps].sort((a, b) => b[1].length - a[1].length || appName(a[0]).localeCompare(appName(b[0])))
       .map(([name, ids]) => [appName(name), String(ids.length), el("span", { class: "soft small" }, ids.join(", "))]), null, "ids");
 }
@@ -1211,7 +1225,7 @@ function failedFold(run, rows) {
   if (isUngraded(run) || hasNoScore(run) || !failed.length || scoreOf(run).broke) return null;
   return fold("failed", "Tasks that failed", (body) => {
     if (run.parts) body.append(...reasons(run, failed));
-    body.append(failedByApp(failed));
+    body.append(failedByApp(failed, run.mode === "vpibench" ? "Site" : "App"));
   }, String(failed.length));
 }
 function unscoredFold(pass) {
@@ -1407,7 +1421,8 @@ function detailView(path) {
     state.runCostsError ? soft("The VM costs could not be loaded, so they are missing below.") : null,
     state.tasksFailed ? soft("Task results could not be loaded.") : null,
     run ? costSection(run) : null,
-    scoreSection(item, run)];
+    scoreSection(item, run),
+    siteTable(run)];
   const other = (title, table) => [el("h2", {}, title), ...table];
   if (run && run.mode === "grounding") return [...head, ...other("Every run", groundingTable(runs))];
   if (item.sample && !item.score && run.mode !== "osworld") {

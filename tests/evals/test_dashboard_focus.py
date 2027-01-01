@@ -1,4 +1,4 @@
-"""KAN-543 point 11 (dashboard/app.js): only the five focus benchmarks' runs are on the site. Run in
+"""KAN-543 point 11 (dashboard/app.js): only the six focus benchmarks' runs are on the site. Run in
 Node like test_dashboard_pages.py. All data is made up."""
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ const mk = (key, mode, at, extra = {}, config = {}) => run(key, at, 1, 2, config
 const vm = (id, usd) => [String(id), { run_id: String(id), vm: "operon-osworld", vm_seconds: 100, vm_cost_usd: usd,
   model_cost_gaps: [], detail: null }];
 """
-ALL_MODES = ["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "grounding", "browser", "desktop", "hybrid", "webgames"]
-FOCUS = ALL_MODES[:6]
+ALL_MODES = ["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "vpibench", "grounding", "browser", "desktop", "hybrid", "webgames"]
+FOCUS = ALL_MODES[:7]
 
 
 def test_only_the_focus_benchmarks_are_loaded_and_every_stored_run_still_shares_the_vm() -> None:

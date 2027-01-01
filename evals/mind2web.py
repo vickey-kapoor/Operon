@@ -79,6 +79,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    seconds_above_0,
     shown_if_unsaved,
     task_cap,
     task_runner,
@@ -87,6 +88,7 @@ from evals.bench_runner import (
     unpriced_summary,
     usd,
     utc_text,
+    whole_number,
     write_atomically,
     write_task_log,
 )
@@ -1406,10 +1408,10 @@ def build_parser() -> argparse.ArgumentParser:
     fetchp.add_argument("--saved-dir", default="", help="folder of saved copies of the grader files (KAN-542)")
     runp = sub.add_parser("run", help="run the tasks through Operon and write trajectories (paid: agent model)")
     runp.add_argument("--tasks-file", default=str(TASKS_FILE))
-    runp.add_argument("--limit", type=int, default=0)
+    runp.add_argument("--limit", type=whole_number, default=0)
     runp.add_argument("--only", default="", help="run only tasks whose id starts with this")
     runp.add_argument("--steps", type=int, default=30)
-    runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
+    runp.add_argument("--task-timeout", type=seconds_above_0, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")

@@ -5,7 +5,8 @@ This module runs in OSWorld's own Python (``osw-venv``), so it imports only the 
 desktop, waits until the screenshot endpoint serves a drawn desktop, prints how long that took, whether ``/dev/kvm`` is
 usable and how much disk is left, and writes ``osworld-free-probe.json``. Without ``--probe`` it replays every
 ``evals/recordings/osw_*.json`` (made from paid OSWorld runs by ``evals.osworld.save_recordings``) on a fresh desktop
-per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249).
+per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249). It exits 1
+when a score is worse than the recorded one, or when every task ended in an error (KAN-667, KAN-515).
 
 The first run (KAN-249) died inside OSWorld's own 300 s wait and its provider then removed the container, so no log was
 left. The probe now makes sure the image exists with OSWorld's own download helper, starts the container itself with the
@@ -331,6 +332,10 @@ def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any
         rows = report["rows"]  # empty while there are no recordings: that is not a failure
         if rows and all("error" in row for row in rows):
             print("::error::Every recorded task ended in an error, so nothing was replayed.")
+            return 1
+        worse = [row["task"] for row in rows if row.get("verdict") == "worse"]
+        if worse:
+            print(f"::error::Worse score than recorded: {', '.join(worse)}")
             return 1
         return 0
     args.out = args.out or PROBE_FILE

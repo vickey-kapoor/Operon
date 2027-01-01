@@ -19,9 +19,10 @@ recordings yet" and exits 0.
 
 ## Running it
 
-The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworld-free.yml`) has no nightly schedule
-(removed to save runner time; it used to run at 03:41 UTC when the repo variable `OPERON_OSWORLD_FREE_REPLAY` was `on`,
-and that variable is no longer read). Start a replay by hand with `probe_only` off.
+The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworld-free.yml`) replays every week, Sunday
+at 08:41 UTC (GitHub may start it later; KAN-667). The run is red when a score is worse than the recorded one, or when
+every task ended in an error; `better` and `diverged` stay green, and the report is uploaded either way. To start a
+replay by hand, run it with `probe_only` off.
 A pull request that touches the workflow, `evals/osworld_free.py`, `evals/bench_runner.py`, the OSWorld 2.0 files
 (`evals/osworld_v2*`), `scripts/osworld-vm/setup.sh`, `scripts/osworld-vm/setup-full.sh`, `evals/osworld_full.json` or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the
 desktop and report. A manual run with `probe_only` off replays. The job has no secrets and no `environment:`, so it
@@ -76,7 +77,13 @@ CPU-only torch wheels.
 
 Only from paid Gemini OSWorld runs (`osworld-bench.yml` uploads them as `.var/bench/recordings/` in the `osworld-report`
 artifact; hybrid, `--model`, `--running-plan`, `--planner`, `--done-proof` and `--exact-task` runs are not recorded yet). There are 25 there
-(`evals/recordings/osw_*.json`), never yet replayed on a real desktop (KAN-667). To add one, copy a recording into
+(`evals/recordings/osw_*.json`). To add one, copy a recording into
 `evals/recordings/` as `osw_<first 8 characters of the task id>.json` after a paid run Vickey approved. When a wanted
 change makes one out of date, remove it until a new run replaces it and say why in the pull request; never edit its
 expected actions by hand.
+
+## Results so far (KAN-667)
+
+Runs 53046164884 and 53061524480 each replayed all 25 in 56 minutes and got the same scores: 21 of 25, as in the paid run
+of 2026-12-15. With the 5-second pause before each step, a replay takes about 88 minutes. Task `3b27600c` scores 0.66 on
+every try where the paid run got 0; the cause is unknown.

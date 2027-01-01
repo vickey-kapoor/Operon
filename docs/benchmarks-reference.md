@@ -288,7 +288,7 @@ drop the failure detail, so their `failure_cause` is settled before it is droppe
 When every task broke down, or there are no results, the OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and grounding
 runners print an `::error::` line and exit 1 (grounding: every sample is `error`; this wins over the cost cap's exit 3). In grounding every failed call counts as an error, an empty model reply too.
 WebArena also exits 1 when no task got a verdict for another reason (a lost network log, a checker crash), and says so.
-The free replay (`evals.osworld_free`) exits 1 when every recording ended in an error. The report is saved first.
+The free replay (`evals.osworld_free`) exits 1 when every recording ended in an error or a score is worse than the recorded one. The report is saved first.
 `mind2web grade` then leaves the report ungraded and calls no grader. The dashboard flags the run "no score", with no
 pass rate, and keeps its spend.
 
@@ -418,7 +418,7 @@ python -m evals --scorecard free-scorecard.json          # scripted scenarios + 
 python -m evals.scorecard compare --tonight A --last B --merges M --out free-score.json   # prints the 'Free score: ...' line
 python -m evals.dashboard import-scorecard <dir>         # dashboard-data.yml saves it to free_scores (grant is automatic)
 python -m evals.replay check | stamp | play REC --osworld-url URL --json   # 'matches up to step N of M', model-view notes
-python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; manual run (probe_only off replays) and a PR probe, no nightly schedule
+python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; replays weekly and by hand (probe_only off), probes on a PR
 ```
 
 See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (`save_recordings` in `evals/osworld.py`).

@@ -1365,7 +1365,10 @@ def _play(path: Path, url: str, *, as_json: bool) -> int:
                            "model_view_changes": None}
     try:
         recording = _read_json(path)
-        with loop_environment(recording.get("settings"), real_time=True):
+        # The desktop here is always OSWorld's, and recordings made before KAN-615 do not say so; without it
+        # launch_app opens another terminal than the real run got (KAN-667).
+        recording["settings"] = {**(recording.get("settings") or {}), "OPERON_ENVIRONMENT": "osworld"}
+        with loop_environment(recording["settings"], real_time=True):
             from operon.environments.osworld import OSWorldProvider
 
             # Built under the recording's settings, so its tools are the ones the real run had.

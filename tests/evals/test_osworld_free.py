@@ -315,10 +315,40 @@ def test_a_manual_probe_is_not_cancelled_by_a_pull_request_run() -> None:
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text
 
 
-def test_the_workflow_has_no_nightly_schedule() -> None:
+def test_the_workflow_replays_weekly_and_has_no_nightly_schedule() -> None:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    assert set(doc[True]) == {"workflow_dispatch", "pull_request"}
+    assert set(doc[True]) == {"schedule", "workflow_dispatch", "pull_request"}
+    assert doc[True]["schedule"] == [{"cron": "41 8 * * 0"}]
     assert "OPERON_OSWORLD_FREE_REPLAY" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("event", "probe_only", "replay"), [
+    ("schedule", "", "true"),
+    ("workflow_dispatch", "false", "true"),
+    ("workflow_dispatch", "true", "false"),
+    ("pull_request", "", "false"),
+])
+def test_kan_667_which_events_replay(tmp_path: Path, event: str, probe_only: str, replay: str) -> None:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs a Linux bash")
+    (step,) = [s for s in _jobs()["probe"]["steps"] if s.get("id") == "mode"]
+    out = tmp_path / "output"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "EVENT_NAME": event, "PROBE_ONLY": probe_only}
+    subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, check=True, timeout=30)
+    assert out.read_text(encoding="utf-8").strip() == f"replay={replay}"
+
+
+@pytest.mark.parametrize(("verdicts", "code"), [
+    (["same", "worse", "worse"], 1),
+    (["same", "better", "diverged"], 0),
+])
+def test_kan_667_a_worse_score_fails_the_replay(tmp_path: Path, capsys, verdicts, code) -> None:
+    rows = [{"task": f"osw_{i}", "verdict": v} for i, v in enumerate(verdicts)]
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    errors = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("::error::")]
+    assert got == code
+    assert errors == (["::error::Worse score than recorded: osw_1, osw_2"] if code else [])
 
 
 # --- the OSWorld 2.1 probe (KAN-497) -----------------------------------------------------------------------
@@ -573,6 +603,13 @@ def test_a_manual_run_starts_the_same_jobs_as_before(job: str) -> None:
     assert _runs(job, "workflow_dispatch", probe_only=True, changes="skipped")
     assert _runs(job, "workflow_dispatch", probe_only=False, changes="skipped") == (job == "probe")
     assert not _runs(job, "workflow_dispatch", probe_only=True, changes="skipped", cancelled=True)
+
+
+@pytest.mark.parametrize("job", list(OUTPUTS))
+def test_kan_667_the_weekly_schedule_starts_only_the_replay_job(job: str) -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert doc[True]["schedule"]
+    assert _runs(job, "schedule", changes="skipped") == (job == "probe")
 
 
 def test_the_changes_job_can_only_read_and_takes_pr_values_through_env() -> None:

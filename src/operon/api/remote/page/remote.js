@@ -13,7 +13,7 @@ let press = 0; // the number of the newest press
 let text = ""; // ordinary words: a refusal of the newest press, a failed look
 let own = null; // the newest press's lost-reply words: they cover only `text`
 let late = []; // what older presses have to say, shown after the newest press's words
-// `own` and `late` hold { words, start }. The words are made at each draw, to name their task once it is not open.
+// `own` and `late` hold { words, start }; start marks a "may have started" warning. The words are made at each draw, to name their task once it is not open.
 
 function draw() {
   const parts = [own ? own.words() : text, ...late.map((entry) => entry.words())];
@@ -155,8 +155,8 @@ async function refresh() {
     await picture(run);
     if (id === runId && !run.done && localStorage.getItem(KEY)) timer = setTimeout(poll, 3000);
   } catch (error) {
-    // KAN-697: a failed look never joins or replaces what a press has said.
-    if (!text && !own && !late.length) say(error.message);
+    // KAN-697: never over a refusal. Older presses' words do not hide that the open task cannot be read.
+    if (!text) say(error.message);
     if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(poll, 10000);
   }
 }
@@ -269,7 +269,7 @@ on("start-form", "submit", async () => {
     run = await json("/api/runs", task);
   } catch (error) {
     if (!noGoodAnswer(error)) {
-      error.late = { words: () => error.message, start: true };
+      error.late = { words: () => error.message };
       throw error;
     }
     lost(mine, { start: true, words: () =>

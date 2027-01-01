@@ -270,7 +270,8 @@ def test_a_lost_reply_for_a_task_no_longer_open_names_that_task(away: str) -> No
     seen = _press("stop click", "drop", hold=True, away=away, intent=long)
     words = (f'Operon gave no good answer about "{long[:60]}..."; the task may have been stopped. '
              "Check that task before you try again.")
-    assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, words)
+    failed = f"Failed to fetch {words}" if away == "other" else words  # the open task cannot be read
+    assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, failed)
     assert (seen["shown"], seen["runId"]) == ((["run"], "other") if away == "other" else (["home"], None))
     assert seen["after"] == ""
 
@@ -310,6 +311,7 @@ const posts = [];
 const held = [];
 let key = "device-key";
 let unpaired = false;
+let broken = false;
 const reply = (status, body) => ({
   ok: status < 400, status, statusText: "Status " + status, json: async () => body,
 });
@@ -318,6 +320,7 @@ const fetch = async (path, options) => {
     posts.push(path);
     return new Promise((resolve, reject) => held.push({ resolve, reject }));
   }
+  if (broken) throw new TypeError("Failed to fetch");
   if (unpaired) return reply(401, { detail: "Pair this phone again" });
   if (path === "/api/runs") return reply(200, { runs: [] });
   const id = path.split("/")[3];
@@ -345,6 +348,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
     if (step === "answer") held[which].resolve(reply(status, body));
     if (step === "poll") context.poll();
     if (step === "unpair") unpaired = true;
+    if (step === "break") broken = true;
     await settle();
     if (step === "see") notes.push($("note").textContent);
   }
@@ -417,3 +421,13 @@ def test_two_lost_presses_of_one_button_show_the_words_once(first: int) -> None:
     seen = _steps(PAUSE, PAUSE, ["drop", first], ["drop", 1 - first], SEE)
     assert seen["notes"] == [PAUSED_HERE]
     assert len(seen["posts"]) == 2
+
+
+@pytest.mark.parametrize(
+    "order",
+    [[["drop", 0], ["break"], POLL], [["break"], POLL, ["drop", 0]]],
+    ids=["read-fails-after", "read-fails-before"],
+)
+def test_older_words_do_not_hide_that_the_open_task_cannot_be_read(order: list[Any]) -> None:
+    seen = _steps(PAUSE, BACK, ["open", "other"], *order, SEE)
+    assert seen["notes"] == [f"Failed to fetch {PAUSED_OLD}"]

@@ -27,7 +27,9 @@ system. Add `-n auto` to run it on all your CPU cores. If it doesn't pass, that'
 
 CI runs the offline suite on Python 3.14 on Linux (with a coverage report) and Windows, plus ruff and mypy. Two `live_server` files
 (`tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py`) run in the "Live server tests" job, which starts the API
-itself. Browser and desktop end-to-end tests and the scripted evals run on every PR too. The Security workflow (secret, dependency, code and workflow scans) also runs on every PR; see [Automated checks](SECURITY.md#automated-checks).
+itself. The scripted evals run on every PR too, and so do the browser, desktop and Run room end-to-end tests, except on a docs-only PR:
+there the Windows, browser, desktop and Run room jobs skip their steps and pass. `tests/docs_only.sh` decides what counts as docs-only
+(`README.md`, for example, does not). The Security workflow (secret, dependency, code and workflow scans) also runs on every PR; see [Automated checks](SECURITY.md#automated-checks).
 
 ## Reporting bugs
 

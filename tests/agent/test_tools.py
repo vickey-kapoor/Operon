@@ -407,7 +407,9 @@ async def test_aclose_run_stops_only_that_runs_commands(home: Path) -> None:
     executor = ToolExecutor(FakeExecutor(), ("run_shell",))
     one = asyncio.create_task(executor.runner.run("run_shell", {"command": "sleep 30"}, run_id="r1"))
     two = asyncio.create_task(executor.runner.run("run_shell", {"command": "sleep 30"}, run_id="r2"))
-    await asyncio.sleep(0.3)
+    async with asyncio.timeout(5):  # until both shells are registered, which is what a stop reads
+        while set(executor.runner._shells.values()) != {"r1", "r2"}:
+            await asyncio.sleep(0.02)
     assert await executor.aclose_run("r1") == 0
     first = await asyncio.wait_for(one, 5)
     assert not first.ok and "was stopped" in first.output

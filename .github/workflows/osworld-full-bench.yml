@@ -442,6 +442,8 @@ jobs:
           persist-credentials: false
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false   # on by default here, and a job with a key unpacks no cache (KAN-683)
       - name: Set up the runner
         run: scripts/osworld-vm/setup-runner.sh
       - name: Set up OSWorld and Operon

@@ -52,21 +52,29 @@ Approve), `~/.operon` and a local `.env`.
       comes back the same way only: Operon coder posts a new handover note and adds the label, also when no file changed. The chat starts a second session on a taken PR only
       when it sees that the first has stopped or failed, and says so in a new line.
     - The label is a list, not a check: the gate does not read it, and it replaces no check, review or comment.
-  - **Operon reviewer never changes a PR's files**, not even a typo: it pushes no commit, and every fix goes back to the coder. It still does its own part
-    on the PR: comments, labels, draft or ready, the description lines the rules give it, and the merge.
+  - **Operon reviewer never changes a PR's files**, not even a typo: it pushes no commit, and every fix to a file goes back to the coder. It still does its own part
+    on the PR: comments, labels, draft or ready, the description (next point), and the merge.
+  - **Wording in the PR description starts no new round (KAN-700).** When a problem is only in the description's wording, Operon reviewer corrects
+    the description itself and says what it changed in its "Checked by" comment (`docs/merging.md`, "Who does it"). It never writes a claim it has not
+    checked: when a fact or its source is missing and it cannot find it, that goes back to the coder. So does every problem in a file (code, tests,
+    docs, lesson lines) and every safety problem, also when it was the description that showed it. When unsure, it is not wording, and it goes back.
   - **Round 1 lists every problem.** The reviewer reads the whole change before it sends anything back, then sends all it found in one list, small ones
     too. Every later round is a new session, so it reads the whole change too, and checks everything that changed since the last checked head, not only the fixes.
     A real problem found late is still reported, with a note that round 1 missed it. None of this limits what Codex, the verifier or Fable look at.
   - **An answer travels with its question.** Whoever passes on an answer from Vickey or from another project quotes the question, the answer word for
     word, and where it was given. A bare "yes" that arrives without its question is not acted on: ask the sender for the question.
-  - **A big or unclear job gets its own planning session first**, before the build session (the pipeline skill, "Two sessions per job").
-  - **This split is a trial (KAN-658).** It is judged on the first five jobs merged this way after KAN-658's PR merges, against five
-    similar ones that a single session built and shipped before 2026-12-30 (same risk label, about the same number of changed
-    lines). The planning project compares, for each: problems caught before merge (the reviewer's "Checked by" line; for the old
-    jobs, count the review findings on the PR), hours to merge and review rounds (the `job_records` table, `docs/benchmarks-reference.md`, "Job
-    records"), bugs traced back to it later, and the estimated cost, or "not known" while `est_cost_usd` is empty (KAN-661).
-    Five against five is a hint, not proof, so the comparison says so. KAN-658 stays open until Vickey has it and decides: keep it, drop it or
-    split further. Until then the split applies to every job except the ones in the next line.
+  - **Operon planning and research decides that a job is big or unclear (KAN-700)**, and plans it in its own session before sending it to Operon
+    coder (the pipeline skill, "Two sessions per job", says what counts as big and where the plan goes).
+    - **A job that turns out bigger during a build** (it needs more than one PR, or much more than the story says) goes back. The build session stops,
+      leaves any PR a draft without the `ready-to-check` label, writes what it found in a Jira comment on the story and tells the Operon coder chat.
+      The chat takes the job off its queue and sends it back to the planning project.
+    - The story stays In Progress, so nobody else takes it, until the planning project moves it back to To Do and sends it again like any other job. If the
+      work is what the story already says and only needs more PRs, it may do that as soon as the plan is on the story. If it is more than the story or its
+      spec says, or when unsure, only after Vickey's yes, asked for in the 6 PM review ("When a build hits something unexpected", below).
+    - The draft PR of a job that was sent back holds up no job, its own included. The plan says if the next build session goes on from it or closes it.
+    - A job that is only unclear does not go back: take the safest reading ("When a build hits something unexpected", below).
+  - **The split is permanent (Vickey, 2027-01-01, on a card: "Keep it, with two small changes"; KAN-658, KAN-700).** It applies to every job except
+    the builds in the next line. The two changes are who corrects the description and who decides that a job is big, both above.
   - The builds the planning project already had running do not change hands: the planning project takes those all the way.
 - Vickey's own Claude Code sessions take only the work she hands them. All coding runs in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18).
 - **Claim before coding (Vickey, 2026-12-27).** Before any code, move the story to In Progress and comment on it who is
@@ -121,7 +129,7 @@ Approve), `~/.operon` and a local `.env`.
   - The queue is the approved jobs the planning project or Vickey sent, in their order; it wins over the Jira search in
     `docs/local-playbook.md`, step 1, but the approval checks there apply to every queued job. A job can start when it is approved, still
     To Do and what it depends on has merged. Good reasons to wait: five builds are running, `auto-work-paused` is open, main is
-    broken, or a running build or an open PR touches the same code (a parked PR or one of Dependabot's does not count). If only that job is held up, start the next one that can go.
+    broken, or a running build or an open PR touches the same code (a parked PR, the draft of a job sent back to planning or one of Dependabot's does not count). If only that job is held up, start the next one that can go.
   - If the queue is empty, the chat tells the planning project in the same turn. No timer does any of this.
   - Aim: the typical wait from a merge (GitHub) to the next start (a story's move to In Progress) is under 15 minutes.
 - At most five builds at once, all the projects together, one story each (Vickey, 2026-12-28 and 2026-12-30), from any approved epic (Vickey, 2026-12-30: "5,
@@ -242,7 +250,8 @@ Approve), `~/.operon` and a local `.env`.
 - **When a build hits something unexpected (Vickey, 2026-12-30: "yes" to the edge-case table).** If the next step is free
   and can be undone, Claude decides and lists it in the 6 PM review. Otherwise it waits there for her yes. This changes
   nothing she is always asked about (above).
-  - A story turns out much bigger than the spec said: pause it and ask in the review.
+  - A story turns out much bigger than the spec said: pause it and ask in the review. In Operon coder, send it back to the planning project, which
+    does the asking, and the job does not start again before her yes ("Who does what", above).
   - The audit missed something and code would break: fix it if it is inside the spec, else ask in the review.
   - A test or check keeps failing: retry, then park the PR and say why. Never weaken the check.
   - Two builds touch the same code: run them one after the other.

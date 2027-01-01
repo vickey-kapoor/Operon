@@ -6,12 +6,23 @@ The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read i
 - **Only Operon reviewer marks a PR ready (KAN-658).** Nothing in GitHub knows if it looked: the gate skips a draft and can merge any
   ready PR. So a builder opens every PR as a draft, and turns one that is ready by mistake back to a draft at once.
 - **Before it marks a PR ready, the reviewer comments one line**: `Checked by Operon reviewer: <full head sha>, round <n>, <k> problems sent back so far`
-  (`k` counts its own, Codex's, the verifier's and Fable's). A new head needs a new look and a new line, except a clean merge of main that the gate
+  (`k` counts its own, Codex's, the verifier's and Fable's, but not wording it corrected itself). If it corrected the description, the comment also says what
+  it changed; a correction made after that comment gets a new one, with the same head and round. A new head needs a new look and a new line, except a clean merge of main that the gate
   made itself (`update-branch`, when GitHub reports a ready PR as behind). All projects post
   from the same GitHub account, so the line is a record, not proof, and it replaces no check below.
 - **Problems go back on a draft.** The reviewer turns the PR back to a draft first, then takes the `ready-to-check` label off and sends the problems. What it finds
   in its own check goes in one list in round 1. It never pushes a fix itself (`docs/CLAUDE-CODE-REFERENCE.md`, "Three claude.ai projects"). The builder checks that it is a draft
   before each push (and turns it back itself if not), or the gate may merge the fix without a second look.
+- **Wording in the description does not go back (KAN-700).** When a problem is only in the wording of the PR description, whoever found it, the
+  reviewer corrects the description itself, and no new round starts. It never writes a claim it has not checked: a fact or source that is missing and that it cannot find
+  goes back to the coder, like every problem in a file and every safety problem. When unsure, it is not wording, and it goes back.
+  - A correction changes no file and no commit, so a clean Codex review or a PASS of the head stands, with two exceptions:
+    - A review that is not clean, or gave no PASS, because of the description: after the correction that reviewer looks at the same head again, and must be
+      clean or pass. For Codex, comment `@codex review` and say what changed. The gate does not merge while Codex's last finished review of the head has findings.
+    - A correction that adds or changes a claim (more than a typo, grammar, a clearer sentence, or a broken link or wrong file name put right): the verifier and Fable
+      each run again if they had already passed. If the PR is ready, turn it back to a draft first, so the gate cannot merge it with the wrong claim,
+      and mark it ready again after the new "Checked by" comment.
+  - These extra reviews count toward the review limits below, like any other.
 
 **When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over
 every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:

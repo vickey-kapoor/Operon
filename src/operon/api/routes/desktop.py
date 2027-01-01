@@ -169,8 +169,10 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
         run = await _saved_run(request.run_id)  # it may have ended while the start ran
         if run is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
-    if run.status not in _TERMINAL:
-        if _loops.nothing_started_here():
+    # KAN-696: a run already stopped from its saved state reads as ended, but its save may need repeating.
+    stopped_here = request.run_id in current_runtime().stopped_saved_runs
+    if run.status not in _TERMINAL or stopped_here:
+        if stopped_here or _loops.nothing_started_here():
             # A run an earlier process left behind: nothing here launched anything, so cancel it from its saved state.
             loop = _loops.desktop_read_view()
         else:

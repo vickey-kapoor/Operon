@@ -55,23 +55,23 @@ async def cleanup_cancelled_run(loop: AgentLoop, run_id: str) -> None:
 async def stop_run(loop: AgentLoop | _loops._StoredDesktopRuns, run_id: str) -> AgentState:
     """Cancel a run and tell the live view once. Every stop path goes through here (KAN-489).
 
-    A run that already ended, also while the caller waited, is returned untouched with no event."""
+    A run that already ended, also while the caller waited, is returned with no event: untouched, except that
+    one stopped here from its saved state is saved again."""
     with run_scope_for_store(loop.run_store, run_id):  # KAN-257
         record = await loop.run_store.get_run(run_id)
         if record is None:
             raise ValueError(f"Run {run_id!r} not found")
+        stopped = current_runtime().stopped_saved_runs
+        if run_id in stopped:
+            # KAN-676, KAN-696: the file may still show a live run, as the first save is queued or was lost. Save
+            # again and wait for it; that stop already announced the end and wrote the run_end row.
+            await loop.run_store.save_state(stopped[run_id])
+            await bg_writer.flush()
+            return stopped[run_id]
         if record.status in _ENDED:
             return record
         if isinstance(loop, _loops._StoredDesktopRuns):
             # Saved by an earlier process and nothing started here: stop it from the saved run alone.
-            # KAN-676: its save is only queued, so another stop's own store still reads the old status.
-            stopped = current_runtime().stopped_saved_runs
-            if run_id in stopped:
-                # The file still shows a live run: the first save is queued or was lost. Save again and wait for
-                # it; that stop already announced the end and wrote the run_end row.
-                await loop.run_store.save_state(stopped[run_id])
-                await bg_writer.flush()
-                return stopped[run_id]
             stopped[run_id] = record  # before any await
             try:
                 record = await _loops.stop_saved_run(loop.run_store, record)

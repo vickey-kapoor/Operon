@@ -1059,6 +1059,11 @@ def resumes_in(recording: dict) -> int:
     return pauses - 1 if pauses and recording.get("status") == "waiting_for_user" else pauses
 
 
+# On a real desktop the real run waited for the model before every step; a replay has its answers at once, so an app that
+# was still opening missed the first keys (KAN-667).
+STEP_PAUSE_S = 5.0
+
+
 @dataclass
 class LoopRun:
     run_dir: Path
@@ -1072,12 +1077,15 @@ class LoopRun:
 async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, height: int, root: Path,
                     max_steps: int, outcomes: list[dict] | None = None, permission_mode: str | None = None,
                     resumes_allowed: int = 10, gate_urls: list[str | None] | None = None,
-                    fmt: str = "gemini", profile: str | None = None, executor: Any = None) -> LoopRun:
+                    fmt: str = "gemini", profile: str | None = None, executor: Any = None,
+                    step_pause_s: float = 0.0) -> LoopRun:
     """Drive the real thin-harness loop with ``turns`` as the model's answers on a blank
     screen, in run folders under ``root`` (the caller sets the environment). A ``hybrid``
     ``mode`` runs through the desktop loop. ``fmt`` is the shape of the answers (``answer_format``);
     ``profile`` the model profile of a Claude or GPT run. A given ``executor`` (a real desktop, KAN-249)
     replaces the blank screen."""
+    import asyncio
+
     from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
     from operon.agent.backends.desktop_computer_use import (
         DESKTOP_ENVIRONMENT,
@@ -1155,6 +1163,8 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
                                               max_cost_usd=0, max_minutes=0, max_step_seconds=0))
     status, steps, resumes = run.status, 0, 0
     while steps < max_steps and status not in terminal:
+        if step_pause_s:
+            await asyncio.sleep(step_pause_s)
         response = await loop.step_run(StepRequest(run_id=run.run_id))
         steps, status = response.step_count, response.status
         if status is RunStatus.WAITING_FOR_USER:
@@ -1274,7 +1284,8 @@ def recorded_path_rules(host: dict | None):
         yield
 
 
-async def replay(recording: dict, *, executor: Any = None, compare_outcomes: bool = False) -> ReplayResult:
+async def replay(recording: dict, *, executor: Any = None, compare_outcomes: bool = False,
+                 step_pause_s: float = 0.0) -> ReplayResult:
     """Run ``recording`` through the real loop with its recorded answers and compare.
 
     With ``executor`` (a real desktop such as the OSWorld one, KAN-249) the actions run for real, with
@@ -1307,7 +1318,7 @@ async def replay(recording: dict, *, executor: Any = None, compare_outcomes: boo
             permission_mode=recording.get("permission_mode"),
             resumes_allowed=resumes_in(recording),
             gate_urls=recording.get("gate_urls"),
-            fmt=fmt, profile=profile, executor=executor,
+            fmt=fmt, profile=profile, executor=executor, step_pause_s=step_pause_s,
         )
         changes = None
         if recording.get("model_view") is not None:
@@ -1359,7 +1370,8 @@ def _play(path: Path, url: str, *, as_json: bool) -> int:
 
             # Built under the recording's settings, so its tools are the ones the real run had.
             executor = OSWorldProvider(url=url).build_executor()
-            result = asyncio.run(replay(recording, executor=executor, compare_outcomes=True))
+            result = asyncio.run(replay(recording, executor=executor, compare_outcomes=True,
+                                        step_pause_s=STEP_PAUSE_S))
         out.update(ok=result.ok, matched_steps=result.matched_steps, total_steps=result.total_steps,
                    message=result.message, status=result.status, model_view_changes=result.model_view_changes)
         code = 0 if result.ok else 1

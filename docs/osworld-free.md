@@ -84,6 +84,7 @@ expected actions by hand.
 
 ## Results so far (KAN-667)
 
-Runs 53046164884 and 53061524480 each replayed all 25 in 56 minutes and got the same scores: 21 of 25, as in the paid run
-of 2026-12-15. With the 5-second pause before each step, a replay takes about 88 minutes. Task `3b27600c` scores 0.66 on
-every try where the paid run got 0; the cause is unknown.
+Runs 53046164884 and 53061524480 each replayed all 25 in 56 minutes and got the same scores: 21 of 25 as in the paid run
+of 2026-12-15. Then `play` was made to open the real run's apps and to wait 5 seconds before each step, and run 53074556820
+scored 24 of 25 the same, in 79 minutes for the whole job. The one left, `3b27600c`, scores 0.66 on every try where the
+paid run got 0; the cause is unknown.

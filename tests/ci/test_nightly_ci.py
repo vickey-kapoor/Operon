@@ -139,6 +139,7 @@ printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
   "api repos/"*) printf '%s\\n' "$STUB_MAIN_SHA" ;;
   "issue list"*) printf '%s' "$STUB_OPEN" ;;
+  "label create"*) exit "${STUB_LABEL_RC:-0}" ;;
 esac
 """
 
@@ -342,6 +343,34 @@ def test_a_lost_reply_to_the_free_score_issue_is_looked_for_and_never_created_tw
     assert [c.split()[2] for c in calls if c.startswith("issue comment")] == (["9"] if found else [])
     assert done.returncode == (0 if found else 1), done.stderr
     assert "::warning::" in done.stdout
+
+
+@needs_bash
+def test_a_lost_label_reply_does_not_skip_the_issue_or_the_comment(tmp_path: Path) -> None:
+    """KAN-678: `gh label create` can fail; the failure issue and the night's comment still go out."""
+    calls = _run_report(tmp_path / "report", "success failure", main_sha="abc123", STUB_LABEL_RC="1")
+    assert any(c.startswith("label create nightly-failure") for c in calls)
+    assert sum(c.startswith("issue create") for c in calls) == 1, calls
+
+    step = next(s for s in FREE_STEPS if "gh issue comment" in s.get("run", ""))
+    work = tmp_path / "free-step"
+    (work / "bin").mkdir(parents=True)
+    gh = work / "bin" / "gh"
+    gh.write_text(STUB_GH + 'case "$1 $2" in "issue create") echo https://github.com/o/r/issues/9 ;; esac\n', encoding="utf-8")
+    gh.chmod(0o755)
+    (work / "free").mkdir()
+    (work / "free" / "free-score.json").write_text('{"verdict": "worse"}', encoding="utf-8")
+    (work / "free" / "line.txt").write_text("Free score: x\n", encoding="utf-8")
+    log = work / "gh.log"
+    log.write_text("", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{work / 'bin'}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log), "STUB_OPEN": "",
+           "STUB_MAIN_SHA": "", "STUB_LABEL_RC": "1", "REPO": "o/r", "RUN_URL": "https://example.invalid/run/1",
+           "RUNNER_TEMP": str(work)}
+    subprocess.run(["bash", "-c", step["run"]], cwd=work, env=env, check=True, timeout=30)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any(c.startswith("label create free-score") for c in calls)
+    assert any(c.startswith("issue create") for c in calls), calls
+    assert any(c.startswith("issue comment 9") for c in calls), calls
 
 
 def test_the_type_check_job_also_checks_windows_code() -> None:

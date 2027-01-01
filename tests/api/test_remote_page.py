@@ -15,8 +15,8 @@ MAY_HAVE_STARTED = (
     "Operon didn't answer, and the task may have started. Look for it in the list before you press Start again."
 )
 
-# A reply given as [status] alone has a body that cannot be read.
 # Loads the real page script with a fake page and server, presses Start and reports what the page shows.
+# A reply given as [status] alone has a body that cannot be read.
 DRIVER = r"""
 const vm = require("vm");
 const src = require("fs").readFileSync(process.argv[1], "utf8");

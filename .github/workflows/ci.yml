@@ -815,7 +815,7 @@ jobs:
             printf 'Main moved on (%s, this run tested %s): the run on the newer commit reports instead.\n' "$main_sha" "$RUN_SHA"
             exit 0
           fi
-          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The tests on main failed (KAN-228, KAN-304)" --force
+          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The tests on main failed (KAN-228, KAN-304)" --force || echo "::warning::Creating the nightly-failure label failed"
           open_issues=$(gh issue list --repo "$REPO" --label nightly-failure --state open --limit 100 --json number --jq '.[].number')
           existing=$(printf '%s\n' "$open_issues" | head -n 1)
           failed=no
@@ -913,7 +913,7 @@ jobs:
           d="$RUNNER_TEMP/free"
           verdict=$(jq -r .verdict "$d/free-score.json")
           case "$verdict" in better|worse|mixed) ;; *) echo "Verdict $verdict: no comment."; exit 0 ;; esac
-          gh label create free-score --repo "$REPO" --color 0E8A16 --description "The nightly free score line (KAN-247)" --force
+          gh label create free-score --repo "$REPO" --color 0E8A16 --description "The nightly free score line (KAN-247)" --force || echo "::warning::Creating the free-score label failed"
           number=$(gh issue list --repo "$REPO" --label free-score --state open --limit 1 --json number --jq '.[0].number // empty')
           if [ -z "$number" ]; then
             printf 'One comment a night when the free score (scripted scenarios and replays, free) got better, worse or mixed.\n' > "$d/issue.md"

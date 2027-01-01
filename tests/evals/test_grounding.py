@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import hashlib
 import io
 import json
 import logging
 import os
+import ssl
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -797,3 +799,216 @@ async def test_kan_685_a_grounding_report_that_cannot_be_saved_is_printed(tmp_pa
         assert grounding.format_report(grounding.summarize([])).splitlines()[0] in seen.out
         assert "$0.01" in seen.out
     assert not list((tmp_path / "out").glob(".*.tmp"))
+
+
+# ---------- KAN-679: a busy download server and saved copies ----------
+
+_OSG = f"OSWorld-G-{grounding.OSWORLD_G_REVISION[:12]}/benchmark"
+
+
+def _small_osworld_g() -> dict[str, bytes]:
+    """A made-up two-sample OSWorld-G: cache name -> file."""
+    rows = [{"id": i, "image_path": f"{i}.png", "instruction": "x", "box_type": "bbox", "box_coordinates": [1, 1, 5, 5]}
+            for i in ("a", "b")]
+    return {
+        f"{_OSG}/OSWorld-G.json": json.dumps(rows).encode(),
+        f"{_OSG}/classification_result.json": json.dumps({"classified": {}}).encode(),
+        f"{_OSG}/images/a.png": _png(),
+        f"{_OSG}/images/b.png": _png(20, 10),
+    }
+
+
+def _pin(tmp_path: Path, monkeypatch, files: dict[str, bytes]) -> None:
+    pins = tmp_path / "pins.json"
+    pins.write_text(json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in files.items()}))
+    monkeypatch.setattr(grounding, "PINS_FILE", pins)
+    monkeypatch.setattr(grounding, "RETRY_WAITS", (0, 0, 0))
+
+
+def _folder(root: Path, files: dict[str, bytes]) -> Path:
+    for name, data in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    return root
+
+
+class _Server:
+    """Serves ``files`` by the end of the URL, after ``busy`` first answers of ``status`` (None: always)."""
+
+    def __init__(self, files: dict[str, bytes], busy: int | None = 0, status: int = 503) -> None:
+        self.files, self.busy, self.status, self.urls = files, busy, status, []
+
+    def client(self) -> httpx.Client:
+        def serve(request: httpx.Request) -> httpx.Response:
+            self.urls.append(str(request.url))
+            if self.busy is None or len(self.urls) <= self.busy:
+                return httpx.Response(self.status)
+            path = str(request.url).split(f"{grounding.OSWORLD_G_REVISION}/")[1]
+            return httpx.Response(200, content=self.files[f"{_OSG.split('/')[0]}/{path}"])
+
+        return httpx.Client(transport=httpx.MockTransport(serve))
+
+
+def _load_all(dataset) -> list[bytes]:
+    return [dataset.image(s) for s in grounding.pick_samples(dataset, ["osworld-g"], 2)]
+
+
+def test_a_busy_server_is_asked_again(tmp_path, monkeypatch) -> None:
+    files = _small_osworld_g()
+    _pin(tmp_path, monkeypatch, files)
+    server = _Server(files, busy=2)
+
+    assert len(_load_all(grounding.GroundingDataset(tmp_path / "cache", server.client()))) == 2
+    assert len(server.urls) == len(files) + 2
+
+
+def test_a_dropped_connection_is_asked_again_and_a_bad_certificate_is_not(tmp_path, monkeypatch) -> None:
+    _pin(tmp_path, monkeypatch, {})
+    calls = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/cert":
+            raise httpx.ConnectError("bad certificate") from ssl.SSLCertVerificationError("self signed")
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, content=b"ok")
+
+    dataset = grounding.GroundingDataset(tmp_path, httpx.Client(transport=httpx.MockTransport(serve)))
+
+    assert dataset._get("https://example.test/file") == b"ok" and len(calls) == 2
+    with pytest.raises(httpx.ConnectError):
+        dataset._get("https://example.test/cert")
+    assert calls.count("/cert") == 1
+
+
+def test_no_retry_starts_after_the_limit_of_an_outage(tmp_path, monkeypatch) -> None:
+    _pin(tmp_path, monkeypatch, {})
+    monkeypatch.setattr(grounding, "RETRY_LIMIT_S", 0)
+    server = _Server({}, busy=None, status=429)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        grounding.GroundingDataset(tmp_path, server.client())._get("https://example.test/file")
+    assert len(server.urls) == 1
+
+
+@pytest.mark.parametrize("status", [404, 403])
+def test_a_missing_or_refused_file_is_not_asked_again(tmp_path, monkeypatch, status: int) -> None:
+    _pin(tmp_path, monkeypatch, {})
+    server = _Server({}, busy=None, status=status)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        grounding.GroundingDataset(tmp_path, server.client())._get("https://example.test/file")
+    assert len(server.urls) == 1
+
+
+def test_saved_copies_carry_a_run_while_the_server_is_down(tmp_path, monkeypatch) -> None:
+    files = _small_osworld_g()
+    _pin(tmp_path, monkeypatch, files)
+    server = _Server(files, busy=None)
+    dataset = grounding.GroundingDataset(tmp_path / "cache", server.client(), saved_dir=_folder(tmp_path / "saved", files))
+
+    assert sorted(_load_all(dataset)) == sorted([files[f"{_OSG}/images/a.png"], files[f"{_OSG}/images/b.png"]])
+    assert server.urls == []
+
+
+def test_saved_v2_images_send_no_request_for_the_zip(tmp_path, monkeypatch) -> None:
+    name = f"ScreenSpot-v2-{grounding.V2_REVISION[:12]}/images/a.png"
+    _pin(tmp_path, monkeypatch, {name: b"saved"})
+    server = _Server({}, busy=None)
+    dataset = grounding.GroundingDataset(tmp_path / "cache", server.client(),
+                                         saved_dir=_folder(tmp_path / "saved", {name: b"saved"}))
+
+    sample = Sample("v2", "v2-web", "x", "a.png", (0, 0, 1, 1), "text", "web")
+
+    assert dataset.image(sample) == b"saved" and server.urls == []
+
+
+def test_a_changed_saved_copy_is_downloaded_instead(tmp_path, monkeypatch) -> None:
+    files = _small_osworld_g()
+    _pin(tmp_path, monkeypatch, files)
+    server = _Server(files)
+    changed = f"{_OSG}/images/a.png"
+    saved = _folder(tmp_path / "saved", {**files, changed: b"changed"})
+    dataset = grounding.GroundingDataset(tmp_path / "cache", server.client(), saved_dir=saved)
+
+    assert files[changed] in _load_all(dataset)
+    assert [url.rsplit("/", 1)[1] for url in server.urls] == ["a.png"]
+
+
+def test_a_file_without_a_pin_is_never_taken_from_the_saved_folder(tmp_path, monkeypatch) -> None:
+    files = _small_osworld_g()
+    unpinned = f"{_OSG}/images/a.png"
+    _pin(tmp_path, monkeypatch, {name: data for name, data in files.items() if name != unpinned})
+    server = _Server(files)
+    saved = _folder(tmp_path / "saved", {**files, unpinned: b"planted"})
+    dataset = grounding.GroundingDataset(tmp_path / "cache", server.client(), saved_dir=saved)
+
+    assert b"planted" not in _load_all(dataset)
+    assert [url.rsplit("/", 1)[1] for url in server.urls] == ["a.png"]
+
+
+def _fetch_only(tmp_path: Path, monkeypatch, server: _Server) -> int:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(grounding.httpx, "Client", lambda client=server.client(), **_: client)
+    args = grounding.build_parser().parse_args(
+        ["--fetch-only", "--saved-dir", str(tmp_path / "store"), "--cache-dir", str(tmp_path / "cache"),
+         "--set", "osworld-g"])
+
+    def no_model(sample):
+        raise AssertionError("--fetch-only calls no model")
+
+    return asyncio.run(grounding.run(args, make_backend=no_model))
+
+
+def test_fetch_only_stores_the_pinned_files_from_the_env_folder_and_the_server(tmp_path, monkeypatch, capsys) -> None:
+    files = _small_osworld_g()
+    unpinned = f"{_OSG}/images/b.png"
+    pinned = {name: data for name, data in files.items() if name != unpinned}
+    _pin(tmp_path, monkeypatch, pinned)
+    downloaded = f"{_OSG}/images/a.png"
+    saved = _folder(tmp_path / "saved", {name: data for name, data in pinned.items() if name != downloaded})
+    monkeypatch.setenv("OPERON_GROUNDING_SAVED", str(saved))
+    server = _Server(files)
+
+    assert _fetch_only(tmp_path, monkeypatch, server) == 0
+
+    store = tmp_path / "store"
+    assert {p.relative_to(store).as_posix(): p.read_bytes() for p in store.rglob("*") if p.is_file()} == pinned
+    assert [url.rsplit("/", 1)[1] for url in server.urls] == ["a.png"]
+    assert "1 skipped without a pin, 0 failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", [b"not the pinned file", None], ids=["mismatch", "gone"])
+def test_fetch_only_fails_on_a_bad_download_after_getting_the_rest(tmp_path, monkeypatch, capsys, bad) -> None:
+    files = _small_osworld_g()
+    _pin(tmp_path, monkeypatch, files)
+    wrong = f"{_OSG}/images/a.png"
+    served = {name: data for name, data in files.items() if name != wrong}
+    server = _Server(served if bad is None else {**served, wrong: bad})
+    if bad is None:  # a 404 for that file
+        monkeypatch.delenv("OPERON_GROUNDING_SAVED", raising=False)
+        client = server.client
+
+        def missing() -> httpx.Client:
+            real = client()
+            return httpx.Client(transport=httpx.MockTransport(
+                lambda r: httpx.Response(404) if r.url.path.endswith("/a.png") else real.send(r)))
+
+        server.client = missing
+
+    assert _fetch_only(tmp_path, monkeypatch, server) == 1
+
+    assert not (tmp_path / "store" / wrong).exists()
+    assert (tmp_path / "store" / f"{_OSG}/images/b.png").read_bytes() == files[f"{_OSG}/images/b.png"]
+    assert "a.png" in capsys.readouterr().err
+
+
+def test_the_pins_name_every_annotation_file_so_the_listing_is_never_asked_for(tmp_path) -> None:
+    # KAN-679: the listing comes from an API. 26 files at PRO_REVISION (listed there on 2027-01-01).
+    def serve(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(request.url)
+
+    dataset = grounding.GroundingDataset(tmp_path, httpx.Client(transport=httpx.MockTransport(serve)))
+    listing = json.loads(dataset._cached(grounding.PRO_INDEX, lambda: pytest.fail("asked")))
+    assert len(listing) == 26 and all(e["type"] == "file" and e["path"].startswith("annotations/") for e in listing)

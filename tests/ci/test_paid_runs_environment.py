@@ -1344,7 +1344,7 @@ def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
     pin, paid = jobs["pin-commit"], jobs["grounding"]
     assert "environment" not in pin and "secrets." not in json.dumps(pin)
     assert pin["permissions"] == {"contents": "read"}
-    assert paid["needs"] == "pin-commit" and paid["environment"] == "paid-runs"
+    assert paid["needs"] == ["pin-commit", "data"] and paid["environment"] == "paid-runs"
     checkout = next(s for s in paid["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"]["ref"] == "${{ needs.pin-commit.outputs.sha }}"
     assert "^[0-9a-f]{40}$" in pin["steps"][0]["run"]

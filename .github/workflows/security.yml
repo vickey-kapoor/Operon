@@ -37,6 +37,18 @@ jobs:
       GITLEAKS_VERSION: "8.28.0"
       GITLEAKS_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
     steps:
+      # A saved copy of the download, for when GitHub is too busy to send it (KAN-679). Before the checkout, so a bad
+      # cache cannot overwrite checked-out files. This job holds no key. A failed restore is only a warning; a slow
+      # download gives up after a minute and counts as a miss.
+      - name: Restore the saved copy of gitleaks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/gitleaks-saved
+          key: gitleaks-${{ env.GITLEAKS_VERSION }}-${{ env.GITLEAKS_SHA256 }}
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -44,12 +56,19 @@ jobs:
 
       - name: Install gitleaks
         run: |
+          saved="$RUNNER_TEMP/gitleaks-saved/gitleaks.tar.gz"
+          if [ "$(sha256sum "$saved" 2>/dev/null | cut -d' ' -f1)" = "$GITLEAKS_SHA256" ]; then
+            cp "$saved" "$RUNNER_TEMP/gitleaks.tar.gz"
+          else
           # A stalled try ends after 60 s, and no retry starts after 180 s: at most about 4 of the job's 10 minutes.
           curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 60 --retry-max-time 180 \
             -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          fi
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          mkdir -p "$RUNNER_TEMP/gitleaks-saved" && cp "$RUNNER_TEMP/gitleaks.tar.gz" "$saved" \
+            || echo "::warning::gitleaks was not saved for the next run"
 
       - name: Scan
         env:

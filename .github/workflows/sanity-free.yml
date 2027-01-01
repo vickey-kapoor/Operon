@@ -10,6 +10,7 @@ on:
       # Every eval module: the check imports several of them, and a list of names went stale.
       - evals/*.py
       - scripts/sanity-setup.sh
+      - scripts/fetch-commit.sh
       - scripts/sanity-osworld.lock
       - scripts/sanity-build.lock
       - scripts/osworld-vm/setup-app.sh
@@ -40,6 +41,17 @@ jobs:
       PYTHONUNBUFFERED: "1"
       LEVEL: ${{ matrix.level }}
     steps:
+      # Before the checkout, so a bad cache cannot overwrite checked-out files (KAN-679).
+      - name: Restore the saved copy of OSWorld's code
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/osworld-source/osworld.pack
+          key: osworld-source-824274da89357f35f0be3d2dcb5c1f568c0ebf80
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -53,6 +65,7 @@ jobs:
       - name: Set up OSWorld, Operon and the desktop image, or for the app leg only Operon and Chromium
         env:
           SANITY_APP_ONLY: ${{ matrix.level == 'app' && '1' || '' }}
+          OSWORLD_SAVED: ${{ runner.temp }}/osworld-source/osworld.pack
         run: scripts/sanity-setup.sh
 
       - name: Run the cases of this level

@@ -344,7 +344,7 @@ expire.
 Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right away, from the "Save run results to dashboard" workflow:
 
 - a run stopped at its cost cap (`MAX_RUN_COST_USD`, the workflows' `max_cost_usd` input),
-- an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run fell past the drop threshold against the last good run (KAN-258),
+- an OSWorld, OSWorld full, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run fell past the drop threshold against the last good run (KAN-258),
 - a benchmark run failed (crashed or timed out; a run you cancel yourself sends nothing), or
 - the dashboard import itself failed.
 

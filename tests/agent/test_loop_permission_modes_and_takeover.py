@@ -176,15 +176,21 @@ async def test_takeover_waits_for_the_step_in_flight(monkeypatch, tmp_path) -> N
     release = asyncio.Event()
     real_perceive = loop.perception_service.perceive
 
+    looking = asyncio.Event()
+
     async def slow_perceive(*args, **kwargs):
+        looking.set()
         await release.wait()
         return await real_perceive(*args, **kwargs)
 
     loop.perception_service.perceive = slow_perceive
     step = asyncio.create_task(_step(loop, run_id))
-    await asyncio.sleep(0.05)  # the step is now waiting on the model
+    await asyncio.wait_for(looking.wait(), 5)  # the step is now waiting on the model
     takeover = asyncio.create_task(loop.take_over(run_id))
-    await asyncio.sleep(0.05)
+    async with asyncio.timeout(5):  # take_over pauses the run, then waits for the step
+        while (await loop.run_store.get_run(run_id)).status is not RunStatus.WAITING_FOR_USER:
+            await asyncio.sleep(0.02)
+    await asyncio.sleep(0.05)  # time for a wrong takeover to show
 
     assert not takeover.done()
     state = await loop.run_store.get_run(run_id)

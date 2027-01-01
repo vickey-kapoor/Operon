@@ -178,6 +178,7 @@ from operon.core.secret_text import (
     step_folder_scope,
 )
 from operon.core.settings import get_settings
+from operon.core.text_parts import whole_characters, whole_strings
 from operon.core.untrusted import mark
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
@@ -208,7 +209,7 @@ from operon.models.logs import (
     PreStepFailureLog,
     StepLog,
 )
-from operon.models.plan import SubtaskPlannerState, SubtaskReport
+from operon.models.plan import RunningPlan, SubtaskPlannerState, SubtaskReport
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
@@ -428,6 +429,23 @@ def _trace(stage: str, detail: str = "") -> None:
     suffix = f"  {detail}" if detail else ""
     # KAN-257: through the trace logger (console, plus the run's operon.log), not print.
     trace_logger().info("[TRACE] %s%s", stage, suffix)
+
+
+def _whole_words(decision: PolicyDecision) -> PolicyDecision:
+    """``decision`` with no broken character in the model's words (KAN-652). The action is left as it is; an
+    ordinary decision comes back unchanged."""
+    update: dict[str, Any] = {}
+    for name in ("rationale", "active_subgoal", "words_only"):
+        value = getattr(decision, name, None)
+        if isinstance(value, str) and (whole := whole_characters(value)) != value:
+            update[name] = whole
+    intents = getattr(decision, "call_intents", ())
+    if (whole_intents := tuple(map(whole_characters, intents))) != intents:
+        update["call_intents"] = whole_intents
+    plan = getattr(decision, "running_plan", None)
+    if plan is not None and (whole_plan := RunningPlan.model_validate(whole_strings(plan.model_dump()))) != plan:
+        update["running_plan"] = whole_plan
+    return decision.model_copy(update=update) if update else decision
 
 
 def _leaf_actions(action: AgentAction) -> list[AgentAction]:
@@ -3328,7 +3346,7 @@ class AgentLoop:
         """Choose the step's action: the model's decision, passed through."""
         _trace("  3 POLICY", "ThinPolicy -> the backend's decision, unchanged")
         _t0 = time.perf_counter()
-        decision = await self.policy_service.choose_action(ctx.state, ctx.perception)
+        decision = _whole_words(await self.policy_service.choose_action(ctx.state, ctx.perception))
         self._note_stronger_call(ctx)
         # The model's coordinates are monitor-local; the executor needs virtual-desktop ones.
         _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
@@ -4139,9 +4157,11 @@ class AgentLoop:
         if raw is None and result.usage is None:
             # Nothing says what the call cost: a raw file with no usage file is reported as a gap (KAN-177).
             raw = f"(no answer: {result.error})"
-        (step_dir / "lesson_prompt.txt").write_text(saved_text(result.prompt or ""), encoding="utf-8")
+        (step_dir / "lesson_prompt.txt").write_text(
+            saved_text(result.prompt or ""), encoding="utf-8", errors="backslashreplace"
+        )
         if raw is not None:
-            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8")
+            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8", errors="backslashreplace")
         if result.usage is not None:
             (step_dir / lessons.LESSON_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 
@@ -4474,10 +4494,10 @@ class AgentLoop:
             return  # no request was made: nothing for the run's cost accounting to count
         prompt_path = step_dir / "done_check_prompt.txt"
         raw_path = step_dir / "done_check_raw.txt"
-        prompt_path.write_text(saved_text(result.prompt), encoding="utf-8")
+        prompt_path.write_text(saved_text(result.prompt), encoding="utf-8", errors="backslashreplace")
         # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
         raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
-        raw_path.write_text(saved_text(raw), encoding="utf-8")
+        raw_path.write_text(saved_text(raw), encoding="utf-8", errors="backslashreplace")
         # The step log's record holds the same total as the file: the run's usage is counted from the record.
         if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
@@ -5911,13 +5931,19 @@ class AgentLoop:
             encoding="utf-8",
         )
         if result.prompt is not None:
-            (step_dir / "intent_check_prompt.txt").write_text(kept(result.prompt) or "", encoding="utf-8")
+            (step_dir / "intent_check_prompt.txt").write_text(
+                kept(result.prompt) or "", encoding="utf-8", errors="backslashreplace"
+            )
         if result.raw is not None:
-            (step_dir / "intent_check_raw.txt").write_text(kept(result.raw) or "", encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(
+                kept(result.raw) or "", encoding="utf-8", errors="backslashreplace"
+            )
         elif result.prompt is not None and result.usage is None:
             # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
-            (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(
+                f"(no answer: {error})", encoding="utf-8", errors="backslashreplace"
+            )
         if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
 

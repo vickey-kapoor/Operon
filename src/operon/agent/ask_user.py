@@ -11,6 +11,7 @@ import unicodedata
 from typing import Any
 
 from operon.core.settings import get_settings
+from operon.core.text_parts import whole_characters, whole_strings
 
 ASK_USER = "ask_user"
 STOCK_QUESTION = "The model asked for your help but did not say why."
@@ -72,10 +73,10 @@ def ask_user_instruction() -> str:
 def question_action(args: Any) -> dict[str, Any]:
     """The action payload for an ``ask_user`` call with ``args``."""
     said = args.get("question") if isinstance(args, dict) else None
-    question = said.strip() if isinstance(said, str) else ""
+    question = whole_characters(said).strip() if isinstance(said, str) else ""
     action = {"action_type": "wait_for_user", "text": question or STOCK_QUESTION, "tool": ASK_USER}
     # Answers to a question that was never asked make no sense.
-    choices = clean_choices(args.get("choices")) if question else []
+    choices = clean_choices(whole_strings(args.get("choices"))) if question else []
     return {**action, "choices": choices} if choices else action
 
 

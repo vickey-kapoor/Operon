@@ -55,6 +55,19 @@ def test_kan_361_newest_models_are_priced(monkeypatch) -> None:
     assert carbon[2] == pytest.approx(4 + 20)
 
 
+def test_sonnet_5_5_cache_reads_bill_at_ten_cents() -> None:
+    """KAN-651: $0.10 per million since 2026-10-07; the other Sonnet 5.5 rates and Sonnet 5 did not change."""
+    def cost(model: str, **tokens: int) -> float | None:
+        counts = {"input_tokens": 0, "output_tokens": 0, **tokens}
+        return estimate_usage_cost(provider="anthropic", model=model, **counts)[2]
+
+    assert cost("claude-sonnet-5-5", cache_read_input_tokens=1_000_000) == pytest.approx(0.10)
+    assert cost("claude-sonnet-5-5", input_tokens=1_000_000) == pytest.approx(2)
+    assert cost("claude-sonnet-5-5", cache_creation_input_tokens=1_000_000) == pytest.approx(2.5)
+    assert cost("claude-sonnet-5-5", output_tokens=1_000_000) == pytest.approx(10)
+    assert cost("claude-sonnet-5", cache_read_input_tokens=1_000_000) == pytest.approx(0.20)
+
+
 def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -> None:
     """KAN-361: an allowed Gemini model with no price would report $0 and never trip the cost cap."""
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml"

@@ -2,8 +2,9 @@
 # Question: does OSWorld's docker desktop boot on a free GitHub runner (ubuntu-latest, 4 cores, 16 GB, KVM through a udev rule)?
 # The probe starts the container itself (docker CLI), polls the screenshot endpoint for up to 20 minutes and uploads
 # osworld-free-probe.json with the boot timings, plus the container's full log. A pull request and a manual run with
-# probe_only on do only that. A manual run with probe_only off replays every evals/recordings/osw_*.json on a fresh desktop and upload
-# osworld-free-report. No secrets, no model call, no `environment:`, so it never waits for Vickey's Approve.
+# probe_only on do only that. A manual run with probe_only off, and the weekly Sunday schedule (KAN-667), replay every
+# evals/recordings/osw_*.json on a fresh desktop and upload osworld-free-report; the run is red when a score is worse.
+# The schedule starts no other job. No secrets, no model call, no `environment:`, so it never waits for Vickey's Approve.
 # The second job, probe-v2 (KAN-497), asks the same question for the OSWorld 2.1 desktop image, whose makers have not
 # booted it under Docker: on a pull request and a manual probe_only run it downloads the pinned image from Hugging Face,
 # checks its size and sha256 (scripts/osworld-vm/setup-v2.sh, the script the paid VM runs, with the pins in
@@ -26,6 +27,8 @@
 name: Replay OSWorld tasks on a free desktop
 
 on:
+  schedule:
+    - cron: "41 8 * * 0"  # Sunday 08:41 UTC; GitHub may start it hours late
   workflow_dispatch:
     inputs:
       probe_only:
@@ -132,8 +135,8 @@ jobs:
       - name: Decide probe or replay
         id: mode
         run: |
-          # A pull request and a manual probe_only run only probe. A manual run with probe_only=false replays.
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PROBE_ONLY" != "true" ]; then
+          # A pull request and a manual probe_only run only probe. The schedule and a manual run with probe_only=false replay.
+          if [ "$EVENT_NAME" = "schedule" ] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PROBE_ONLY" != "true" ]; }; then
             echo "replay=true" >> "$GITHUB_OUTPUT"
           else
             echo "replay=false" >> "$GITHUB_OUTPUT"

@@ -5,7 +5,8 @@ This module runs in OSWorld's own Python (``osw-venv``), so it imports only the 
 desktop, waits until the screenshot endpoint serves a drawn desktop, prints how long that took, whether ``/dev/kvm`` is
 usable and how much disk is left, and writes ``osworld-free-probe.json``. Without ``--probe`` it replays every
 ``evals/recordings/osw_*.json`` (made from paid OSWorld runs by ``evals.osworld.save_recordings``) on a fresh desktop
-per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249).
+per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249). It exits 1
+when a score is worse than the recorded one or a task ended in an error (KAN-667, KAN-515).
 
 The first run (KAN-249) died inside OSWorld's own 300 s wait and its provider then removed the container, so no log was
 left. The probe now makes sure the image exists with OSWorld's own download helper, starts the container itself with the
@@ -226,7 +227,7 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
                 wait: Callable[..., bool] = wait_for_desktop, clock: Callable[[], float] = time.monotonic,
                 sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
     """One attempt: fresh desktop, replay, settle, OSWorld's evaluator. Never raises, even for an unreadable
-    recording. The baseline is ``expected_score`` (KAN-252, in the recording or its ``osworld`` block) when
+    recording. A result with no steps means nothing was replayed: an error, never judged by score (KAN-667). The baseline is ``expected_score`` (KAN-252, in the recording or its ``osworld`` block) when
     there is one, else the score the paid run earned."""
     row: dict[str, Any] = {"task": recording.stem, "recorded_score": 0.0, "score": 0.0, "matched_steps": 0,
                            "total_steps": 0, "model_view_changes": None, "verdict": "diverged", "seconds": 0}
@@ -245,7 +246,10 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
         row["score"] = float(env.evaluate())
         row.update(matched_steps=result.get("matched_steps", 0), total_steps=result.get("total_steps", 0),
                    model_view_changes=result.get("model_view_changes"), message=result.get("message", ""))
-        row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
+        if row["total_steps"]:
+            row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
+        else:
+            row["error"] = row["message"] or "the replay gave no result"
     except Exception as exc:  # one task must not stop the others
         row["error"] = error_text(exc)
     row["seconds"] = round(clock() - started)
@@ -329,10 +333,18 @@ def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any
         report = replay_fn(Path(args.osworld_repo), target, args.operon_python, budget_s=args.budget_minutes * 60)
         print(json.dumps(report["summary"]))
         rows = report["rows"]  # empty while there are no recordings: that is not a failure
+        if "budget_stop" in report:
+            print(f"::warning::Time budget used: {len(rows)} of {report['tasks']} tasks replayed")
         if rows and all("error" in row for row in rows):
             print("::error::Every recorded task ended in an error, so nothing was replayed.")
             return 1
-        return 0
+        errored = [row["task"] for row in rows if "error" in row]
+        worse = [row["task"] for row in rows if row.get("verdict") == "worse"]
+        if errored:
+            print(f"::error::Could not replay: {', '.join(errored)}")
+        if worse:
+            print(f"::error::Worse score than recorded: {', '.join(worse)}")
+        return 1 if errored or worse else 0
     args.out = args.out or PROBE_FILE
     extra: dict[str, Any] = {}
     if args.qcow2:

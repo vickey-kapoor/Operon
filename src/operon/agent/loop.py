@@ -545,6 +545,11 @@ def _holds_tool(action: AgentAction) -> bool:
 
 
 _FINGERPRINT_DIGEST = "sha256:"
+# Ends the action in an approval key; what follows is what the yes is bound to beside it (KAN-663).
+_APPROVAL_BOUND = "\x1e"
+# How far, in pixels, the model may move a click it was given a yes for. Less than the gap between two rows or
+# buttons; a layout that moved is caught by the screen check (KAN-538).
+_APPROVED_POINT_SLACK = 12
 
 
 def _masked_or_withheld(text: str) -> str:
@@ -585,7 +590,57 @@ def _saved_fingerprint(fingerprint: str) -> str:
     saved raw by an older version still counts. It is unsalted: it keeps the text out of the file, no more."""
     if fingerprint.startswith(_FINGERPRINT_DIGEST):
         return fingerprint
-    return _FINGERPRINT_DIGEST + hashlib.sha256(fingerprint.encode("utf-8", "surrogatepass")).hexdigest()
+    action, mark, bound = fingerprint.rpartition(_APPROVAL_BOUND)
+    if not mark:
+        action, bound = fingerprint, ""
+    # What a yes is bound to beside the action (KAN-663) holds only points and digests, so it stays readable.
+    return _FINGERPRINT_DIGEST + hashlib.sha256(action.encode("utf-8", "surrogatepass")).hexdigest() + mark + bound
+
+
+def _approval_bound(saved: str) -> tuple[list[list[int | None] | None], frozenset[str]]:
+    """The points and the digests of the risk words in a saved approval key; none for a key without them."""
+    _, mark, bound = saved.rpartition(_APPROVAL_BOUND)
+    if not mark:
+        return [], frozenset()
+    try:
+        points, words = json.loads(bound)
+        return points, frozenset(words)
+    except (ValueError, TypeError):  # not a key this version wrote: nothing is covered
+        return [], frozenset()
+
+
+def _same_approved_action(one: str, other: str) -> bool:
+    """Whether two approval keys are about the same action at the same place (KAN-663). Two clicks that name no
+    element read alike, so each point must be within ``_APPROVED_POINT_SLACK`` pixels; a key saved without its
+    points matches no action that has one, so the person is asked again."""
+    one, other = _saved_fingerprint(one), _saved_fingerprint(other)
+    if one.partition(_APPROVAL_BOUND)[0] != other.partition(_APPROVAL_BOUND)[0]:
+        return False
+    here, there = _approval_bound(one)[0], _approval_bound(other)[0]
+    if not here or not there:
+        return not any(here) and not any(there)
+    return len(here) == len(there) and all(
+        a == b
+        if a is None or b is None
+        else len(a) == len(b)
+        and all(
+            p == q if p is None or q is None else abs(p - q) <= _APPROVED_POINT_SLACK for p, q in zip(a, b)
+        )
+        for a, b in zip(here, there)
+    )
+
+
+def _has_target_name(action: AgentAction) -> bool:
+    """Whether the action names the element it acts on, so its fingerprint already tells it from another."""
+    target = getattr(action.target_context, "original_target", None)
+    return bool(getattr(target, "primary_name", None))
+
+
+def _presses_enter(action: AgentAction) -> bool:
+    """A TYPE that also presses Enter, by its flag or by a line break in its text (the executors type one as Enter)."""
+    return action.action_type is ActionType.TYPE and bool(
+        action.press_enter or "\n" in (action.text or "") or "\r" in (action.text or "")
+    )
 
 
 def _approval_text(
@@ -1112,6 +1167,8 @@ class RunScratch:
     # the approval is used up once it gets through (or the policy picks another).
     pending_gate: tuple[str, str, str, str] | None = None
     approved_gate_action: tuple[str, frozenset[str]] | None = None
+    # KAN-663: digests of the risk words the trust gate last found for actions that name no element.
+    risk_words: frozenset[str] = frozenset()
     # KAN-538: the screen the pending question was asked about, with the action it was about (None: the calls
     # a backend holds), and, once the person said yes, that pair plus the question's gate, category and verdict.
     shown_screen: tuple[str | None, ShownScreen] | None = None
@@ -1503,7 +1560,7 @@ class AgentLoop:
         run_id = record.run_id
         probe = AgentAction(action_type=ActionType.NAVIGATE, url=url)
         self._scratch(run_id).pending_gate = (
-            self._gate_fingerprint(probe), "trust", check.category, check.verdict.value
+            self._approval_key(run_id, probe), "trust", check.category, check.verdict.value
         )
         self._scratch(run_id).pending_start_url = url
         shown = _masked_or_withheld(url)
@@ -2029,8 +2086,8 @@ class AgentLoop:
         elif approve_gated_action and pending is not None:
             fingerprint, gate, _category, _verdict = pending
             prior = self._peek(run_id).approved_gate_action
-            gates = prior[1] if prior is not None and _saved_fingerprint(prior[0]) == _saved_fingerprint(fingerprint) else frozenset()
-            if shown is not None and shown[0] and _saved_fingerprint(shown[0]) == _saved_fingerprint(fingerprint):
+            gates = prior[1] if prior is not None and _same_approved_action(prior[0], fingerprint) else frozenset()
+            if shown is not None and shown[0] and _same_approved_action(shown[0], fingerprint):
                 gates |= frozenset(shown[1].gates)  # approved before a repeat question (KAN-538)
             self._scratch(run_id).approved_gate_action = (fingerprint, gates | {gate})
             if hasattr(record, "approval_count"):
@@ -3392,7 +3449,7 @@ class AgentLoop:
             action = self._held_action(run_id)
             if action is None and not self._has_held_actions(run_id):
                 return None
-            fingerprint = self._gate_fingerprint(action) if action is not None else None
+            fingerprint = self._approval_key(run_id, action) if action is not None else None
         else:
             pending = scratch.pending_gate
             if pending is None or pending[1] not in ("trust", "confidence"):
@@ -3403,7 +3460,10 @@ class AgentLoop:
         gates = self._approved_gates(run_id, action, drop=False) if action is not None else frozenset()
         asks = 0
         approved = scratch.approved_screen
-        if approved is not None and approved[0] == fingerprint:
+        if approved is not None and (
+            approved[0] == fingerprint
+            or (approved[0] is not None and fingerprint is not None and _same_approved_action(approved[0], fingerprint))
+        ):
             # Asked again for another reason (the secret's site changed): the new screen replaces the old one.
             asks = approved[1].asks
             gates |= frozenset(approved[1].gates)
@@ -3432,7 +3492,7 @@ class AgentLoop:
         self._scratch(run_id).approved_screen = None  # single use
         fingerprint, shown, asked_by = approved
         action = ctx.decision.action
-        if fingerprint is not None and _saved_fingerprint(fingerprint) != _saved_fingerprint(self._gate_fingerprint(action)):
+        if fingerprint is not None and not _same_approved_action(fingerprint, self._approval_key(run_id, action)):
             return None
         if not _on_screen(action) or _refused_for_phone(ctx.state, action) is not None:
             return None
@@ -3471,7 +3531,7 @@ class AgentLoop:
                 text = f"{text} A yes also accepts the page's dialog."
             picture, origin, taken_at = self._save_approval_screen(ctx, look)
             gate, category, verdict = asked_by
-            key = self._gate_fingerprint(action)
+            key = self._approval_key(run_id, action)
             self._scratch(run_id).pending_gate = (key, gate, category, verdict)
             if action_uses_secret(action):
                 self._scratch(run_id).secret_site_approved = site_of(url)
@@ -4584,7 +4644,7 @@ class AgentLoop:
             return None
         url, window = await self._place(ctx.run_id)
         origin = _origin(ctx.frame)
-        return self._gate_fingerprint(action) if action is not None else None, ShownScreen(
+        return self._approval_key(ctx.run_id, action) if action is not None else None, ShownScreen(
             picture=ctx.after_artifact_path if ctx.after_captured else None,
             at=ctx.after_at,
             address=_address_digest(url),
@@ -5130,23 +5190,71 @@ class AgentLoop:
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
 
-    def _judge_merged_click(
-        self, result: TrustResult, leaf: AgentAction, words: str | None, *, current_url: str | None, intent: str
+    def _judge_type_presses(
+        self,
+        result: TrustResult,
+        leaf: AgentAction,
+        words: str | None,
+        reason: str,
+        *,
+        current_url: str | None,
+        intent: str,
     ) -> TrustResult:
-        """A click merged into the TYPE after it is still pressed first (KAN-551), and the gate reads no
-        words for a TYPE. So when ``result`` lets a TYPE with a point through, judge that click too, by
-        its own words alone; its verdict stands when it is not ALLOW."""
-        if (
-            result.verdict is not TrustVerdict.ALLOW
-            or not words
-            or leaf.action_type is not ActionType.TYPE
-            or leaf.x is None
-            or leaf.y is None
-        ):
+        """A TYPE can also press things: the click merged into it, which comes first (KAN-551), and Enter,
+        which can submit the form (KAN-663). The gate reads no words for a TYPE, so when ``result`` lets
+        one through, judge those too: the click by its own ``words`` alone, Enter by the whole stated
+        ``reason``, like an Enter key. The first verdict that is not ALLOW stands."""
+        if result.verdict is not TrustVerdict.ALLOW or leaf.action_type is not ActionType.TYPE:
             return result
-        click = AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y)
-        pressed = self._trust_gate.evaluate(click, current_url=current_url, stated_reason=words, intent=intent)
-        return result if pressed.verdict is TrustVerdict.ALLOW else pressed
+        presses: list[tuple[AgentAction, str]] = []
+        if words and leaf.x is not None and leaf.y is not None:
+            presses.append((AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y), words))
+        if reason and _presses_enter(leaf):
+            presses.append((AgentAction(action_type=ActionType.PRESS_KEY, key="Enter"), reason))
+        for press, said in presses:
+            pressed = self._trust_gate.evaluate(press, current_url=current_url, stated_reason=said, intent=intent)
+            if pressed.verdict is not TrustVerdict.ALLOW:
+                return pressed
+        return result
+
+    def _risk_words(
+        self, leaves: list[AgentAction], results: list[TrustResult], *, current_url: str | None, intent: str
+    ) -> frozenset[str]:
+        """Digests of the words that made the gate flag each action whose own fields do not say what it presses
+        (KAN-663): a click or key that names no element, and a TYPE flagged only for what it presses. What an
+        action's fields do say is in its fingerprint already."""
+        found = set()
+        for index, (leaf, result) in enumerate(zip(leaves, results)):
+            if result.verdict is TrustVerdict.ALLOW:
+                continue
+            if not names_no_target(leaf) and (
+                leaf.action_type is not ActionType.TYPE
+                or self._trust_gate.evaluate(leaf, current_url=current_url, intent=intent).verdict
+                is not TrustVerdict.ALLOW
+            ):
+                continue
+            words = f"{index}|{result.verdict.value}|{result.matched}"
+            found.add(hashlib.sha256(words.encode("utf-8", "surrogatepass")).hexdigest())
+        return frozenset(found)
+
+    def _drop_trust_yes_for_other_words(self, run_id: str, action: AgentAction, words: frozenset[str]) -> None:
+        """Take "trust" out of the yes stored for ``action`` when the gate now flags it for words the person
+        was not asked about (KAN-663). Yeses to other gates stay."""
+        scratch = self._peek(run_id)
+        key = self._approval_key(run_id, action)
+        prior = scratch.approved_gate_action
+        if (
+            prior is None
+            or "trust" not in prior[1]
+            or not _same_approved_action(prior[0], key)
+            or words <= _approval_bound(_saved_fingerprint(prior[0]))[1]
+        ):
+            return
+        scratch.approved_gate_action = (prior[0], prior[1] - {"trust"})
+        screen = scratch.approved_screen
+        if screen is not None:
+            left = [gate for gate in screen[1].gates if gate != "trust"]
+            scratch.approved_screen = (screen[0], screen[1].model_copy(update={"gates": left}), screen[2])
 
     def _pre_execution_gate_text(
         self,
@@ -5188,7 +5296,38 @@ class AgentLoop:
         using a file inside the work folder).
         """
         action = decision.action
-        fingerprint = self._gate_fingerprint(action)
+        # A batch runs each of its actions straight through the executor, so the
+        # trust gate and file guard judge every one of them, not the container.
+        leaves = self._with_structure_controls(run_id, _leaf_actions(action))
+        said = _leaf_intents(decision)
+        reasons = {
+            id(leaf): "\n".join(part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part)
+            for leaf in leaves
+        }
+        # Judged before any approval is read: a yes covers only the risk words it was asked about (KAN-663).
+        raw_results = [
+            self._judge_type_presses(
+                self._trust_gate.evaluate(
+                    leaf,
+                    current_url=current_url,
+                    # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
+                    # KAN-551: so does the model's own word for this action, never another action's.
+                    stated_reason=reasons[id(leaf)],
+                    click_text=click_text if leaf is action else None,
+                    intent=intent,
+                ),
+                leaf,
+                said.get(id(leaf)),
+                reasons[id(leaf)],
+                current_url=current_url,
+                intent=intent,
+            )
+            for leaf in leaves
+        ]
+        words = self._risk_words(leaves, raw_results, current_url=current_url, intent=intent)
+        self._scratch(run_id).risk_words = words
+        self._drop_trust_yes_for_other_words(run_id, action, words)
+        fingerprint = self._approval_key(run_id, action)
         approved = self._approved_gates(run_id, action)
         self._trust_approved[run_id] = "trust" in approved
         threshold = run_control.get_confidence_threshold()
@@ -5208,33 +5347,9 @@ class AgentLoop:
                 "Click Proceed to approve or enter a correction hint."
             )
 
-        # A batch runs each of its actions straight through the executor, so the
-        # trust gate and file guard judge every one of them, not the container.
-        leaves = self._with_structure_controls(run_id, _leaf_actions(action))
-        said = _leaf_intents(decision)
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
-            raw_results = [
-                self._judge_merged_click(
-                    self._trust_gate.evaluate(
-                        leaf,
-                        current_url=current_url,
-                        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only;
-                        # KAN-551: so does the model's own word for this action, never another action's.
-                        stated_reason="\n".join(
-                            part for part in (decision.rationale, plan_now, said.get(id(leaf))) if part
-                        ),
-                        click_text=click_text if leaf is action else None,
-                        intent=intent,
-                    ),
-                    leaf,
-                    said.get(id(leaf)),
-                    current_url=current_url,
-                    intent=intent,
-                )
-                for leaf in leaves
-            ]
             verdicts = [
                 (leaf, apply_permission_mode(raw, leaf, permission_mode)) for leaf, raw in zip(leaves, raw_results)
             ]
@@ -5385,7 +5500,7 @@ class AgentLoop:
         prior = self._peek(run_id).approved_gate_action
         if prior is None:
             return frozenset()
-        if _saved_fingerprint(prior[0]) != _saved_fingerprint(self._gate_fingerprint(action)):
+        if not _same_approved_action(prior[0], self._approval_key(run_id, action)):
             if drop:
                 self._peek(run_id).approved_gate_action = None  # the policy moved on
             return frozenset()
@@ -5407,10 +5522,22 @@ class AgentLoop:
 
         return json.dumps(strip(action.model_dump(mode="json")), sort_keys=True)
 
+    def _approval_key(self, run_id: str, action: AgentAction) -> str:
+        """What a yes to ``action`` is tied to: its fingerprint, where each part that names no element acts, and
+        the risk words the gate just found (KAN-663). Compare keys with ``_same_approved_action``."""
+        points = [
+            [leaf.x, leaf.y, leaf.x_end, leaf.y_end]
+            if (leaf.x is not None or leaf.x_end is not None) and not _has_target_name(leaf)
+            else None
+            for leaf in _leaf_actions(action)
+        ]
+        bound = json.dumps([points, sorted(self._peek(run_id).risk_words)])
+        return f"{self._gate_fingerprint(action)}{_APPROVAL_BOUND}{bound}"
+
     def _gate_fingerprint(self, action: AgentAction) -> str:
         """What a human approves at a gate pause: the action's type plus the text, URL
         and target name the trust gate judges — not coordinates, which shift between
-        perceptions of the same screen."""
+        perceptions of the same screen. ``_approval_key`` adds those, with some slack."""
         if action.action_type is ActionType.BATCH:
             # Approving one batch must not approve a different one.
             # JSON keeps child boundaries unambiguous whatever text the children carry.
@@ -5456,7 +5583,7 @@ class AgentLoop:
             "coordinate_thrash" not in self._approved_gates(record.run_id, decision.action)
             and self._coordinate_thrash_detected(state, decision.action)
         ):
-            self._scratch(record.run_id).pending_gate = (self._gate_fingerprint(decision.action), "coordinate_thrash", "", "")
+            self._scratch(record.run_id).pending_gate = (self._approval_key(record.run_id, decision.action), "coordinate_thrash", "", "")
             _trace("  3 POLICY -> COORDINATE_THRASH_HITL", "3 coord failures at same point — escalating to HITL")
             thrash_x, thrash_y = decision.action.x, decision.action.y
             self._note_not_executed(record.run_id, "repeated failures at the same point")
@@ -5645,7 +5772,7 @@ class AgentLoop:
         self, run_id: str, action: AgentAction, leaves: list[AgentAction], current_url: str | None, what: str
     ) -> str:
         """Arm the trust gate's single-use approval for ``action`` and return the intent check's pause text."""
-        self._scratch(run_id).pending_gate = (self._gate_fingerprint(action), "trust", "intent", TrustVerdict.CONFIRM.value)
+        self._scratch(run_id).pending_gate = (self._approval_key(run_id, action), "trust", "intent", TrustVerdict.CONFIRM.value)
         if action_uses_secret(action):
             self._scratch(run_id).secret_site_approved = site_of(current_url)
         # Every control and every child the approval covers, not only the flagged one: the fingerprint above

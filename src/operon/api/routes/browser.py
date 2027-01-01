@@ -58,7 +58,10 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
     try:
         await _frontdoor.check_task_files(request, "browser")
         await _frontdoor.check_follow_up(request, "browser")
-        await _frontdoor.check_model(request, "browser")
+        model = await _frontdoor.check_model(request, "browser")
+        choice = await _frontdoor.check_abilities(request, "browser")
+        update = {"model": model} if choice is None else {"model": model, "abilities": choice}
+        await _frontdoor.check_dollar_limit(request.model_copy(update=update), "browser")  # KAN-624
     except _frontdoor.FrontDoorError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     if not test_safe_mode_enabled():

@@ -143,7 +143,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   a run whose done was checked (for example by `OPERON_DONE_CHECK`) says "Done". Its status is
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the
   same `outcome` and `done_checked`. Benchmarks score with their own checker, so this label
-  does not change any score (KAN-206).
+  does not change any score (KAN-206). The run status also carries `limit_note` (KAN-624): null, or a sentence saying
+  that a model of the run has no price, so its dollar limit may not stop it. It is null once the run has ended.
 - **Run a task again with changes (KAN-640).** `GET /app/api/runs/{id}/again[?model=&permission_mode=]` says what a
   second try would have: the first run's `model` and `permission_mode`, the model choices, the tool `rows` that can
   work for it, `cannot_repeat`, `not_recorded`, `cost_usd`, `limit_usd`, `no_limit`, `same_folder`, `new_folder`, `model_why`, `model_note` and `why_not`. It starts nothing.
@@ -336,6 +337,9 @@ Request fields for both `run-task` routes: `intent` (required), `start_url`, `he
 `review_plan`, `files` and `work_folder` (with `OPERON_TASK_FILES` on), `clear_desktop` and `benchmark`.
 `max_cost_usd`, `max_minutes` and `max_step_seconds` set the run's dollar, task time and step time limits
 (default: `OPERON_MAX_TASK_USD`, `OPERON_MAX_TASK_MINUTES`, `OPERON_MAX_STEP_SECONDS`; 0 is no limit).
+A dollar limit cannot count calls to a model Operon has no price for (KAN-624): a start whose request names a
+`max_cost_usd` above 0 with such a model answers 400 before anything starts. Under the default limit the run starts,
+and its status says so in `limit_note` until it ends.
 
 ## Parallel browser runs (OPERON_PARALLEL_RUNS, KAN-81)
 

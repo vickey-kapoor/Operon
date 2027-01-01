@@ -338,6 +338,26 @@ def test_kan_667_which_events_replay(tmp_path: Path, event: str, probe_only: str
     assert out.read_text(encoding="utf-8").strip() == f"replay={replay}"
 
 
+@pytest.mark.parametrize(("rows", "lines"), [
+    ([{"task": "a", "error": "x", "verdict": "diverged"}, {"task": "b", "verdict": "same"}],
+     ["::error::Could not replay: a"]),
+    ([{"task": "a", "error": "x", "verdict": "diverged"}, {"task": "b", "verdict": "worse"}],
+     ["::error::Could not replay: a", "::error::Worse score than recorded: b"]),
+])
+def test_kan_667_a_task_that_errored_fails_the_replay(tmp_path: Path, capsys, rows, lines) -> None:
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    assert got == 1
+    assert [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("::error::")] == lines
+
+
+def test_kan_667_a_budget_stop_warns_and_keeps_the_exit_code(tmp_path: Path, capsys) -> None:
+    report = {"rows": [{"task": "a", "verdict": "same"}], "summary": {}, "tasks": 3, "budget_stop": {}}
+    assert osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                             replay_fn=lambda *a, **k: report) == 0
+    assert "::warning::Time budget used: 1 of 3 tasks replayed" in capsys.readouterr().out.splitlines()
+
+
 @pytest.mark.parametrize(("verdicts", "code"), [
     (["same", "worse", "worse"], 1),
     (["same", "better", "diverged"], 0),
@@ -453,8 +473,7 @@ def test_kan_515_the_debian_job_also_loads_the_first_osworld_with_only_the_vms_p
 
 
 @pytest.mark.parametrize(("rows", "code"), [
-    ([{"error": "a"}, {"error": "b"}], 1),
-    ([{"error": "a"}, {}], 0),
+    ([{"task": "a", "error": "a"}, {"task": "b", "error": "b"}], 1),
     ([], 0),
 ])
 def test_kan_515_a_replay_in_which_every_task_errored_fails(tmp_path: Path, capsys, rows, code) -> None:

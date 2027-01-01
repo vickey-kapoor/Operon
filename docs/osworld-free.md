@@ -20,8 +20,8 @@ recordings yet" and exits 0.
 ## Running it
 
 The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworld-free.yml`) replays every week, Sunday
-at 08:41 UTC (GitHub may start it later; KAN-667). The run is red when a score is worse than the recorded one, or when
-every task ended in an error; `better` and `diverged` stay green, and the report is uploaded either way. To start a
+at 08:41 UTC (GitHub may start it later; KAN-667). The run is red when a score is worse than the recorded one or a task
+ended in an error; otherwise `better` and `diverged` stay green, and the report is uploaded either way. To start a
 replay by hand, run it with `probe_only` off.
 A pull request that touches the workflow, `evals/osworld_free.py`, `evals/bench_runner.py`, the OSWorld 2.0 files
 (`evals/osworld_v2*`), `scripts/osworld-vm/setup.sh`, `scripts/osworld-vm/setup-full.sh`, `evals/osworld_full.json` or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the

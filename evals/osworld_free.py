@@ -6,7 +6,7 @@ desktop, waits until the screenshot endpoint serves a drawn desktop, prints how 
 usable and how much disk is left, and writes ``osworld-free-probe.json``. Without ``--probe`` it replays every
 ``evals/recordings/osw_*.json`` (made from paid OSWorld runs by ``evals.osworld.save_recordings``) on a fresh desktop
 per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249). It exits 1
-when a score is worse than the recorded one, or when every task ended in an error (KAN-667, KAN-515).
+when a score is worse than the recorded one or a task ended in an error (KAN-667, KAN-515).
 
 The first run (KAN-249) died inside OSWorld's own 300 s wait and its provider then removed the container, so no log was
 left. The probe now makes sure the image exists with OSWorld's own download helper, starts the container itself with the
@@ -330,14 +330,18 @@ def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any
         report = replay_fn(Path(args.osworld_repo), target, args.operon_python, budget_s=args.budget_minutes * 60)
         print(json.dumps(report["summary"]))
         rows = report["rows"]  # empty while there are no recordings: that is not a failure
+        if "budget_stop" in report:
+            print(f"::warning::Time budget used: {len(rows)} of {report['tasks']} tasks replayed")
         if rows and all("error" in row for row in rows):
             print("::error::Every recorded task ended in an error, so nothing was replayed.")
             return 1
+        errored = [row["task"] for row in rows if "error" in row]
         worse = [row["task"] for row in rows if row.get("verdict") == "worse"]
+        if errored:
+            print(f"::error::Could not replay: {', '.join(errored)}")
         if worse:
             print(f"::error::Worse score than recorded: {', '.join(worse)}")
-            return 1
-        return 0
+        return 1 if errored or worse else 0
     args.out = args.out or PROBE_FILE
     extra: dict[str, Any] = {}
     if args.qcow2:

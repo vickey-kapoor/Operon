@@ -150,6 +150,21 @@ def _get(url: str, extra: str = "") -> bytes:
     return f"GET {url} HTTP/1.1\r\nHost: ignored.example\r\n{extra}\r\n".encode()
 
 
+# What Chromium puts on a page load; only such a request is told why it was refused (KAN-690).
+PAGE_LOAD = "Upgrade-Insecure-Requests: 1\r\n"
+
+
+async def _answer_to(world: World, request: bytes) -> bytes:
+    """Every byte the proxy sends for one request, up to the close of the connection."""
+    reader, writer = await _client(world)
+    writer.write(request)
+    try:
+        async with asyncio.timeout(5):
+            return await reader.read()
+    finally:
+        writer.close()
+
+
 async def test_every_request_on_a_kept_connection_is_checked(world) -> None:
     world.names = {"public.example": [[PUBLIC_IP]], "intranet.example": [["10.0.0.5"]]}
     reader, writer = await _client(world)
@@ -158,7 +173,7 @@ async def test_every_request_on_a_kept_connection_is_checked(world) -> None:
     assert head.startswith(b"HTTP/1.1 200") and body == b"hello"
     writer.write(_get("http://public.example/b"))
     assert (await _response(reader))[1] == b"hello"
-    writer.write(_get("http://intranet.example/"))
+    writer.write(_get("http://intranet.example/", PAGE_LOAD))
     head, body = await _response(reader)
     writer.close()
 
@@ -253,8 +268,9 @@ async def test_a_redirect_to_a_private_address_is_refused_when_followed(world) -
     head, _ = await _ask(world, _get("http://public.example/redirect"))
     assert head.startswith(b"HTTP/1.1 302")
     location = head.split(b"Location: ")[1].split(b"\r\n")[0].decode()
-    head, _ = await _ask(world, _get(location))
+    head, _ = await _ask(world, _get(location, PAGE_LOAD))
     assert head.startswith(b"HTTP/1.1 403")
+    assert await _answer_to(world, _get(location)) == b""
     assert world.dialed == [(PUBLIC_IP, 80)]
 
 
@@ -277,8 +293,22 @@ async def test_connect_to_a_private_address_is_refused_unless_allowed(world, mon
 async def test_metadata_is_refused_with_the_setting_on(world, monkeypatch, request_line) -> None:
     monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "true")
     world.names = {"rebound.example": [["169.254.169.254"]]}
-    head, _ = await _ask(world, f"{request_line}\r\nHost: x\r\n\r\n".encode())
+    head, _ = await _ask(world, f"{request_line}\r\nHost: x\r\n{PAGE_LOAD}\r\n".encode())
     assert head.startswith(b"HTTP/1.1 403") and world.dialed == []
+    if not request_line.startswith("CONNECT"):  # not a page load: no answer, and still nothing dialed
+        assert await _answer_to(world, f"{request_line}\r\nHost: x\r\n\r\n".encode()) == b""
+        assert world.dialed == []
+
+
+@pytest.mark.parametrize("address", ["10.0.0.5", "169.254.169.254"])
+async def test_a_pages_fetch_cannot_tell_a_private_name_from_an_unknown_one(world, caplog, address) -> None:
+    world.names = {"intranet.example": [[address]]}
+    fetch = "Origin: http://public.example\r\nAccept: */*\r\n"
+    refused = await _answer_to(world, _get("http://intranet.example/", fetch))
+    unknown = await _answer_to(world, _get("http://nosuch.example/", fetch))
+    assert refused == unknown == b""
+    assert world.dialed == []
+    assert "guard proxy refused a request: intranet.example" in caplog.text
 
 
 async def test_the_checked_address_is_dialed_so_a_second_dns_answer_changes_nothing(world) -> None:
@@ -286,7 +316,7 @@ async def test_the_checked_address_is_dialed_so_a_second_dns_answer_changes_noth
     head, _ = await _ask(world, _get("http://rebind.example/"))
     assert head.startswith(b"HTTP/1.1 200")
     assert world.lookups == ["rebind.example"] and world.dialed == [(PUBLIC_IP, 80)]
-    head, _ = await _ask(world, _get("http://rebind.example/"))
+    head, _ = await _ask(world, _get("http://rebind.example/", PAGE_LOAD))
     assert head.startswith(b"HTTP/1.1 403") and len(world.dialed) == 1
 
 
@@ -452,7 +482,8 @@ async def test_public_requests_go_through_the_machines_proxy_after_the_check(wor
     monkeypatch.setattr(guard_proxy.urllib.request, "getproxies",
                         lambda: {"http": "http://u:p@corp.example:3128", "https": "http://corp.example:3128"})
     monkeypatch.setattr(guard_proxy.urllib.request, "proxy_bypass", lambda host: False)
-    world.names = {"public.example": [[PUBLIC_IP]], "intranet.example": [["10.0.0.5"]]}
+    world.names = {"public.example": [[PUBLIC_IP]], "intranet.example": [["10.0.0.5"]],
+                   "corp.example": [["10.9.9.9"]]}  # the person's own proxy may well be private
 
     head, _ = await _ask(world, _get("http://public.example/x"))
     assert head.startswith(b"HTTP/1.1 200")
@@ -461,6 +492,73 @@ async def test_public_requests_go_through_the_machines_proxy_after_the_check(wor
     head, _ = await _ask(world, b"CONNECT only-the-proxy-knows.example:443 HTTP/1.1\r\nHost: x\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200")
     assert world.site.requests[-1].startswith(b"CONNECT only-the-proxy-knows.example:443 ")
-    assert set(world.dialed) == {("corp.example", 3128)}
+    assert set(world.dialed) == {("10.9.9.9", 3128)}
     head, _ = await _ask(world, _get("http://intranet.example/"))
     assert head.startswith(b"HTTP/1.1 403")
+
+
+@pytest.mark.parametrize("bypassed", [False, True])
+async def test_a_refused_name_is_answered_as_an_unknown_one_would_be_with_a_machine_proxy(
+    world, monkeypatch, bypassed
+) -> None:
+    """An unknown name goes to the machine's proxy, which answers; one that bypasses it gets silence."""
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies", lambda: {"http": "http://corp.example:3128"})
+    monkeypatch.setattr(guard_proxy.urllib.request, "proxy_bypass", lambda host: bypassed)
+    world.names = {"intranet.example": [["10.0.0.5"]]}
+    answer = await _answer_to(world, _get("http://intranet.example/"))
+    if bypassed:
+        assert answer == b""
+    else:
+        assert answer.startswith(b"HTTP/1.1 403")
+    assert world.dialed == []
+
+
+@pytest.mark.parametrize("request_head", [
+    _get("http://public.example/"), b"CONNECT public.example:443 HTTP/1.1\r\nHost: x\r\n\r\n",
+])
+async def test_a_dead_first_address_of_the_machines_proxy_does_not_hold_the_page(
+    world, monkeypatch, request_head
+) -> None:
+    answer = guard_proxy._open
+
+    async def dial(host, port, *, tls=False):
+        if host != "10.9.9.1":
+            return await answer(host, port, tls=tls)
+        world.dialed.append((host, port))
+        await asyncio.Event().wait()  # never answers
+
+    _connect_with(monkeypatch, dial)
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies",
+                        lambda: {"http": "http://corp.example:3128", "https": "http://corp.example:3128"})
+    monkeypatch.setattr(guard_proxy.urllib.request, "proxy_bypass", lambda host: False)
+    world.names = {"public.example": [[PUBLIC_IP]], "corp.example": [["10.9.9.1", "10.9.9.2"]]}
+    head, _ = await _ask(world, request_head)  # gives up after 5 s
+    assert head.startswith(b"HTTP/1.1 200")
+    assert world.dialed == [("10.9.9.1", 3128), ("10.9.9.2", 3128)]
+
+
+@pytest.mark.parametrize("request_head", [
+    _get("http://public.example/"), b"CONNECT public.example:443 HTTP/1.1\r\nHost: x\r\n\r\n",
+])
+async def test_a_tls_proxys_certificate_is_checked_against_its_name(world, monkeypatch, request_head) -> None:
+    real, opened = asyncio.open_connection, []
+
+    async def open_connection(host, port, **kwargs):
+        if port != 3128:
+            return await real(host, port, **kwargs)
+        opened.append((host, kwargs["ssl"] is not None, kwargs.get("server_hostname")))
+        return await real("127.0.0.1", world.port)
+
+    monkeypatch.undo()  # the real _open, down to asyncio.open_connection
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return {"public.example": [PUBLIC_IP], "corp.example": ["10.9.9.9"]}[host]
+
+    monkeypatch.setattr(addresses, "resolve", resolve)
+    monkeypatch.setattr(guard_proxy.urllib.request, "getproxies",
+                        lambda: {"http": "https://corp.example:3128", "https": "https://corp.example:3128"})
+    monkeypatch.setattr(guard_proxy.urllib.request, "proxy_bypass", lambda host: False)
+    head, _ = await _ask(world, request_head)
+    assert head.startswith(b"HTTP/1.1 200")
+    assert opened == [("10.9.9.9", True, "corp.example")]

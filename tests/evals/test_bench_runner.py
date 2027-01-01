@@ -27,7 +27,10 @@ SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "OPERON_ASK_USER", "OPERON_WAIT_BEFORE_GIVING_UP", "OPERON_STUCK_MODEL", "OPERON_LESSONS", "OPERON_BROWSER_PROFILE", "OPERON_TRUST_CATEGORIES", "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS",
     "OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS", "OPERON_USE_VERTEX",
     "OPERON_CHANGE_NOTE", "OPERON_UNCHANGED_NOTE", "OPERON_BATCH_HINT", "OPERON_LOOP_FLAG",
-    "OPERON_KEEP_SCREENSHOTS", "OPERON_FRESH_LOOK"}
+    "OPERON_KEEP_SCREENSHOTS", "OPERON_FRESH_LOOK",
+    "OPERON_DESKTOP_THINKING", "OPERON_BROWSER_THINKING", "OPERON_ZOOM", "OPERON_ZOOM_MIN_SIDE", "OPERON_ZOOM_FACTOR",
+    "OPERON_CLAUDE_ZOOM", "OPERON_SMART_CAPTURE", "OPERON_GEMINI_SAFETY", "OPERON_SETTLE_DETECT", "OPERON_CLICK_TEXT",
+    "OPERON_SECRETS"}
 
 
 def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:
@@ -101,8 +104,8 @@ def test_every_benchmark_turns_the_task_limits_off(monkeypatch: pytest.MonkeyPat
         assert [env[name] for name in limits] == ["0", "0", "0"], runner
 
 
-def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
-    """KAN-417: a task goes to Vertex, or gets extra text or fewer screenshots, only if its runner says so."""
+def _every_runner_env() -> dict[str, dict[str, str]]:
+    """``_runner_envs`` and the runners with their own way to build one."""
     from evals import (
         bench_runner,
         osworld_full,
@@ -111,22 +114,58 @@ def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkey
         run_room_live,
         sanity,
     )
+
+    return {**_runner_envs(), "sanity": sanity.operon_env("http://vm:5000", "/runs", ""),
+            "sanity app": sanity.operon_env("", "/runs", "", kind="browser"),
+            "osworld_full": osworld_full.operon_env("http://vm:5000"),
+            "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs"),
+            "practice_desktop": practice_desktop.operon_env("http://vm:5000", "/runs", ""),
+            "run_room_live": run_room_live.server_env("gemini", Path("work"), "fake-test-key")}
+
+
+def test_no_benchmark_takes_vertex_or_a_model_input_switch_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-417: a task goes to Vertex, or gets extra text or fewer screenshots, only if its runner says so."""
     from operon.core.settings import Settings
 
     off = {"OPERON_USE_VERTEX": "off", "OPERON_CHANGE_NOTE": "off", "OPERON_UNCHANGED_NOTE": "off", "OPERON_BATCH_HINT": "off", "OPERON_LOOP_FLAG": "off",
            "OPERON_KEEP_SCREENSHOTS": "0"}
     for name in off:
         monkeypatch.setenv(name, "7" if name == "OPERON_KEEP_SCREENSHOTS" else "true")
-    envs = {**_runner_envs(), "sanity": sanity.operon_env("http://vm:5000", "/runs", ""),
-            "sanity app": sanity.operon_env("", "/runs", "", kind="browser"),
-            "osworld_full": osworld_full.operon_env("http://vm:5000"),
-            "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs"),
-            "practice_desktop": practice_desktop.operon_env("http://vm:5000", "/runs", ""),
-            "run_room_live": run_room_live.server_env("gemini", Path("work"), "fake-test-key")}
-    for runner, env in envs.items():
+    for runner, env in _every_runner_env().items():
         assert {name: env.get(name) for name in off} == off, runner
         settings = Settings.from_env(env)
         assert not settings.use_vertex and settings.keep_screenshots == 0, runner
+
+
+def test_no_benchmark_takes_thinking_zoom_or_the_other_model_settings_from_the_shell(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-638: each is pinned at Operon's own default, and a browser runner's window size too."""
+    from evals import run_room_live
+    from operon.core.settings import Settings
+
+    pinned = {"OPERON_DESKTOP_THINKING": ("high", "low"), "OPERON_BROWSER_THINKING": ("high", "low"),
+              "OPERON_ZOOM": ("always", "dense"), "OPERON_ZOOM_MIN_SIDE": ("1", "2000"),
+              "OPERON_ZOOM_FACTOR": ("5", "2.0"), "OPERON_CLAUDE_ZOOM": ("on", "off"),
+              "OPERON_SMART_CAPTURE": ("on", "off"), "OPERON_GEMINI_SAFETY": ("high_only", "default"),
+              "OPERON_SETTLE_DETECT": ("on", "off"), "OPERON_CLICK_TEXT": ("on", "off"),
+              "OPERON_SECRETS": ("on", "off")}
+    sizes = ("BROWSER_WIDTH", "BROWSER_HEIGHT")
+    for name, (shell, _) in pinned.items():
+        monkeypatch.setenv(name, shell)
+    for name in sizes:
+        monkeypatch.setenv(name, "640")
+    fields = [field for field, name in Settings.env_names().items() if name in pinned]
+    defaults = Settings.from_env({})
+    envs = _every_runner_env()
+    for runner, env in envs.items():
+        assert {name: env.get(name) for name in pinned} == {n: value for n, (_, value) in pinned.items()}, runner
+        settings = Settings.from_env(env)
+        assert [getattr(settings, f) for f in fields] == [getattr(defaults, f) for f in fields], runner
+    for runner in ("mind2web", "webarena", "webgames", "sanity app"):
+        assert [envs[runner][name] for name in sizes] == ["1920", "1080"], runner
+        settings = Settings.from_env(envs[runner])
+        assert (settings.browser_width, settings.browser_height) == (defaults.browser_width, defaults.browser_height)
+    assert tuple(int(envs["run_room_live"][name]) for name in sizes) == run_room_live.SCREEN
 
 
 def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -104,7 +104,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   scheduled run has a dollar limit (`max_cost_usd`, else `OPERON_MAX_TASK_USD`; with no limit, or a model Operon has no price for, it
   is refused). A
   desktop task on a billed environment is refused, and so is a task or start page holding a password or key: use
-  `{{secret:NAME}}`. Files and work folders cannot be scheduled. In the Run room, tick **Run it later** under **Options**. On the command
+  `{{secret:NAME}}`. A browser task whose `start_url` is a local or private address is refused with 400 unless
+  `OPERON_BROWSER_ALLOW_PRIVATE` is on, and a cloud-metadata address always. Files and work folders cannot be scheduled. In the Run room, tick **Run it later** under **Options**. On the command
   line: `operon schedule add|list|remove`.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
@@ -252,7 +253,7 @@ GET  /observer/api/runs
 GET  /observer/api/run/{run_id}
 GET  /observer/api/artifact
 GET  /observer/api/usage
-GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off", "fresh_look": "off"|"watch"|"on", ...}, read by the benchmarks
+GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off", "fresh_look": "off"|"watch"|"on", "browser_allow_private": "on"|"off", ...}, read by the benchmarks
 GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one (both leave out owner.json)
 GET  /observer/api/live-browser/{run_id}
 

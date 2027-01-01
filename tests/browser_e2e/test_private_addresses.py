@@ -42,9 +42,11 @@ def server(chromium):
                 return
             body = b"<title>secret</title>SECRET"
             if self.path == "/public":
-                body = (f'<title>public</title><img src="http://127.0.0.1:{port}/from-img">'
-                        f'<script>fetch("http://localhost:{port}/from-fetch").catch(()=>{{}});'
-                        f'new WebSocket("ws://127.0.0.1:{port}/from-socket")</script>').encode()
+                # ``ended`` counts the image, fetch and socket as each one ends, however it ends.
+                body = (f'<title>public</title><script>window.ended = 0</script>'
+                        f'<img src="http://127.0.0.1:{port}/from-img" onload="ended++" onerror="ended++">'
+                        f'<script>fetch("http://localhost:{port}/from-fetch").catch(()=>{{}}).finally(()=>ended++);'
+                        f'new WebSocket("ws://127.0.0.1:{port}/from-socket").onclose = () => ended++</script>').encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -91,7 +93,8 @@ async def _open(tmp_path, url: str, mode: str = "batch") -> tuple[str, str]:
         page = await executor._current_page()
         try:
             await page.goto(url)
-            await asyncio.sleep(1.0)  # the page's own image, fetch and socket
+            # The page's own image, fetch and socket; other pages do not count them.
+            await page.wait_for_function("window.ended === undefined || window.ended === 3", timeout=10_000)
             return page.url, await page.content()
         except Exception as exc:
             return "", str(exc)
@@ -152,6 +155,33 @@ async def test_navigate_says_why(server, tmp_path, monkeypatch):
         await executor.aclose_run("run-private")
         await executor.aclose()
     assert not result.success and "OPERON_BROWSER_ALLOW_PRIVATE" in result.detail and hits == []
+
+
+async def test_a_pages_fetch_sees_a_private_name_as_an_unknown_one(server, public_name, tmp_path, monkeypatch):
+    """KAN-690: a difference would tell a public page which internal names exist."""
+    port, _ = server
+    monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", "false")
+    patched = addresses.resolve
+
+    async def resolve(host, port):
+        if host == "intranet.test":
+            return ["10.0.0.5"]
+        if host == "nosuch.test":
+            raise OSError("no such name")
+        return await patched(host, port)
+
+    monkeypatch.setattr(addresses, "resolve", resolve)
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    executor.set_current_run_id("run-probe")
+    try:
+        page = await executor._current_page()
+        await page.goto(f"http://public.test:{port}/secret")
+        seen = await page.evaluate("""() => Promise.all(['intranet.test', 'nosuch.test'].map(name =>
+            fetch(`http://${name}/`, {mode: 'no-cors'}).then(r => `answered: ${r.type}`, String)))""")
+    finally:
+        await executor.aclose_run("run-probe")
+        await executor.aclose()
+    assert seen[0] == seen[1] and "TypeError" in seen[0], seen
 
 
 def _frame(handler: BaseHTTPRequestHandler) -> None:

@@ -647,6 +647,38 @@ def test_the_label_step_retries_and_never_guesses(
         assert output.read_text() == f"opt_out={opt_out}\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize(("event", "typed", "ref", "number"), [
+    ("workflow_dispatch", "12", "refs/pull/12/merge", "12"),
+    ("workflow_dispatch", "12\nref=refs/heads/other", None, None),
+    ("workflow_dispatch", "x\n12", None, None),
+    ("workflow_dispatch", "12\n", None, None),
+    ("workflow_dispatch", "", None, None),
+    ("workflow_dispatch", "0", None, None),
+    ("workflow_dispatch", "12345678", None, None),
+    ("workflow_dispatch", "12 13", None, None),
+    ("pull_request", "", "abc123", "34"),
+], ids=["good", "second-line", "first-line", "trailing-newline", "empty", "zero", "too-long", "two-numbers", "pull-request"])
+def test_pr_input_is_whole(
+        tmp_path: Path, event: str, typed: str, ref: str | None, number: str | None) -> None:
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("needs bash")
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "red-test.yml").read_text(encoding="utf-8"))
+    script = tmp_path / "step.sh"
+    script.write_text(next(s["run"] for s in wf["jobs"]["red-test"]["steps"] if s.get("id") == "pr"), encoding="utf-8")
+    output = tmp_path / "output"
+    env = {"PATH": os.environ["PATH"], "EVENT": event, "PR_INPUT": typed, "PR_EVENT": "34" if event == "pull_request" else "",
+           "GITHUB_SHA": "abc123", "GITHUB_OUTPUT": str(output)}
+    done = subprocess.run([bash, "-e", str(script)], env=env, capture_output=True, text=True, check=False)
+    if ref is None:
+        assert done.returncode == 1 and "::error::pr is not a pull request number" in done.stdout
+        assert not output.exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert output.read_text() == f"ref={ref}\nnumber={number}\n"
+
+
 def test_workflow_safety_rails() -> None:
     raw = (ROOT / ".github" / "workflows" / "red-test.yml").read_text(encoding="utf-8")
     wf = yaml.safe_load(raw)

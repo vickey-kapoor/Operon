@@ -542,6 +542,33 @@ async def test_the_judges_lost_calls_are_on_its_verdict(monkeypatch, tmp_path) -
     assert unread.cost_usd is None and unread.lost_calls is None
 
 
+async def test_kan_638_the_judge_takes_no_vertex_or_endpoint_from_the_shell(monkeypatch, tmp_path) -> None:
+    from evals.bench_runner import GEMINI_API_BASE_URL
+
+    monkeypatch.setenv("OPERON_USE_VERTEX", "true")
+    monkeypatch.setenv("VERTEX_PROJECT", "from-the-shell")
+    monkeypatch.setenv("GEMINI_API_BASE_URL", "http://127.0.0.1:9/from-the-shell")
+    shot = tmp_path / "screen.png"
+    shot.write_bytes(b"png")
+    sent: list[httpx.Request] = []
+    handle = httpx.MockTransport.handle_async_request
+
+    async def record(self, request):
+        sent.append(request)
+        return await handle(self, request)
+
+    monkeypatch.setattr(httpx.MockTransport, "handle_async_request", record)
+
+    verdict = await _judge_over(monkeypatch, JUDGE_REPLY)(TASKS[0], str(shot))
+
+    assert verdict.goal_visible is True
+    (request,) = sent
+    google = httpx.URL(GEMINI_API_BASE_URL)
+    assert (request.url.host, request.url.path) == (
+        google.host, f"{google.path}/{live_bench.DEFAULT_JUDGE_MODEL}:generateContent")
+    assert "authorization" not in request.headers
+
+
 async def test_the_judges_lost_calls_are_on_the_task_row_and_count_against_the_cap(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
     monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())

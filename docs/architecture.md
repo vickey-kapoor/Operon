@@ -495,7 +495,6 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 
 | Flag | Default | Effect |
 |---|---|---|
-| `OPERON_SCREENSHOTS_RETAIN_DAYS` | 7 (-1 off) | Days screenshots and recordings are kept; text logs follow `OPERON_RUNS_RETAIN_DAYS` (14) (KAN-552) |
 | `OPERON_PARALLEL_RUNS` | 1 | Batch browser runs that may step at once, each with its own Chromium |
 | `OPERON_SETTLE_DETECT` / `OPERON_SETTLE_MAX_S` | off / 3.0 | Wait for the screen to stop changing instead of a fixed sleep |
 | `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207). `watch` never skips, and records what `on` would have done (KAN-537) |
@@ -504,6 +503,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SMART_CAPTURE` | off | Wait for a still screen, send small frames of what moved and a close-up of what changed (KAN-571) |
 | `OPERON_RUNNING_PLAN` | off | The model keeps a short plan in its own words; Operon only saves and shows it (KAN-388) |
 | `OPERON_BROWSER_PROFILE` | on | Browser runs share one persistent profile of Operon's own (KAN-406, KAN-573) |
+| `OPERON_BROWSER_ALLOW_PRIVATE` | off | Let Operon's browser open local and private addresses; cloud-metadata addresses stay refused (KAN-356) |
 | `OPERON_LOOP_FLAG` | off | Record a loop the progress tracker finds (run state, `efficiency.json`, report, observer) and give the model one advisory note; never stops or changes its action (KAN-85) |
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |
@@ -532,7 +532,9 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 
 Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TRUST_CATEGORIES` (named risks such as payment, send and
 delete need approval; off on a benchmark run, KAN-551), `OPERON_TOOLS=on` (no `run_shell`),
-`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` stay off.
+`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`, `OPERON_SCREENSHOTS_RETAIN_DAYS=7` (`-1` off: screenshots and
+recordings are kept that many days; text logs follow `OPERON_RUNS_RETAIN_DAYS`, 14; KAN-552).
+`OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` stay off.
 
 ## Invariants
 

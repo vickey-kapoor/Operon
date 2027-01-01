@@ -79,8 +79,9 @@ opened and no task starts from a phone.
 - **A lost, unlocked phone** can start tasks until you remove it. Keep the phone's screen lock on.
 - **Signed-in websites.** Operon's browser keeps your sign-ins (`OPERON_BROWSER_PROFILE`), so a phone task can act on
   those sites. Risky steps still pause.
-- **Pages on your own network.** A phone task can open pages on the PC's own network (localhost, home devices)
-  just like a PC task, and the phone sees the screenshots.
+- **Pages on your own network.** A phone task opens pages on the PC's own network (localhost, home devices) only
+  when the PC has `OPERON_BROWSER_ALLOW_PRIVATE` on (KAN-356), just like a PC task; the phone then sees the
+  screenshots.
 - **Someone takes over your Tailscale account.** They still need a paired phone or a pairing code shown on your PC.
   Turn on two-step sign-in for that account.
 - **Malware already on the PC** can do anything Operon can. This design does not protect against it.

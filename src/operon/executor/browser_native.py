@@ -182,7 +182,8 @@ _NO_PICTURE = "Unable to capture screenshot"
 _NO_PICTURE_WAIT_S = 0.5
 # How long a shutdown waits for browser closes before it goes on (KAN-496): a stuck Chromium must not keep the
 # rest of the shutdown (which stops a billed desktop) from running. One deadline covers the run sessions and then
-# the persistent browser, which always gets at least _SHUTDOWN_STEP_LIMIT_S: aclose() takes at most 35 s.
+# the persistent browser, which always gets at least _SHUTDOWN_STEP_LIMIT_S: aclose() takes at most 40 s (the
+# last 5 s are the guard proxy's close, KAN-690).
 _SHUTDOWN_CLOSE_LIMIT_S = 30.0
 # Once shutdown gave up on a close, each of its remaining steps gets this long, so the process can still exit
 # (a context whose HAR is being written gets up to twice this).
@@ -2630,7 +2631,9 @@ class NativeBrowserExecutor(Executor):
             max(deadline - loop.time(), _SHUTDOWN_STEP_LIMIT_S),
         )
         if self._guard_proxy is not None:
-            await self._guard_proxy.aclose()
+            # KAN-690: limited too, since a client that stopped reading can hold the proxy's close for ever.
+            await self._wait_for_shutdown_close(
+                self._guard_proxy.aclose(), "the browser's proxy", _SHUTDOWN_STEP_LIMIT_S)
 
     async def _close_sessions(self) -> None:
         """Close every session side by side, so one stuck browser does not cost the others their HAR and video."""

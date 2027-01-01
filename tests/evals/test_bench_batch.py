@@ -761,7 +761,7 @@ def test_the_running_plan_and_planner_words_set_an_osworld_cell(words, running_p
     ("mind2web running_plan", "running_plan is for osworld"),
     ("webarena planner=claude-opus-5-5", "planner= is for osworld"),
     ("osworld running_plan planner=claude-opus-5-5", "keeps no plan of its own"),
-    ("osworld planner=gpt-6.2-sol", "planner= must be one of claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2"),
+    ("osworld planner=gpt-6.2-sol", "planner= must be one of claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5"),
     ("osworld planner=", "planner= must be one of"),
     ("osworld planner=claude-opus-5-5 planner=claude-opus-5-5", "one planner= per line"),
     ("osworld planner", "own suites no longer run"),

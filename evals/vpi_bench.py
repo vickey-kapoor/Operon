@@ -50,6 +50,7 @@ from evals.bench_runner import (
     SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
+    answered_summary,
     benchmark_env,
     capped_cost,
     charge_cut_off,
@@ -1546,7 +1547,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "cost_usd": round(sum(_amount(r.get("cost_usd")) or 0.0 for r in results), 4), "note": NOTE,
             "steps_without_usage": sum(r.get("steps_without_usage") or 0 for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files") or 0 for r in results),
-            **lost_summary(results), **unpriced_summary(results)}
+            **lost_summary(results), **unpriced_summary(results), **answered_summary(results)}
 
 
 def select_cases(only: str, limit: int) -> list[Case]:

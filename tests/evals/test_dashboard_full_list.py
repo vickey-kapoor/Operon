@@ -277,7 +277,7 @@ def test_the_compare_section_has_one_table_per_benchmark_and_one_row_per_model()
       run("h", "20261201T010000Z", 24, 25, { harness_profile: "thin-hybrid", model: "gemini-3.5-flash" })];""")
     assert "OSWorld-Verified, smaller test of 25 tasks|Model|Passed|Run cost|Per pass|Gemini 3.5 Flash|Nov 30|20 of 25|" in page
     assert page.count("Gemini 3.5 Flash|") == 1 and "24 of 25" not in page.split("Not run yet")[0]
-    assert ("Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5, "
+    assert ("Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.6, Claude Sonnet 5.5, Claude Opus 5.5, "
             "Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna.") in page
     assert "Run plan" not in page and "Full harness" not in page
 
@@ -320,3 +320,29 @@ def test_chosen_lists_are_listed_with_their_own_result(extra: str) -> None:
 def test_a_page_with_only_chosen_lists_says_there_is_no_score() -> None:
     assert "Only chosen lists of tasks" in _show("resultsView()", CHOSEN + "use(few, picked);")
     assert "Score|No score yet|" in _show('detailView("osworld/osworld")', CHOSEN + "use(few);")
+
+
+def test_kan_708_the_pages_say_which_model_answered_some_calls() -> None:
+    """The count of a pass is its parts' sum, and the words change no grouping or choice of run."""
+    setup = LIST + """
+    const other = (n) => ({ answered_by: { "claude-sonnet-5-5": n, "<b>": "9", x: -1 } });
+    const model = "claude-sonnet-5-6";
+    const a = part("a", "20261225T160000Z", outcomes(1, 5, "p"), { model }, 10, other(1));
+    const b = part("b", "20261226T160000Z", outcomes(6, 10, "p"), { model }, 10, other(2));
+    const small = run("s", "20261227T120000Z", 22, 25, { model }, other(1));
+    use(a, b, small);
+    """
+    page = _show("resultsView()", setup)
+    assert "Claude Sonnet 5.6, 3 calls answered by Claude Sonnet 5.5." in page
+    assert "answered by <b>" not in page.lower() and "answered by X" not in page
+    opened = _show('opened("osworld/osworld")', setup)
+    assert "Claude Sonnet 5.6, 3 calls answered by Claude Sonnet 5.5, Dec" in opened
+    listed = _show("runsTable([small], [small])", setup)
+    assert "Claude Sonnet 5.6, 1 call answered by Claude Sonnet 5.5" in listed
+    assert "1 call answered by Claude Sonnet 5.5" in _show("runPanel(small, [small])", setup)
+    compared = _show("(() => { const body = el('div'); compareModels(body); return body; })()", setup)
+    assert "3 calls answered by Claude Sonnet 5.5" in compared and "1 call answered by" in compared
+    found = _run(setup + """
+    out([passes([a, b]).length, configLabel(small) === configLabel(run("p", "20261201T000000Z", 1, 1, { model })),
+      perModel([small, run("p", "20261201T000000Z", 1, 1, { model })]).length, setupExtras(small)]);""")
+    assert found == [1, True, 1, []]

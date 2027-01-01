@@ -149,6 +149,7 @@ from operon.core.addresses import browser_url_refusal
 from operon.core.answer_text import safe_cut
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
+from operon.core.key_names import text_presses_enter
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.run_logging import (
@@ -643,9 +644,7 @@ def _has_target_name(action: AgentAction) -> bool:
 
 def _presses_enter(action: AgentAction) -> bool:
     """A TYPE that also presses Enter, by its flag or by a line break in its text (the executors type one as Enter)."""
-    return action.action_type is ActionType.TYPE and bool(
-        action.press_enter or "\n" in (action.text or "") or "\r" in (action.text or "")
-    )
+    return action.action_type is ActionType.TYPE and (action.press_enter or text_presses_enter(action.text))
 
 
 def _approval_text(
@@ -789,7 +788,7 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
     if not full:
         if action.x_end is not None and action.y_end is not None:
             parts.append(f"to ({action.x_end}, {action.y_end})")
-        if action.action_type is ActionType.TYPE and action.press_enter:
+        if _presses_enter(action):
             parts.append("and press Enter")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
@@ -1010,8 +1009,13 @@ def _intent_check_line(
     # The whole text, never a cut: a secret cut in two would not be recognised when the files are masked.
     line = f"- {_one_line(_describe_for_approval(local, full=True))}"
     if local.action_type is ActionType.TYPE:
-        # Filling a field and committing it are different acts; the person's approval text is unchanged.
-        line += " (then presses Enter, which submits)" if local.press_enter else " (without pressing Enter)"
+        # Filling a field and committing it are different acts.
+        if local.press_enter:
+            line += " (then presses Enter, which submits)"
+        elif _presses_enter(local):
+            line += " (each line break in it presses Enter, which can submit)"
+        else:
+            line += " (without pressing Enter)"
         if local.clear_before_typing:
             line += " after clearing the field first"
     if local.x_end is not None and local.y_end is not None:

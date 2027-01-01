@@ -9,9 +9,23 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
 
-from evals import bench_runner, dashboard, failure_cause, osworld, osworld_full
+from evals import (
+    bench_runner,
+    dashboard,
+    failure_cause,
+    osworld,
+    osworld_full,
+    stopped_cost,
+)
+from operon.agent.backends.model_adapter.registry import resolve_profile
+from operon.api.runtime.services import build_model_backend
+from operon.api.runtime_config import history_edit_problem
+from operon.clients.anthropic_computer_use import AnthropicComputerUseHttpClient
+from operon.core.settings import get_settings
+from operon.models.usage import merge_usage
 from tests.evals.test_dashboard import _CellConn
 
 DATA = osworld_full.load_list()
@@ -864,3 +878,134 @@ def test_merge_of_one_chosen_list_counts_its_tasks_only(tmp_path, capsys) -> Non
     outside = _chosen_report(tmp_path, "c", [(5, "passed")])
     _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(outside)]), "not in the chosen list")
     assert osworld_full.merge([str(_write(tmp_path, "d", [(0, "passed")]))])["chosen_tasks"] is None
+
+
+# KAN-708: Claude Sonnet 5.6, and a call that a fallback model answered.
+SONNET = "claude-sonnet-5-6"
+FALLBACK = "claude-sonnet-5-5"
+
+
+async def _served(answered: str):
+    """The usage the Claude client records for a request to Sonnet 5.6 that the API answers as ``answered``."""
+    reply = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "model": answered,
+             "usage": {"input_tokens": 1000, "output_tokens": 100}}
+    client = AnthropicComputerUseHttpClient(
+        api_key="fake", model=SONNET, transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply)))
+    await client.generate_turn(system="s", messages=[{"role": "user", "content": "go"}])
+    return client.latest_usage()
+
+
+class _UsageOperon(_Operon):
+    """Each ``operon run`` also saves these usage records, one a step."""
+
+    def __init__(self, *usages):
+        super().__init__()
+        self.usages = usages
+
+    def __call__(self, cmd, env=None, **kw):
+        done = super().__call__(cmd, env=env, **kw)
+        if env and "Run " in done.stdout:
+            for number, usage in enumerate(self.usages, 1):
+                step = Path(env["OPERON_RUNS_ROOT"]) / done.stdout.split()[1] / f"step_{number}"
+                step.mkdir()
+                (step / "computer_use_usage.json").write_text(usage.model_dump_json(), encoding="utf-8")
+        return done
+
+
+async def test_kan_708_only_another_model_counts_as_a_fallback() -> None:
+    dated, other = await _served(f"{SONNET}-20270101"), await _served(f"{FALLBACK}-20270101")
+    assert dated.answered_by is None and "answered_by" not in dated.model_dump_json()
+    assert other.answered_by == {FALLBACK: 1} and other.model == SONNET
+    assert merge_usage(merge_usage(other, dated), other).answered_by == {FALLBACK: 2}
+    assert merge_usage(dated, dated).answered_by is None
+
+
+async def test_kan_708_a_fallback_answer_reaches_the_report_the_merge_and_the_dashboard(repo, tmp_path, capsys) -> None:
+    operon = _UsageOperon(await _served(FALLBACK), await _served(SONNET), await _served(FALLBACK))
+    _run(repo, tmp_path / "out", "--part", "1/90", "--limit", "2", "--model", SONNET, operon=operon)
+    report = _report(tmp_path / "out")
+    said = "4 model calls in 2 tasks were answered by Claude Sonnet 5.5, not by Claude Sonnet 5.6"
+    assert f"::warning::{said}" in capsys.readouterr().out
+    assert report["label"] == "Claude Sonnet 5.6 · OSWorld full · some calls answered by Claude Sonnet 5.5"
+    assert [r["usage"]["answered_by"] for r in report["results"]] == [{FALLBACK: 2}] * 2
+    assert (report["summary"]["answered_by"], report["summary"]["tasks_with_other_model"]) == ({FALLBACK: 4}, 2)
+    assert operon.envs[0]["OPERON_MODEL_PROFILE"] == SONNET and operon.envs[0]["OPERON_DESKTOP_BACKEND"] == "model"
+    price = report["prices"][SONNET]
+    assert (price["input"], price["output"], price["cache_read"]) == (2.0, 10.0, 0.10)
+
+    (path,) = (tmp_path / "out").glob("osworld-*.json")
+    merged = _joined(tmp_path, "merged", [path])
+    assert (merged["totals"]["answered_by"], merged["totals"]["tasks_with_other_model"]) == ({FALLBACK: 4}, 2)
+    assert f"::warning::{said}" in capsys.readouterr().out
+
+    # The importer counts the rows again: the report's own totals are data.
+    odd = {**report, "summary": {**report["summary"], "answered_by": {"<b>": 99}, "tasks_with_other_model": 99}}
+    stored = dashboard.prepare(odd, {})
+    assert (stored["summary"]["answered_by"], stored["summary"]["tasks_with_other_model"]) == ({FALLBACK: 4}, 2)
+    plain = dashboard.prepare({**report, "summary": dict(report["summary"])}, {})
+    assert stored["config"].get("flagged") == plain["config"].get("flagged")
+    assert "answered" not in plain["config"]["flagged"]
+
+
+async def test_kan_708_a_run_with_no_fallback_has_no_new_key(repo, tmp_path, capsys) -> None:
+    operon = _UsageOperon(await _served(SONNET))
+    _run(repo, tmp_path / "out", "--part", "1/90", "--limit", "1", "--model", SONNET, operon=operon)
+    report = _report(tmp_path / "out")
+    (path,) = (tmp_path / "out").glob("osworld-*.json")
+    merged = _joined(tmp_path, "merged", [path])
+    stored = dashboard.prepare({**report, "summary": {**report["summary"], "answered_by": {FALLBACK: 9}}}, {})
+    for saved in (report, merged, stored):
+        assert "answered_by" not in json.dumps(saved) and "other_model" not in json.dumps(saved)
+    assert "answered by" not in capsys.readouterr().out + report["label"]
+
+
+def test_kan_708_a_hostile_answered_by_is_cleaned() -> None:
+    many = {f"m{i}": 1 for i in range(40)}
+    usage = {"calls": 1, "answered_by": {"<img>": 2, "a" * 200: 1, "x": 0, "y": -1, "z": "5", "w": True, **many}}
+    cleaned = bench_runner.clean_usage(usage)["answered_by"]
+    assert len(cleaned) <= bench_runner.MAX_USAGE_MODELS + 1 and cleaned["other"] == 3 + 40 - 15
+    assert not {"<img>", "x", "y", "z", "w"} & set(cleaned)
+    assert "answered_by" not in bench_runner.clean_usage({"calls": 1, "answered_by": ["a"]})
+
+
+def test_kan_708_a_cut_off_task_adds_its_fallback_answers() -> None:
+    summary = {"answered_by": {FALLBACK: 1}, "tasks_with_other_model": 1}
+    row = {"cost_usd": 0.1, "cut_off": True, "steps_without_usage": 0, "unreadable_usage_files": 0,
+           "usage": {"answered_by": {FALLBACK: 2}}}
+    stopped_cost.add_to_summary(summary, [row], row)
+    assert (summary["answered_by"], summary["tasks_with_other_model"]) == ({FALLBACK: 3}, 2)
+
+
+def test_kan_708_sonnet_5_6_is_offered_and_opus_5_6_is_not(repo, tmp_path, capsys) -> None:
+    assert _listed(capsys, "--model", SONNET)
+    assert _split(capsys, 2, "5", "--model", SONNET)
+    split = ["split", "--machines", "2", "--max-cost-usd", "5", "--model", "claude-opus-5-6"]
+    _refused(capsys, lambda: osworld_full.main(split), "--model must be one of", SONNET)
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", "--model", "claude-opus-5-6", operon=operon),
+             "--model must be one of")
+    assert not operon.envs
+
+
+def test_kan_708_a_5_6_run_resumes_only_a_5_6_run(repo, tmp_path, capsys) -> None:
+    done = _write(tmp_path, "a", [(0, "passed")], model=SONNET, model_id=None)
+    _run(repo, tmp_path / "out", "--part", "1/90", "--model", SONNET, "--resume", str(done))
+    assert [r["id"] for r in _report(tmp_path / "out")["results"]] == [TASKS[i]["id"] for i in (90, 180, 270)]
+    older = _write(tmp_path, "b", [(0, "passed")], model=FALLBACK, model_id=None)
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "no", "--model", SONNET, "--resume", str(older), operon=operon),
+             "model is", "Nothing ran")
+    assert not operon.envs
+
+
+def test_kan_708_the_shells_history_settings_do_not_stop_a_5_6_run(monkeypatch) -> None:
+    for name, value in (("OPERON_KEEP_SCREENSHOTS", "2"), ("OPERON_SHORT_CONTEXT", "on"),
+                        ("OPERON_SMART_CAPTURE", "on")):
+        monkeypatch.setenv(name, value)
+    env = osworld_full.operon_env("http://vm:5000", "/runs", SONNET)
+    for name, value in env.items():
+        if name.startswith(("OPERON_", "GEMINI_")):
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    assert history_edit_problem(SONNET, get_settings()) is None
+    assert build_model_backend("desktop", profile=resolve_profile(env["OPERON_MODEL_PROFILE"]))

@@ -5,8 +5,10 @@ Offline: no browser, no server, no model call. A test that runs a turn replaces 
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -315,3 +317,49 @@ def test_a_dry_run_has_no_cost_to_record(tmp_path: Path) -> None:
     _row(tmp_path, "easy-1", "gemini", dry_run=True)
     with pytest.raises(UnusableReport):
         prepare(live.write_report(tmp_path), {})
+
+
+def test_kan_685_a_paid_turn_that_cannot_be_saved_is_printed_and_stays_charged(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    shaped = "AIza" + "x" * 30
+    monkeypatch.setattr(live, "drive", lambda *args, **kwargs: {"person": None})
+    monkeypatch.setattr(live, "judge", lambda task, model, *args: live.result_row(
+        task, model, page="pass", verdict="solved", cost=0.012, page_reason=f"said fake-test-key and {shaped}"))
+    real = Path.write_text
+
+    def full_disk(self, text, *args, **kwargs):
+        if self.name == ".result.json.part" and '"state": "done"' in text:
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        live.run_turn(tmp_path, "easy-1", "gemini", 0.5)
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("::error::"))
+    row = json.loads(lines[at + 1])
+    assert (row["cost_usd"], row["model_verdict"]) == (0.012, "solved")
+    assert "fake-test-key" not in out and shaped not in out
+    folder = live.turn_folder(tmp_path, "easy-1", "gemini")
+    assert [p.name for p in folder.iterdir()] == ["result.json"]
+    assert live.spent(tmp_path) == live.ROUND_RESERVE_PER_MODEL
+
+
+def test_kan_685_a_run_room_server_that_will_not_stop_still_has_its_log_cleaned(tmp_path: Path, monkeypatch) -> None:
+    real_popen, real_stop = live.subprocess.Popen, live.sanity_app.stop_server
+    says_key = [sys.executable, "-c", "import os; print(os.environ['GEMINI_API_KEY'])"]
+    monkeypatch.setattr(live.subprocess, "Popen", lambda cmd, **kwargs: real_popen(says_key, **kwargs))
+    monkeypatch.setattr(live.sanity_app, "port_in_use", lambda port: False)
+    monkeypatch.setattr(live.sanity_app, "SERVER_START_S", 20)
+
+    def stuck(server) -> None:
+        server.wait(30)
+        real_stop(server)
+        raise OSError("the server would not stop")
+
+    monkeypatch.setattr(live.sanity_app, "stop_server", stuck)
+    with pytest.raises(OSError, match="would not stop"):
+        live.drive("easy-1", "gemini", tmp_path, urls={}, site=None, app=None, base_urls=None)
+    assert (tmp_path / "serve.log").read_text(encoding="utf-8").strip() == "[key]"

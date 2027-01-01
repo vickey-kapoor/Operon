@@ -13,6 +13,7 @@ this file's. No key is printed, put on a command line or shown in the video (the
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -74,6 +75,8 @@ NOTE_PICTURES = """(() => {
 # Time the driver has beyond the task's own limit: the server, the page, Stop and saving the video.
 EXTRA_S = SERVER_START_S + STOP_WAIT_S + ENDING_WAIT_S + 120.0
 KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "API_KEYS")
+# The driver's last line when its result file cannot be saved, read by ``drive_task`` (KAN-685).
+RESULT_LINE = "sanity_app result: "
 
 
 # -- judging the app ------------------------------------------------------------------------------
@@ -164,6 +167,57 @@ def scrub(text: str, values: list[str]) -> str:
     return text
 
 
+def write_clean(path: Path, clean: bytes) -> None:
+    """Replace a file that may hold keys with its cleaned bytes. Where neither a copy beside it nor a write over it
+    works (a full disk), the file is deleted and the error raised, so uncleaned text is never left (KAN-685)."""
+    partial = path.with_name(f".{path.name}.part")
+    try:
+        try:
+            partial.write_bytes(clean)
+            os.replace(partial, path)
+            return
+        except OSError:
+            with contextlib.suppress(OSError):
+                partial.unlink(missing_ok=True)
+        with path.open("r+b") as out:  # over the old bytes, which needs no new disk space
+            out.write(clean)
+            out.truncate()
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def clean_log(log: Path, values: list[str]) -> str:
+    """Take the keys out of a server's log and give the cleaned text. A log that cannot be read or cleaned is deleted.
+    Never raises OSError (KAN-685)."""
+    said = ""
+    try:
+        said = scrub(log.read_text(encoding="utf-8", errors="replace"), values)
+        write_clean(log, said.encode("utf-8"))
+    except OSError as exc:
+        try:
+            log.unlink(missing_ok=True)
+        except OSError:  # the workflow's own scrub step then fails on it, so nothing is uploaded
+            print(f"::error::an uncleaned log is left and must not be uploaded: {log.name} ({type(exc).__name__})",
+                  flush=True)
+        else:
+            print(f"::warning::the server log could not be cleaned ({type(exc).__name__}), so it was deleted",
+                  flush=True)
+    return said
+
+
+def printed_result(out: str) -> dict[str, Any]:
+    """The result a driver printed as its last line because it could not save it, else ``{}`` (KAN-685)."""
+    lines = [line for line in out.splitlines() if line.strip()]
+    if not lines or not lines[-1].startswith(RESULT_LINE):
+        return {}
+    try:
+        result = json.loads(lines[-1][len(RESULT_LINE):])
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
 def drive_task(python: str, job: dict[str, Any], *, env: dict[str, str], timeout_s: float,
                command: list[str] | None = None) -> tuple[subprocess.CompletedProcess, dict[str, Any]]:
     """Run the driver for one task in ``python`` and give what it printed and what it saw (``{}`` if it died first).
@@ -190,7 +244,7 @@ def drive_task(python: str, job: dict[str, Any], *, env: dict[str, str], timeout
     try:
         result = json.loads(result_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        result = {}
+        result = printed_result(out or "")
     return subprocess.CompletedProcess(command, process.returncode, out, err), result
 
 
@@ -461,11 +515,12 @@ def drive(job: dict[str, Any], *, server_command: list[str] | None = None) -> di
                     save_video(video, Path(job["video"]))
                 browser.close()
     finally:
-        stop_server(server)
-        said = scrub(log.read_text(encoding="utf-8", errors="replace"), keys)
-        log.write_text(said, encoding="utf-8")
-        print("=== operon serve ===")
-        print(said, flush=True)
+        try:
+            stop_server(server)
+        finally:
+            said = clean_log(log, keys)
+            print("=== operon serve ===")
+            print(said, flush=True)
     return {"run_id": seen["run_id"], "timed_out": seen["timed_out"], "app_checks": judge(seen)}
 
 
@@ -474,8 +529,12 @@ def main(argv: list[str] | None = None) -> int:
     job = json.loads(Path(args[0]).read_text(encoding="utf-8"))
     die_with_parent()
     result = drive(job)
-    Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")
     print(json.dumps(result["app_checks"]), flush=True)
+    try:
+        Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")
+    except OSError as exc:  # KAN-685: the paid result goes to drive_task in the output instead
+        print(f"::warning::the result file could not be saved ({type(exc).__name__}); it follows", flush=True)
+        print(RESULT_LINE + json.dumps(result), flush=True)
     return 0
 
 

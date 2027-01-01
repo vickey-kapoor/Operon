@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ast
+import errno
 import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from evals import bench_runner
 
 EVALS = Path(__file__).resolve().parents[2] / "evals"
 
@@ -187,3 +191,64 @@ def test_kan_540_only_osworld_tasks_end_with_the_vm_password(monkeypatch: pytest
     assert [c[-1] for c in commands] == [f"Do the task.\n{line}" if password else "Do the task."]
     if not password:
         assert "password" not in commands[0][-1]
+
+
+def full_disk_report(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
+    """Writing a ``prefix`` report that holds a result leaves half behind and raises, as on a full disk."""
+    real = Path.write_text
+
+    def write(self, text, *args, **kwargs):
+        if self.name.startswith(f".{prefix}") and '"results": [\n' in text:
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+
+
+def printed_report(out: str) -> dict:
+    """The line of scores and costs after the ``::error::`` of a report that could not be saved."""
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("::error::the report could not be saved"))
+    return json.loads(lines[at + 1])
+
+
+def test_kan_685_a_suite_report_that_cannot_be_saved_prints_its_costs_and_closes_the_env(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    spec = SimpleNamespace(prog="osworld", benchmark="b", title="t", hybrid=False, planning=False, exact_task=False,
+                           client_password="")
+    args = SimpleNamespace(out=str(tmp_path), done_check="off", model="openai-computer-use", gemini_model="",
+                           max_cost_usd=0.0)
+    closed, after = [], []
+    env = SimpleNamespace(close=lambda: closed.append(True))
+    row = {"id": "1", "domain": "d", "passed": True, "score": 1.0, "cost_usd": 0.5, "seconds": 3, "status": "passed",
+           "error": "secret-text", "note": "secret-text", "app_checks": {"starts": {"ok": True, "why": "secret-text"}}}
+    full_disk_report(monkeypatch, "osworld")
+    with pytest.raises(OSError, match="No space"):
+        bench_runner.run_suite(spec, args, [{"domain": "d", "id": "1"}], suite_size=1, model_id=None,
+                               env_factory=lambda: env, run_task=lambda *a, **k: dict(row),
+                               after_run=lambda *a: after.append(True))
+    out = capsys.readouterr().out
+    assert closed == [True] and after == [True] and "PASS d 1" in out
+    kept = printed_report(out)
+    assert kept["summary"]["cost_usd"] == 0.5 and kept["results"][0]["score"] == 1.0
+    assert kept["results"][0]["app_checks"] == {"starts": True}
+    assert "secret-text" not in json.dumps(kept)
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_kan_685_the_env_is_closed_when_the_end_of_run_extras_cannot_write(tmp_path: Path) -> None:
+    spec = SimpleNamespace(prog="osworld", benchmark="b", title="t", hybrid=False, planning=False, exact_task=False,
+                           client_password="")
+    args = SimpleNamespace(out=str(tmp_path), done_check="off", model="openai-computer-use", gemini_model="",
+                           max_cost_usd=0.0)
+    closed = []
+
+    def after_run(*args) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with pytest.raises(OSError):
+        bench_runner.run_suite(spec, args, [], suite_size=0, model_id=None,
+                               env_factory=lambda: SimpleNamespace(close=lambda: closed.append(True)),
+                               run_task=None, after_run=after_run)
+    assert closed == [True]

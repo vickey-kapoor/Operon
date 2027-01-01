@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import io
 import json
 import subprocess
@@ -21,6 +22,7 @@ from evals import sanity as s
 from evals import sanity_tasks as tasks
 from evals.bench_runner import MODEL_LABELS
 from evals.failure_cause import NO_RUN_BEFORE_LIMIT
+from tests.evals.test_sanity_app import failing_writes
 from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 from tests.free_port import free_port
 
@@ -980,3 +982,33 @@ def test_scrub_takes_keys_out_of_text_files(tmp_path: Path, monkeypatch: pytest.
     assert s.main(["scrub", str(tmp_path)]) == 0 and "from 1" not in capsys.readouterr().out
     assert (tmp_path / "sanity-runs" / "run.jsonl").read_text(encoding="utf-8") == "x [key] y [key] z"
     assert (tmp_path / "before.png").read_bytes() == b"plain-secret-value"  # a picture is left as it is
+
+
+def test_kan_685_scrub_goes_on_past_a_bad_file_and_prints_the_report_it_had_to_delete(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    key = "fake-test-key"
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    report = tmp_path / "gemini" / "sanity-20270101T000000.json"
+    report.parent.mkdir()
+    report.write_text(json.dumps({"results": [{"cost_usd": 0.25, "error": key}]}, indent=1), encoding="utf-8")
+    unreadable, other = tmp_path / "locked.log", tmp_path / "task.log"
+    unreadable.write_text(key, encoding="utf-8")
+    other.write_text(f"before {key} after", encoding="utf-8")
+    failing_writes(monkeypatch, "replace", "in_place", name=report.name)
+    real_read = Path.read_bytes
+
+    def read_bytes(self):
+        if self == unreadable:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(OSError):
+        s.scrub(tmp_path)
+    assert not report.exists() and other.read_text(encoding="utf-8") == "before [key] after"
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    at = next(i for i, line in enumerate(lines) if report.name in line)
+    assert json.loads(lines[at + 1]) == {"results": [{"cost_usd": 0.25, "error": "[key]"}]}
+    assert key not in out
+    assert not list(tmp_path.rglob("*.part"))

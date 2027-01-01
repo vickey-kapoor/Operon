@@ -27,6 +27,7 @@ from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fie
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from tests.evals.fake_operon_process import fake_operon_python, gone
+from tests.evals.test_bench_runner import full_disk_report, printed_report
 from tests.fixtures import openai_rules
 from tests.fixtures.fresh_look import COUNTS, write_fresh_look
 
@@ -2083,3 +2084,91 @@ def test_kan_507_a_task_is_stopped_at_its_cost_cap(tmp_path: Path, monkeypatch) 
     row = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))["results"][0]
     assert (row["cost_capped"], row["failure_cause"], row["status"], row["error"]) == (True, "cost_limit", "ran", None)
     assert row["lost_calls"] == 1 and gone(int((tmp_path / "child.pid").read_text()))
+
+
+def test_kan_685_a_report_that_cannot_be_saved_prints_its_costs(tmp_path: Path, monkeypatch, capsys) -> None:
+    videos = []
+    monkeypatch.setattr(m, "save_task_videos", lambda results, *args, **kwargs: videos.append(len(results)))
+    full_disk_report(monkeypatch, "mind2web")
+    with pytest.raises(OSError, match="No space"):
+        m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o"), "--videos"],
+               run=fake_operon(tmp_path, []))
+    said = capsys.readouterr().out
+    assert printed_report(said)["summary"]["cost_usd"] == 1.0
+    assert "RAN easy abc00000" in said and videos == [1] and not list(tmp_path.rglob("*.tmp"))
+
+
+def test_kan_685_screenshots_that_cannot_be_saved_are_not_the_models_failure(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    def full(source, dest):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(m.shutil, "copyfile", full)
+        m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o")],
+               run=fake_operon(tmp_path, []))
+    [row] = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))["results"]
+    assert row["trajectory_lost"] is True and row["steps"] == 2 and "No space" in row["error"]
+
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["results"][0].update(trajectory_lost=True, status="error")
+    report.write_text(json.dumps(data), encoding="utf-8")
+    for _ in range(2):  # a regrade too
+        assert grade(tmp_path, report, traj, grader, capsys) == 0
+        lost, graded = json.loads(report.read_text(encoding="utf-8"))["results"]
+        assert (lost["passed"], lost["score"], lost["ungraded"]) == (False, 0, True)
+        assert "could not be saved" in lost["grade_note"] and graded["score"] == 0 and "ungraded" not in graded
+
+
+def grade_with_a_broken_first_try(tmp_path, monkeypatch, ids, error: Exception, *, every_try: bool = False):
+    """Grade where the first grader process (or every one) runs and then raises ``error`` in the runner."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    (grader / "src" / "run.py").write_text(CALLING_GRADER, encoding="utf-8")  # records usage
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+    report, traj = report_for(tmp_path, ids)
+    tries = []
+
+    def run(cmd, **kwargs):
+        tries.append(cmd)
+        done = subprocess.run(cmd, **kwargs)
+        if every_try:  # no label survives
+            m.grader_output_path(Path(cmd[cmd.index("--output_path") + 1]), "gpt-6-luna").unlink()
+        if every_try or len(tries) == 1:
+            raise error
+        return done
+
+    code = m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-6-luna"], run=run)
+    return code, json.loads(report.read_text(encoding="utf-8"))
+
+
+forked = pytest.mark.skipif(sys.platform == "win32", reason="the grader's worker is forked")
+
+
+@forked
+@pytest.mark.parametrize("error", [OSError(errno.ENOSPC, f"No space left {KEY}"), ValueError(f"bad output {KEY}")])
+def test_kan_685_a_broken_first_grading_keeps_the_labels_written(tmp_path: Path, monkeypatch, capsys, error) -> None:
+    code, data = grade_with_a_broken_first_try(tmp_path, monkeypatch, ["pass1", "fail1"], error)
+    assert code == 0 and [r["score"] for r in data["results"]] == [1, 1]
+    # An error that is not the disk's may have hit a running grader, so its cost is not claimed to be complete.
+    assert ("ended with an error" in data.get("grader_cost_note", "")) == isinstance(error, ValueError)
+    seen = capsys.readouterr()
+    assert "warning: " in seen.err and KEY not in seen.out + seen.err
+
+
+@forked
+def test_kan_685_a_broken_grading_with_no_label_still_fails(tmp_path: Path, monkeypatch, capsys) -> None:
+    code, data = grade_with_a_broken_first_try(tmp_path, monkeypatch, ["pass1"], ValueError("bad output"),
+                                               every_try=True)
+    assert code == 3 and data["graded"] is False and data["grader_cost_usd"] is None
+    assert "ended with an error" in data["grader_cost_note"]
+
+
+def test_kan_685_a_half_written_character_spoils_only_its_own_label(tmp_path: Path) -> None:
+    good = json.dumps({"task_id": "pass1", "predicted_label": 1}).encode()
+    m.grader_output_path(tmp_path, "gpt-test").write_bytes(good + b"\n{\"task_id\": \"x\xe2")
+    assert m.read_labels(tmp_path, "gpt-test") == {"pass1": 1}

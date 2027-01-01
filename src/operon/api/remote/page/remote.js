@@ -109,6 +109,7 @@ async function open(id) {
   $("shot").hidden = true;
   $("steps").replaceChildren();
   $("report").textContent = "";
+  $("run-intent").textContent = ""; // KAN-697: the last task's name is not this one's
   show("run");
   await refresh();
 }
@@ -204,7 +205,8 @@ async function act(path, body, maybe) {
     if (!noGoodAnswer(error)) throw error;
     if (!localStorage.getItem(KEY)) return false; // unpaired meanwhile: the pairing words stay
     const here = id === runId;
-    unsure = "Operon gave no good answer" + (here ? "" : ' about "' + name + '"') + "; " + maybe
+    const about = here ? "" : name ? ' about "' + name + '"' : " about another task"; // pressed before it loaded
+    unsure = "Operon gave no good answer" + about + "; " + maybe
       + ". Check " + (here ? "the" : "that") + " task before you try again.";
     say(unsure);
     if (here) await refresh();

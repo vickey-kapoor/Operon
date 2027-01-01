@@ -168,6 +168,7 @@ const fetch = async (path, options) => {
     return reply(401, { detail: "Pair this phone again" });
   }
   const id = path.split("/")[3];
+  if (given.unread && id === "other") await new Promise(() => {});
   const steps = posted && given.unauth === "shot" ? [{ step: 1, screenshot: true, ok: true }] : [];
   return reply(200, { run_id: id, intent: id === "old" ? given.intent || "old task" : "other task",
                       state_label: "Working", steps, done: false,
@@ -189,6 +190,10 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
   $("message").value = "use the red one";
   const note = () => $("note").textContent;
   const poll = async () => { const next = timer; timer = null; if (next) next(); await settle(); return note(); };
+  if (given.unread) {
+    context.attempt(() => context.open("other"));
+    await settle();
+  }
   listeners[given.press]({ preventDefault() {} });
   await settle();
   if (given.away) {
@@ -268,6 +273,13 @@ def test_a_lost_reply_for_a_task_no_longer_open_names_that_task(away: str) -> No
     assert (seen["pressed"], seen["polled"], seen["failedPoll"]) == (words, words, words)
     assert (seen["shown"], seen["runId"]) == ((["run"], "other") if away == "other" else (["home"], None))
     assert seen["after"] == ""
+
+
+def test_a_press_before_the_task_has_loaded_never_names_the_previous_one() -> None:
+    seen = _press("stop click", "drop", unread=True, hold=True, away="list")
+    assert seen["pressed"] == ("Operon gave no good answer about another task; the task may have been stopped. "
+                               "Check that task before you try again.")
+    assert seen["shown"] == ["home"]
 
 
 @pytest.mark.parametrize(

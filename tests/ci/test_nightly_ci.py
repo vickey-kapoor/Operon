@@ -307,24 +307,33 @@ def test_a_lost_reply_to_the_free_score_issue_is_looked_for_and_never_created_tw
     tmp_path: Path, found_at: int, list_fails: bool, looks: int, found: bool
 ) -> None:
     """KAN-678: `gh issue create` can fail after GitHub made the issue."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
     step = next(s for s in FREE_STEPS if "gh issue comment" in s.get("run", ""))
     (tmp_path / "bin").mkdir()
     (tmp_path / "free").mkdir()
     (tmp_path / "free" / "free-score.json").write_text('{"verdict": "worse"}', encoding="utf-8")
     (tmp_path / "free" / "line.txt").write_text("Free score: x\n", encoding="utf-8")
-    # Looks count only after the create. A failing list still prints a number, which is no answer.
+    # The REST list runs through the step's own --jq filter, with a pull request first. `gh issue list` stays empty,
+    # as a lagging search would. A failing list still prints a number, which is no answer.
     lost = (
         'case "$1 $2" in\n'
         '  "issue create") exit 1 ;;\n'
-        '  "issue list")\n'
-        '    grep -q "^issue create" "$STUB_LOG" || exit 0\n'
-        '    look=$(sed -n "/^issue create/,\\$p" "$STUB_LOG" | grep -c "^issue list")\n'
-        '    [ "$STUB_LIST_FAILS" = 1 ] && [ "$look" != "$STUB_FOUND_AT" ] && { echo 8; exit 1; }\n'
-        '    [ "$STUB_FOUND_AT" != 0 ] && [ "$look" -ge "$STUB_FOUND_AT" ] && echo 9 ;;\n'
+        '  "api repos/o/r/issues?labels=free-score&state=open&per_page=100")\n'
+        '    look=$(grep -c "^api repos/o/r/issues?" "$STUB_LOG")\n'
+        '    rc=0; issues=\'{"number": 7, "pull_request": {"url": "x"}}\'\n'
+        '    if [ "$STUB_LIST_FAILS" = 1 ] && [ "$look" != "$STUB_FOUND_AT" ]; then\n'
+        '      rc=1; issues=\'{"number": 8}\'\n'
+        '    elif [ "$STUB_FOUND_AT" != 0 ] && [ "$look" -ge "$STUB_FOUND_AT" ]; then\n'
+        '      issues="$issues, {\\"number\\": 9}"\n'
+        '    fi\n'
+        '    [ "$3" = --jq ] || exit 2\n'
+        '    printf \'[%s]\' "$issues" | jq -r "$4"\n'
+        '    exit "$rc" ;;\n'
         "esac\n"
-        "exit 0\n"
     )
-    for name, body in (("gh", STUB_GH + lost), ("sleep", '#!/bin/sh\necho "$@" >> "$STUB_SLEEPS"\n')):
+    gh = STUB_GH.replace('case "$*" in', lost + 'case "$*" in')
+    for name, body in (("gh", gh), ("sleep", '#!/bin/sh\necho "$@" >> "$STUB_SLEEPS"\n')):
         (tmp_path / "bin" / name).write_text(body, encoding="utf-8")
         (tmp_path / "bin" / name).chmod(0o755)
     log = tmp_path / "gh.log"
@@ -338,7 +347,8 @@ def test_a_lost_reply_to_the_free_score_issue_is_looked_for_and_never_created_tw
                           capture_output=True, text=True)
     calls = log.read_text(encoding="utf-8").splitlines()
     assert sum(c.startswith("issue create") for c in calls) == 1
-    assert sum(c.startswith("issue list") for c in calls) == 1 + looks
+    assert sum(c.startswith("issue list") for c in calls) == 1  # only the look-up before the create
+    assert sum(c.startswith("api repos/o/r/issues?") for c in calls) == looks
     assert sleeps.read_text(encoding="utf-8").splitlines() == ["5"] * (looks - 1)
     assert [c.split()[2] for c in calls if c.startswith("issue comment")] == (["9"] if found else [])
     assert done.returncode == (0 if found else 1), done.stderr

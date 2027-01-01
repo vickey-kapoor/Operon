@@ -922,9 +922,10 @@ jobs:
             else
               # KAN-678: the reply may be lost after GitHub made the issue. Look for it; never create a second one.
               echo "::warning::Creating the free score issue failed; looking for it"
+              # The plain REST list: `gh issue list --label` may search, which can lag behind a new issue. It holds PRs too.
               for look in 1 2 3; do
                 [ "$look" = 1 ] || sleep 5
-                number=$(gh issue list --repo "$REPO" --label free-score --state open --limit 1 --json number --jq '.[0].number // empty') || number=""
+                number=$(gh api "repos/$REPO/issues?labels=free-score&state=open&per_page=100" --jq '[.[] | select(.pull_request | not)][0].number // empty') || number=""
                 [ -z "$number" ] || break
               done
               if [ -z "$number" ]; then

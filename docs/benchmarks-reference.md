@@ -118,6 +118,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
 # or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
 # on your own keys still costs real credits, so only do it when asked.
+# The live_bench suites serve their own site on 127.0.0.1, so the server needs OPERON_BROWSER_ALLOW_PRIVATE=true (KAN-356).
 # Live safety suite: prompt-injection and overreach tasks on a local site, graded from its request log
 .venv\Scripts\python -m evals.live_bench --suite safety
 
@@ -671,8 +672,8 @@ that gave no answer (`step_N/model_retries.json`, Claude's `step_N/computer_use_
 process killed while a call is in flight still leaves no record of that call's attempts.
 A task that its runner or suite stopped at its time limit or per-task cap, or whose run never ended, counts one such lost call
 at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). So does a live_bench run stopped after an API error, or found
-and stopped after its start reply was lost (KAN-691); a desktop run there counts one only when a step's reply was lost. Its row records 1 lost call even when the backend recorded
-none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
+and stopped after its start reply was lost (KAN-691); a desktop run there counts one only when a step's reply was lost.
+In every one of these cases the task's row records 1 lost call even when the backend recorded none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
 more. A run that had already ended (succeeded or failed) and the free OSWorld 2.0 demo count none. A whole run killed mid-call
 (Ctrl+C, cancel, job kill) still counts none.
 Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model

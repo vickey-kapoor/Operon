@@ -11,6 +11,7 @@ from operon.agent.policy.trust_gate import TrustGate, make_trust_gate
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
+from operon.models.selector import OriginalTargetSignature, TargetSelectionContext
 from operon.models.state import AgentState
 from tests.agent.test_trust_gate_resume import _loop
 
@@ -25,6 +26,14 @@ def _click(x: int, y: int) -> AgentAction:
 
 def _type(**fields) -> AgentAction:
     return AgentAction(action_type=ActionType.TYPE, **{"text": "4", "press_enter": True, **fields})
+
+
+def _drag_named(name: str, x_end: int) -> AgentAction:
+    signature = {"element_id": "card", "element_type": "button", "x": 190, "y": 190, "width": 20, "height": 20}
+    target = OriginalTargetSignature.model_validate({**signature, "primary_name": name})
+    context = TargetSelectionContext.model_construct(original_target=target)
+    drag = AgentAction(action_type=ActionType.DRAG, x=200, y=200, x_end=x_end, y_end=300)
+    return drag.model_copy(update={"target_context": context})
 
 
 def _batch(*children: AgentAction) -> AgentAction:
@@ -92,6 +101,12 @@ async def _ask_yes_step(loop: AgentLoop, state: AgentState, execute: AsyncMock) 
             id="drag-other-end",
         ),
         pytest.param(
+            _says(_drag_named("Buy card", 300), "Drag to buy"), _says(_drag_named("Buy card", 600), "Drag to buy"), id="named-drag-other-end"
+        ),
+        pytest.param(
+            _says(_drag_named("Buy card", 300), "Drag it"), _says(_drag_named("BUY card", 300), "Drag it"), id="target-name-case"
+        ),
+        pytest.param(
             _says(_batch(_click(10, 10), _click(200, 200)), "Click Buy"),
             _says(_batch(_click(10, 10), _click(600, 200)), "Click Buy"),
             id="batch-other-child",
@@ -147,6 +162,44 @@ async def test_a_yes_to_the_screens_words_also_covers_the_reasons(monkeypatch, a
     await _ask_yes_step(loop, state, execute)
 
     assert reads == ["read"]
+    assert len(_ran(execute)) == runs and (state.status is WAITING) is (runs == 0)
+
+
+def _visit(url: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.NAVIGATE, url=url)
+
+
+def _key(key: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.PRESS_KEY, key=key)
+
+
+def _scroll(**fields) -> AgentAction:
+    return AgentAction(action_type=ActionType.SCROLL, **{"x": 5, "y": 5, "scroll_amount": 1, **fields})
+
+
+@pytest.mark.parametrize(
+    ("asked", "then", "runs"),
+    [
+        pytest.param(_type(text="Abc"), _type(text="abc"), 0, id="text-case"),
+        pytest.param(_type(press_enter=False), _type(press_enter=True), 0, id="enter-added"),
+        pytest.param(_type(), _type(clear_before_typing=True), 0, id="clears-first"),
+        pytest.param(_visit("https://a.test/Pay"), _visit("https://a.test/pay"), 0, id="url-case"),
+        pytest.param(_key("A"), _key("a"), 0, id="key-case"),
+        pytest.param(_scroll(), _scroll(scroll_amount=-9), 0, id="scroll-amount"),
+        pytest.param(_scroll(), _scroll(horizontal=True), 0, id="scroll-sideways"),
+        pytest.param(_batch(_type(text="Abc"), ENTER), _batch(_type(text="abc"), ENTER), 0, id="batch-child-text-case"),
+        pytest.param(_type(text="Abc"), _type(text="Abc", clear_before_typing=False), 1, id="unset-flag-is-off"),
+        pytest.param(_visit("https://a.test/Pay"), _visit("https://a.test/Pay"), 1, id="same-url"),
+        pytest.param(_scroll(), _scroll(x=9), 1, id="same-scroll-a-few-pixels-off"),
+    ],
+)
+async def test_a_yes_covers_only_the_exact_action(monkeypatch, asked, then, runs) -> None:
+    """KAN-647: what was typed, visited or pressed counts as it was shown, letter case included."""
+    loop, execute, state = _build(monkeypatch, _says(asked, "Next"), _says(then, "Next"))
+    state.permission_mode = "ask"
+
+    await _ask_yes_step(loop, state, execute)
+
     assert len(_ran(execute)) == runs and (state.status is WAITING) is (runs == 0)
 
 

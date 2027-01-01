@@ -220,7 +220,7 @@ def start_recording(url: str, *, transport: Any = None) -> bool:
                 client.post(f"{url}/start_recording").raise_for_status()
             except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
                 print("::warning::the reply to the screen recording's start was lost; will try to save it anyway: "
-                      f"{type(exc).__name__}: {exc}", flush=True)
+                      f"{error_text(exc, sys.maxsize)}", flush=True)
     except Exception as exc:  # a video is a help only
         print(f"::warning::no screen recording: {error_text(exc, sys.maxsize)}", flush=True)
         return False

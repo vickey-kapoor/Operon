@@ -139,6 +139,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_GEMINI_SAFETY": "default",
     "OPERON_SETTLE_DETECT": "off",
     "OPERON_CLICK_TEXT": "off",
+    "OPERON_SECRETS": "off",  # KAN-638: its hint sends the model the names of this machine's stored secrets
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}

@@ -29,7 +29,8 @@ SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "OPERON_CHANGE_NOTE", "OPERON_UNCHANGED_NOTE", "OPERON_BATCH_HINT", "OPERON_LOOP_FLAG",
     "OPERON_KEEP_SCREENSHOTS", "OPERON_FRESH_LOOK",
     "OPERON_DESKTOP_THINKING", "OPERON_BROWSER_THINKING", "OPERON_ZOOM", "OPERON_ZOOM_MIN_SIDE", "OPERON_ZOOM_FACTOR",
-    "OPERON_CLAUDE_ZOOM", "OPERON_SMART_CAPTURE", "OPERON_GEMINI_SAFETY", "OPERON_SETTLE_DETECT", "OPERON_CLICK_TEXT"}
+    "OPERON_CLAUDE_ZOOM", "OPERON_SMART_CAPTURE", "OPERON_GEMINI_SAFETY", "OPERON_SETTLE_DETECT", "OPERON_CLICK_TEXT",
+    "OPERON_SECRETS"}
 
 
 def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:
@@ -146,7 +147,8 @@ def test_no_benchmark_takes_thinking_zoom_or_the_other_model_settings_from_the_s
               "OPERON_ZOOM": ("always", "dense"), "OPERON_ZOOM_MIN_SIDE": ("1", "2000"),
               "OPERON_ZOOM_FACTOR": ("5", "2.0"), "OPERON_CLAUDE_ZOOM": ("on", "off"),
               "OPERON_SMART_CAPTURE": ("on", "off"), "OPERON_GEMINI_SAFETY": ("high_only", "default"),
-              "OPERON_SETTLE_DETECT": ("on", "off"), "OPERON_CLICK_TEXT": ("on", "off")}
+              "OPERON_SETTLE_DETECT": ("on", "off"), "OPERON_CLICK_TEXT": ("on", "off"),
+              "OPERON_SECRETS": ("on", "off")}
     sizes = ("BROWSER_WIDTH", "BROWSER_HEIGHT")
     for name, (shell, _) in pinned.items():
         monkeypatch.setenv(name, shell)

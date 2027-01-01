@@ -31,6 +31,7 @@ from typing import Any
 from unittest import mock
 
 from evals import webarena as w
+from evals.bench_runner import error_text
 from evals.gemini_stub import Stub, call, wait
 from operon.core.settings import get_settings
 
@@ -259,7 +260,7 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., None] = run_cas
                     runner(case, args.checker_python, Path(work))
                 except (Exception, SystemExit) as exc:  # one case's failure must not hide the others
                     failed += 1
-                    print(f"NOT AS EXPECTED: {case.name}: {type(exc).__name__}: {exc}", flush=True)
+                    print(f"NOT AS EXPECTED: {case.name}: {error_text(exc, sys.maxsize)}", flush=True)
                 else:
                     print(f"OK: {case.name}", flush=True)
     print(f"{len(CASES) - failed} of {len(CASES)} cases as expected")

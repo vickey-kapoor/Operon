@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from evals import bench_runner
+from evals.bench_runner import error_text
 from tests.browser_e2e.task_pages import BOX, HOURS, MUGS, point
 
 # A move: (kind, arguments, words said with it). A script entry may be a function of the request's text that
@@ -192,7 +194,7 @@ class Stub:
                             else claude_reply if self.path.endswith("/messages") else openai_reply)
                     status, data = 200, json.dumps(make(found, number)).encode()
                 except Exception as exc:  # a broken script shows as the model's error, never as a hang
-                    outer.failed = f"{type(exc).__name__}: {exc}"
+                    outer.failed = error_text(exc, sys.maxsize)
                     status, data = 400, json.dumps({"error": {"message": "the stand-in failed"}}).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")

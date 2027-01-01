@@ -65,6 +65,9 @@ CPU-only torch wheels.
 ## What is pinned, and what is not
 
 - OSWorld's code is pinned to one commit (`OSWORLD_COMMIT` in the workflow).
+- A busy GitHub does not end a run (KAN-679): `scripts/fetch-commit.sh` first uses a saved copy (one git pack, checked by
+  git against the pinned commit), else downloads with up to three tries. `saved-copies.yml` keeps the copies in the Actions
+  cache, daily; the check jobs here only read them.
 - The probe starts the docker desktop from the image digest in `evals/osworld_free.py` (`IMAGE_DIGEST`, the
   `latest` image last pushed 2024-10-17), so a new push to that tag cannot change it. A test checks the name carries the digest.
 - Not pinned: OSWorld's own `requirements.txt` at that commit lists mostly open ranges, and the workflow installs them

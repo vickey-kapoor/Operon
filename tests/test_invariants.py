@@ -1348,12 +1348,12 @@ def test_the_hidden_input_guard_detects_violations() -> None:
         assert _shown_input_violations(source, "x.py") == [], source
 
 
-_MASKED_CUTS = frozenset({"cut_text", "error_text"})  # evals.bench_runner: they mask the whole text, then cut it
+_MASKED_CUTS = frozenset({"cut_text", "error_text", "message_text"})  # evals.bench_runner: they mask the whole text first
 
 
 def _holds_error_text(node: ast.AST, name: str) -> bool:
     """Whether ``node`` is a text made from the exception bound to ``name`` that nothing has masked and cut: an
-    f-string, ``str()`` or ``repr()`` of it, or a method, call, subscript or ``+`` chain on those."""
+    f-string, ``str()``, ``repr()``, ``%`` or ``.format()`` of it, or a method, call, subscript or ``+`` chain on those."""
     if isinstance(node, ast.JoinedStr):
         return any(
             (isinstance(part.value, ast.Name) and part.value.id == name) or _holds_error_text(part.value, name)
@@ -1364,7 +1364,7 @@ def _holds_error_text(node: ast.AST, name: str) -> bool:
         called = _call_name(node)
         if called in _MASKED_CUTS:
             return False
-        if called in ("str", "repr") and any(isinstance(a, ast.Name) and a.id == name for a in node.args):
+        if called in ("str", "repr", "format") and any(isinstance(a, ast.Name) and a.id == name for a in node.args):
             return True
         inner: list[ast.AST] = [*node.args, *(k.value for k in node.keywords)]
         if isinstance(node.func, ast.Attribute):
@@ -1373,9 +1373,15 @@ def _holds_error_text(node: ast.AST, name: str) -> bool:
     if isinstance(node, ast.Attribute | ast.Subscript | ast.Starred):
         return _holds_error_text(node.value, name)
     if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Mod):
+            values = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+            if any(isinstance(v, ast.Name) and v.id == name for v in values):
+                return True
         return _holds_error_text(node.left, name) or _holds_error_text(node.right, name)
     if isinstance(node, ast.BoolOp):
         return any(_holds_error_text(part, name) for part in node.values)
+    if isinstance(node, ast.IfExp):
+        return _holds_error_text(node.body, name) or _holds_error_text(node.orelse, name)
     return False
 
 
@@ -1431,3 +1437,97 @@ def test_the_cut_error_text_guard_detects_violations() -> None:
     ):
         assert _cut_error_texts(handler(line), "x.py") == [], line
     assert _cut_error_texts("why = str(exc)[:200]\n", "x.py") == []
+
+
+def _is_output_call(node: ast.AST) -> bool:
+    """A call whose argument reaches the terminal or the job log."""
+    if not isinstance(node, ast.Call):
+        return False
+    called = ast.unparse(node.func)
+    return called in ("print", "say", "sys.exit", "parser.error", "sys.stderr.write", "sys.stdout.write")
+
+
+def _printed_error_texts(source: str, rel: str) -> list[str]:
+    """Every place that prints the unmasked message of an exception (KAN-689): in its ``except ... as NAME`` block,
+    or later in the same function through a name the block gave that text."""
+    tree = ast.parse(source)
+    scopes = [tree, *(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef))]
+    lines: set[int] = set()
+    for scope in scopes:  # outer first, so the innermost function of a handler is visited too
+        handlers = [n for n in ast.walk(scope) if isinstance(n, ast.ExceptHandler) and n.name]
+        outputs = [n for n in ast.walk(scope) if isinstance(n, ast.Call) and _is_output_call(n)]
+        for handler in handlers:
+            name = str(handler.name)
+            kept: set[str] = set()
+            for node in (n for statement in handler.body for n in ast.walk(statement)):
+                if isinstance(node, ast.Call) and _is_output_call(node):
+                    if any(
+                        (isinstance(a, ast.Name) and a.id == name) or _holds_error_text(a, name) for a in node.args
+                    ):
+                        lines.add(node.lineno)
+                elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and node.value is not None:
+                    value = node.value
+                    if (isinstance(value, ast.Name) and value.id == name) or _holds_error_text(value, name):
+                        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                            while isinstance(target, ast.Subscript):
+                                target = target.value
+                            if isinstance(target, ast.Name):
+                                kept.add(target.id)
+            lines |= {
+                call.lineno
+                for call in outputs
+                if any(isinstance(n, ast.Name) and n.id in kept for arg in call.args for n in ast.walk(arg))
+            }
+    return [f"{rel}:{line}" for line in sorted(lines)]
+
+
+def test_benchmarks_print_no_unmasked_error_message() -> None:
+    found = [
+        violation
+        for path in sorted((REPO / "evals").rglob("*.py"))
+        for violation in _printed_error_texts(_read(path), path.relative_to(REPO).as_posix())
+    ]
+    assert not found, "print bench_runner.message_text(exc) or error_text: a message may hold a secret (KAN-689): " + ", ".join(found)
+
+
+def test_the_printed_error_text_guard_detects_violations() -> None:
+    def handler(*body: str) -> str:
+        lines = "".join(f"        {line}\n" for line in body)
+        return f"def g():\n    try:\n        f()\n    except Exception as exc:\n{lines}"
+
+    for line in (
+        "print(exc)",
+        "print(exc, file=sys.stderr)",
+        'print(f"{exc}")',
+        'print(f"{type(exc).__name__}: {exc!r}")',
+        "print(str(exc))",
+        "print(str(exc).replace(key, '***'))",
+        'print("failed: " + str(exc))',
+        'print("failed: %s" % exc)',
+        'print("failed: {}".format(exc))',
+        'print(f"{x}" if x else str(exc))',
+        'sys.stderr.write(f"{exc}\\n")',
+        "sys.stdout.write(str(exc))",
+        "sys.exit(str(exc))",
+        'parser.error(f"{exc}. Nothing ran.")',
+    ):
+        assert _printed_error_texts(handler(line), "x.py") == ["x.py:5"], line
+    for lines_ in (
+        ("why = str(exc)", "print(why)"),
+        ('why = f"{exc}"', 'print(f"no video: {why}")'),
+        ('out["error"] = f"{exc}"', "print(json.dumps(out))"),
+    ):
+        assert _printed_error_texts(handler(*lines_), "x.py") == ["x.py:6"], lines_
+    later = handler("why = str(exc)") + "    print(why)\n"
+    assert _printed_error_texts(later, "x.py") == ["x.py:6"]
+    for line in (
+        "print(message_text(exc))",
+        'print(f"{error_text(exc, sys.maxsize)}")',
+        "print(bench_runner.cut_text(str(exc).replace(key, '***'), sys.maxsize))",
+        'print(f"{type(exc).__name__}: {exc.strerror}")',
+        'print(f"{_why(exc)}")',
+        "why = str(exc)",
+        'raise RuntimeError(f"{exc}") from exc',
+    ):
+        assert _printed_error_texts(handler(line), "x.py") == [], line
+    assert _printed_error_texts(handler("why = message_text(exc)", "print(why)"), "x.py") == []

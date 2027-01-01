@@ -547,6 +547,7 @@ TABLE = {
     "evals/osworld_full.json": (False, False, False, True, True),
     "scripts/osworld-vm/setup-runner.sh": (False, False, False, False, True),
     "infra/gcp/startup.sh": (False, False, True, True, False),
+    "scripts/fetch-commit.sh": (True, False, False, True, True),
 }
 ALL = (True, True, True, True, True)
 OUTPUTS = {"probe": "probe", "probe-v2": "probe_v2", "setup-v2-debian": "setup_v2_debian",

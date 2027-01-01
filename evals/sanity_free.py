@@ -27,6 +27,7 @@ from typing import Any
 from unittest import mock
 
 from evals import sanity, sanity_app, sanity_server, sanity_tasks
+from evals.bench_runner import error_text
 from evals.gemini_stub import Stub, call, wait
 from evals.osworld import make_env
 
@@ -351,7 +352,7 @@ def show(case: Case, out: Path, env: SharedEnv, *, shot: Callable[[SharedEnv], s
     try:
         picture = shot(env)
     except Exception as exc:  # the picture is a help only
-        print(f"(no screen picture: {type(exc).__name__}: {exc})")
+        print(f"(no screen picture: {error_text(exc, sys.maxsize)})")
         return
     print(f"----- BEGIN SCREEN JPEG BASE64 {case.name} -----")
     print(picture)
@@ -395,7 +396,7 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., None] = run_cas
                     runner(case, args, out, env)
                 except (Exception, SystemExit) as exc:  # one case's failure must not hide the others
                     failed += 1
-                    print(f"NOT AS EXPECTED: {case.name}: {type(exc).__name__}: {exc}", flush=True)
+                    print(f"NOT AS EXPECTED: {case.name}: {error_text(exc, sys.maxsize)}", flush=True)
                     show(case, out, env)
                 else:
                     print(f"OK: {case.name}", flush=True)

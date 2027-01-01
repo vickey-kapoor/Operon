@@ -26,10 +26,13 @@ from operon.api.observer import (
 from operon.api.run_export import EXPORT_WITHHELD, needs_cleaning
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
+from operon.api.ws_stream import _held_record
+from operon.core.runtime import current_runtime
 from operon.core.secret_text import mask_for_api
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
 from operon.models.common import RunStatus
+from operon.store.background_writer import bg_writer
 
 router = APIRouter()
 
@@ -38,6 +41,21 @@ def _executor_of_run(run_id: str):
     """The executor that holds ``run_id``'s browser: a parallel run's own, else the shared one."""
     own = _loops.loop_for_run(run_id)
     return (own if own is not None else get_agent_loop()).executor
+
+
+async def _reconcile(run_id: str, current_url: str | None) -> None:
+    """Mark a browser run whose page is gone as interrupted, unless this process knows how it ended.
+
+    KAN-686: the ending's save may still be queued (or lost), so the file can show a finished run as running.
+    No await before the look in memory: nothing may change between the caller's page read and it."""
+    if current_url is None:
+        own = _loops.loop_for_run(run_id)
+        held = _held_record(run_id, own if own is not None else get_agent_loop())
+        ended = held is not None and held.status is not RunStatus.RUNNING
+        if ended or run_id in current_runtime().stopped_saved_runs:
+            await bg_writer.flush()  # so the snapshot shows the real ending
+            return
+    reconcile_orphaned_browser_run(run_id, has_live_session=current_url is not None)
 
 
 @router.get("/observer/api/runs")
@@ -52,7 +70,7 @@ async def observer_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict:
         executor = _executor_of_run(run["run_id"])
         if hasattr(executor, "current_url_for_run"):
             current_url = await executor.current_url_for_run(run["run_id"])
-            reconcile_orphaned_browser_run(run["run_id"], has_live_session=current_url is not None)
+            await _reconcile(run["run_id"], current_url)
     # KAN-192: the second listing (per-run usage) is the same slow scan.
     return {"runs": await asyncio.to_thread(list_runs, limit=limit)}
 
@@ -67,7 +85,7 @@ async def observer_run(run_id: str) -> dict:
         current_url = await executor.current_url_for_run(run_id)
     if not desktop_loop_holds_run(run_id):
         # A live desktop run has no browser page, which is not a sign it died.
-        reconcile_orphaned_browser_run(run_id, has_live_session=current_url is not None)
+        await _reconcile(run_id, current_url)
     try:
         # KAN-192: a full replay blocks the live view if it runs on the event loop.
         snapshot = await asyncio.to_thread(load_run_snapshot, run_id)

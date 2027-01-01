@@ -296,6 +296,54 @@ def test_the_free_score_comment_step_posts_only_for_a_change(tmp_path: Path) -> 
         assert any(c.startswith("issue create") for c in calls) is posts, (verdict, calls)
 
 
+@needs_bash
+@pytest.mark.parametrize(
+    ("found_at", "list_fails", "looks", "found"),
+    [(1, False, 1, True), (3, False, 3, True), (0, False, 3, False), (0, True, 3, False), (2, True, 2, True)],
+    ids=["look-1", "look-3", "never", "list-fails", "list-fails-once"],
+)
+def test_a_lost_reply_to_the_free_score_issue_is_looked_for_and_never_created_twice(
+    tmp_path: Path, found_at: int, list_fails: bool, looks: int, found: bool
+) -> None:
+    """KAN-678: `gh issue create` can fail after GitHub made the issue."""
+    step = next(s for s in FREE_STEPS if "gh issue comment" in s.get("run", ""))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "free").mkdir()
+    (tmp_path / "free" / "free-score.json").write_text('{"verdict": "worse"}', encoding="utf-8")
+    (tmp_path / "free" / "line.txt").write_text("Free score: x\n", encoding="utf-8")
+    # Looks count only after the create. A failing list still prints a number, which is no answer.
+    lost = (
+        'case "$1 $2" in\n'
+        '  "issue create") exit 1 ;;\n'
+        '  "issue list")\n'
+        '    grep -q "^issue create" "$STUB_LOG" || exit 0\n'
+        '    look=$(sed -n "/^issue create/,\\$p" "$STUB_LOG" | grep -c "^issue list")\n'
+        '    [ "$STUB_LIST_FAILS" = 1 ] && [ "$look" != "$STUB_FOUND_AT" ] && { echo 8; exit 1; }\n'
+        '    [ "$STUB_FOUND_AT" != 0 ] && [ "$look" -ge "$STUB_FOUND_AT" ] && echo 9 ;;\n'
+        "esac\n"
+        "exit 0\n"
+    )
+    for name, body in (("gh", STUB_GH + lost), ("sleep", '#!/bin/sh\necho "$@" >> "$STUB_SLEEPS"\n')):
+        (tmp_path / "bin" / name).write_text(body, encoding="utf-8")
+        (tmp_path / "bin" / name).chmod(0o755)
+    log = tmp_path / "gh.log"
+    sleeps = tmp_path / "sleeps.log"
+    sleeps.write_text("", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log),
+           "STUB_SLEEPS": str(sleeps), "STUB_OPEN": "", "STUB_MAIN_SHA": "", "STUB_FOUND_AT": str(found_at),
+           "STUB_LIST_FAILS": "1" if list_fails else "0", "REPO": "o/r", "RUNNER_TEMP": str(tmp_path),
+           "RUN_URL": "https://example.invalid/run/1"}
+    done = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=False, timeout=30,
+                          capture_output=True, text=True)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert sum(c.startswith("issue create") for c in calls) == 1
+    assert sum(c.startswith("issue list") for c in calls) == 1 + looks
+    assert sleeps.read_text(encoding="utf-8").splitlines() == ["5"] * (looks - 1)
+    assert [c.split()[2] for c in calls if c.startswith("issue comment")] == (["9"] if found else [])
+    assert done.returncode == (0 if found else 1), done.stderr
+    assert "::warning::" in done.stdout
+
+
 def test_the_type_check_job_also_checks_windows_code() -> None:
     """KAN-281: mypy runs once per platform, so a Windows-only constant in a conditional cannot pass on Linux alone."""
     runs = [

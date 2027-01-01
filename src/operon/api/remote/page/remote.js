@@ -32,11 +32,24 @@ async function call(path, body) {
     show("pair");
   }
   let detail = "";
-  try { detail = (await response.json()).detail; } catch (error) { detail = response.statusText; }
-  throw new Error(detail || "Request refused");
+  let said = false; // the detail is the server's own words, not a stand-in
+  try {
+    detail = (await response.json()).detail;
+    said = typeof detail === "string" && detail !== "";
+  } catch (error) { detail = response.statusText; }
+  const refusal = new Error(detail || "Request refused");
+  refusal.status = response.status;
+  refusal.said = said;
+  throw refusal;
 }
 
 async function json(path, body) { return (await call(path, body)).json(); }
+
+// KAN-678, as in runroom.js: no answer, an unreadable success, or a 5xx without Operon's own words: what was
+// sent may have gone through. The page says so and never sends it again by itself.
+function noGoodAnswer(error) {
+  return !error.status || (error.status >= 500 && !error.said);
+}
 
 async function attempt(action) {
   try {
@@ -56,6 +69,11 @@ async function home() {
   stopPolling();
   runId = null;
   show("home");
+  await listRuns();
+}
+
+// The list only: it changes no section and leaves the open run alone.
+async function listRuns() {
   const { runs } = await json("/api/runs");
   $("runs").replaceChildren(...runs.map((run) => {
     const button = document.createElement("button");
@@ -173,7 +191,15 @@ on("pair-form", "submit", async () => {
 on("start-form", "submit", async () => {
   const task = { intent: $("intent").value, permission_mode: $("ask").checked ? "ask" : "risky" };
   if ($("start-url").value) task.start_url = $("start-url").value;
-  const run = await json("/api/runs", task);
+  let run;
+  try {
+    run = await json("/api/runs", task);
+  } catch (error) {
+    if (!noGoodAnswer(error)) throw error;
+    say("Operon didn't answer, and the task may have started. Look for it in the list before you press Start again.");
+    await listRuns().catch(() => {}); // a list that cannot be read keeps the message above
+    return;
+  }
   $("intent").value = "";
   await open(run.run_id);
 });

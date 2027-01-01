@@ -27,6 +27,8 @@
 # After update-branch, start-updated-checks starts the free required workflows on the branch: the pull_request runs
 # that same token creates stop at action_required, and a commit SHA is not a workflow dispatch ref. It starts none of
 # them when the head's own pull_request run of ci.yml is queued, running or passed (a person's push).
+# A dropped reply (KAN-678) does not skip what follows: an unanswered update-branch waits for the new head as a good one
+# does, a failed start still sends the others and ends that job red, and a later sweep adds a missing trial label.
 name: Label and merge PRs
 
 on:
@@ -278,7 +280,13 @@ jobs:
                   # of this token's update stop at action_required; start-updated-checks dispatches them, unless
                   # the head's own ci.yml PR run is queued, running or passed.
                   new_sha=""
-                  if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
+                  put=ok
+                  if ! gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha" 2>"$d/put.err"; then
+                    # KAN-678: only an HTTP 4xx is a refusal. On a 5xx or no answer GitHub may still update the branch.
+                    if grep -Eq 'HTTP 4[0-9][0-9]' "$d/put.err"; then put=refused; else put=lost; fi
+                  fi
+                  cat "$d/put.err" >&2
+                  if [ "$put" != refused ]; then
                     # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
                     attempt=0
                     while [ "$attempt" -lt 24 ]; do
@@ -290,7 +298,9 @@ jobs:
                         break
                       fi
                     done
-                    if [ -z "$new_sha" ]; then
+                    if [ -z "$new_sha" ] && [ "$put" = lost ]; then
+                      echo "::warning::PR $n: update-branch got no answer and the new head did not appear within 120s; no behind note"
+                    elif [ -z "$new_sha" ]; then
                       echo "::warning::PR $n: the new head did not appear within 120s; no behind note"
                     fi
                   else
@@ -378,11 +388,15 @@ jobs:
                 gh pr edit "$n" --repo "$REPO" --add-label auto-merged || echo "::warning::PR $n: merged, but adding the auto-merged label failed"
                 timeout 60 python3 scripts/pr_gate.py delete-branch --pr "$d/pr.json" || echo "::warning::PR $n: merged, but its branch may not have been deleted"
               fi
-            elif ! jq -e --arg m "operon-gate-trial: $sha" \
-              'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
-              printf '<!-- operon-gate-trial: %s -->\nWould merge: the gate would merge this PR (OPERON_AUTO_MERGE is not on).\n' "$sha" > "$d/note.md"
-              gh pr comment "$n" --repo "$REPO" --body-file "$d/note.md" || { echo "::warning::PR $n: the trial note failed"; continue; }
-              gh pr edit "$n" --repo "$REPO" --add-label gate-would-merge || echo "::warning::PR $n: adding the gate-would-merge label failed"
+            else
+              if ! jq -e --arg m "operon-gate-trial: $sha" \
+                'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
+                printf '<!-- operon-gate-trial: %s -->\nWould merge: the gate would merge this PR (OPERON_AUTO_MERGE is not on).\n' "$sha" > "$d/note.md"
+                gh pr comment "$n" --repo "$REPO" --body-file "$d/note.md" || { echo "::warning::PR $n: the trial note failed"; continue; }
+              fi
+              # KAN-678: judged from the PR's own labels, not the note, so a label lost with a reply is added next sweep.
+              jq -e 'any(.labels[]?; .name == "gate-would-merge")' "$d/pr.json" > /dev/null ||
+                gh pr edit "$n" --repo "$REPO" --add-label gate-would-merge || echo "::warning::PR $n: adding the gate-would-merge label failed"
             fi
           done < "$work/prs"
 
@@ -438,6 +452,12 @@ jobs:
           # Each token is <pull number>:<40 hex head>:<40 hex base>:<branch>. The branch is everything
           # after the third colon, so a slash in it stays. Skip anything else; never dispatch another workflow.
           rest="$UPDATED"
+          # KAN-678: a start that failed may or may not have happened. Never send it again; send the others, end red.
+          failed=0
+          not_started() {
+            echo "::warning::PR $n: $1 may not have started"
+            failed=1
+          }
           while [ -n "$rest" ]; do
             pair=${rest%% *}
             case "$rest" in
@@ -479,11 +499,12 @@ jobs:
                 jq -e --arg sha "$sha" --arg branch "$branch" 'any(.workflow_runs[];
                   .head_sha == $sha and .head_branch == $branch and .event == "workflow_dispatch" and
                   (.status == "in_progress" or .status == "queued" or .conclusion == "success"))' >/dev/null; then
-              gh workflow run ci.yml --repo "$REPO" --ref "$branch"
+              gh workflow run ci.yml --repo "$REPO" --ref "$branch" || not_started ci.yml
             fi
-            gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"
-            gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"
+            gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha" || not_started security.yml
+            gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n" || not_started red-test.yml
           done
+          [ "$failed" = 0 ] || exit 1
 
   daily:
     name: Daily note

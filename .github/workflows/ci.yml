@@ -917,8 +917,21 @@ jobs:
           number=$(gh issue list --repo "$REPO" --label free-score --state open --limit 1 --json number --jq '.[0].number // empty')
           if [ -z "$number" ]; then
             printf 'One comment a night when the free score (scripted scenarios and replays, free) got better, worse or mixed.\n' > "$d/issue.md"
-            url=$(gh issue create --repo "$REPO" --title "Nightly free score" --label free-score --body-file "$d/issue.md")
-            number="${url##*/}"
+            if url=$(gh issue create --repo "$REPO" --title "Nightly free score" --label free-score --body-file "$d/issue.md"); then
+              number="${url##*/}"
+            else
+              # KAN-678: the reply may be lost after GitHub made the issue. Look for it; never create a second one.
+              echo "::warning::Creating the free score issue failed; looking for it"
+              for look in 1 2 3; do
+                [ "$look" = 1 ] || sleep 5
+                number=$(gh issue list --repo "$REPO" --label free-score --state open --limit 1 --json number --jq '.[0].number // empty') || number=""
+                [ -z "$number" ] || break
+              done
+              if [ -z "$number" ]; then
+                echo "::warning::The free score issue was not found: tonight's line was not commented"
+                exit 1
+              fi
+            fi
           fi
           { cat "$d/line.txt"; printf '\n\nRun: %s\n' "$RUN_URL"; } > "$d/comment.md"
           gh issue comment "$number" --repo "$REPO" --body-file "$d/comment.md"

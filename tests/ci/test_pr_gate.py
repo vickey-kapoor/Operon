@@ -2255,12 +2255,26 @@ pr() {
     fi
   fi
   printf '{"number":%s,"merged":%s,"merged_by":%s,"head":{"sha":"%s","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$merged" "$by" "$sha" "$1"
-  printf '"base":{"ref":"main","repo":{"full_name":"o/r","default_branch":"main"}},"mergeable_state":"clean"}\n'
+  printf '"base":{"ref":"main","sha":"cccccccccccccccccccccccccccccccccccccccc","repo":{"full_name":"o/r","default_branch":"main"}},'
+  printf '"labels":%s,"mergeable_state":"%s"}\n' "${FAKE_LABELS:-[]}" "${FAKE_STATE:-clean}"
+}
+# The head after update-branch: the new one from read number FAKE_NEW_HEAD_AT on, the old one before it.
+head_sha() {
+  reads=$(grep -c "^api repos/o/r/pulls/$1 --jq .head.sha\\$" "$FAKE_GH_LOG")
+  if [ -n "$FAKE_NEW_HEAD_AT" ] && [ "$reads" -ge "$FAKE_NEW_HEAD_AT" ]; then
+    echo dddddddddddddddddddddddddddddddddddddddd
+  else
+    echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  fi
 }
 case "$*" in
   "pr list"*"--label low-risk"*) echo 5; echo 6 ;;
   "pr merge"*) exit "${FAKE_MERGE_RC:-0}" ;;
   "api --method DELETE"*) exit "${FAKE_DELETE_RC:-0}" ;;
+  "api --method PUT"*) [ -z "$FAKE_PUT_ERR" ] || { echo "$FAKE_PUT_ERR" >&2; exit 1; } ;;
+  "pr comment"*) exit "${FAKE_COMMENT_RC:-0}" ;;
+  "api repos/o/r/pulls/5 --jq .head.sha") head_sha 5 ;;
+  "api repos/o/r/pulls/6 --jq .head.sha") head_sha 6 ;;
   "api repos/o/r/pulls/5") pr 5 ;;
   "api repos/o/r/pulls/6") pr 6 ;;
   "api repos/o/r/git/ref/heads/feat%2Fx"*)
@@ -2268,7 +2282,7 @@ case "$*" in
     printf '{"ref":"refs/heads/feat/x%s","object":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}\n' "$n" ;;
   "api repos/o/r/pulls?state=open"*) echo '[]' ;;
   "api"*"issues?state=open"*) echo '[]' ;;
-  "api"*"/comments"*) echo '[]' ;;
+  "api"*"/comments"*) echo "${FAKE_COMMENTS:-[]}" ;;
   "api"*"/files"*) echo '[]' ;;
   "api"*"/status") echo '{}' ;;
 esac
@@ -2395,6 +2409,111 @@ def _run_delete_sweep(tmp_path: Path, **fakes: str) -> tuple[Any, list[str], lis
     assert done.returncode == 0, done.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
     return done, calls, out.read_text(encoding="utf-8").splitlines()
+
+
+# KAN-678: a reply to update-branch can be lost after GitHub took the request.
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+@pytest.mark.parametrize(
+    ("error", "head_at", "reads", "warning"),
+    [
+        ("gh: Server Error (HTTP 502)", 1, 1, ""),
+        ("gh: Server Error (HTTP 502)", 2, 2, ""),
+        ('Put "https://api.github.com/x": EOF', 2, 2, ""),
+        ("gh: Server Error (HTTP 502)", 0, 24, "update-branch got no answer and the new head did not appear within 120s"),
+        ("gh: expected head sha didn't match (HTTP 422)", 0, 1, "update-branch failed and the head did not move"),
+    ],
+)
+def test_sweep_waits_for_the_new_head_when_the_update_branch_reply_is_lost(
+    tmp_path: Path, error: str, head_at: int, reads: int, warning: str
+) -> None:
+    done, calls, out = _run_delete_sweep(
+        tmp_path, FAKE_STATE="behind", FAKE_PUT_ERR=error, FAKE_NEW_HEAD_AT=str(head_at or "")
+    )
+    refused = "HTTP 422" in error
+    assert [c.split()[3] for c in calls if c.startswith("api --method PUT")] == [
+        f"repos/o/r/pulls/{n}/update-branch" for n in (5, 6)
+    ]  # never sent again
+    sleeps = tmp_path / "sleep.log"
+    waited = sleeps.read_text(encoding="utf-8").splitlines() if sleeps.exists() else []
+    assert waited == ([] if refused else ["5"] * reads * 2)
+    updated = " ".join(f"{n}:{'d' * 40}:{'c' * 40}:feat/x{n}" for n in (5, 6)) if head_at else ""
+    assert out == ["merged=0", f"updated={updated}"]
+    assert error in done.stderr  # what gh said is still printed
+    for n in (5, 6):
+        assert calls.count(f"api repos/o/r/pulls/{n} --jq .head.sha") == reads
+        assert any(c.startswith(f"pr comment {n} ") for c in calls) == bool(head_at)
+        if warning:
+            assert f"::warning::PR {n}: {warning}" in done.stdout
+
+
+def _trial_note(sha: str = HEAD) -> str:
+    body = f"<!-- operon-gate-trial: {sha} -->"
+    return json.dumps([{"user": {"login": "github-actions[bot]"}, "body": body}])
+
+
+def _trial_sweep(tmp_path: Path, **fakes: str) -> tuple[list[str], list[str]]:
+    """One trial-mode sweep; return the PRs that got a note and the PRs that got the label."""
+    tmp_path.mkdir(exist_ok=True)
+    _, calls, _ = _run_delete_sweep(tmp_path, **{"FAKE_VERDICT": "ready", "AUTO_MERGE": "", **fakes})
+    assert not any(c.startswith("pr merge") for c in calls)
+    noted = [c.split()[2] for c in calls if c.startswith("pr comment")]
+    return noted, [c.split()[2] for c in calls if c.endswith("--add-label gate-would-merge")]
+
+
+# KAN-678: the trial note's reply, or the label call after it, can be lost.
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
+def test_a_later_sweep_adds_the_would_merge_label_that_a_lost_reply_left_off(tmp_path: Path) -> None:
+    labelled = '[{"name":"gate-would-merge"}]'
+    # The note was posted and its reply lost: no label yet.
+    assert _trial_sweep(tmp_path / "lost", FAKE_COMMENT_RC="1") == (["5", "6"], [])
+    # The next sweep sees the note, does not post it again and adds the label.
+    assert _trial_sweep(tmp_path / "next", FAKE_COMMENTS=_trial_note()) == ([], ["5", "6"])
+    assert _trial_sweep(tmp_path / "done", FAKE_COMMENTS=_trial_note(), FAKE_LABELS=labelled) == ([], [])
+    # A new head gets its note; a label already there is not added again.
+    assert _trial_sweep(tmp_path / "newhead", FAKE_LABELS=labelled) == (["5", "6"], [])
+    # With AUTO_MERGE on, the sweep merges and adds no trial label.
+    done, calls, _ = _run_delete_sweep(tmp_path, FAKE_VERDICT="ready", FAKE_COMMENTS=_trial_note())
+    assert len([c for c in calls if c.startswith("pr merge")]) == 2
+    assert not any(c.endswith("--add-label gate-would-merge") for c in calls), done.stdout
+
+
+# KAN-678: one dropped `gh workflow run` must not skip the other starts.
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the gate's bash steps")
+@pytest.mark.parametrize("failing", ["ci.yml", "security.yml", "red-test.yml", ""])
+def test_a_failed_start_does_not_skip_the_other_starts(tmp_path: Path, failing: str) -> None:
+    import os
+    import shutil
+
+    if not shutil.which("jq") or not shutil.which("bash"):
+        pytest.skip("needs bash and jq")
+    fake = tmp_path / "gh"
+    fake.write_text(
+        '#!/bin/sh\necho "$@" >> "$FAKE_GH_LOG"\n'
+        'case "$*" in\n'
+        '  "workflow run $FAILING "*"feat/x5"*) echo "HTTP 502" >&2; exit 1 ;;\n'
+        '  *actions/*) echo \'{"workflow_runs":[]}\' ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    log = tmp_path / "gh.log"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_GH_LOG": str(log),
+        "FAILING": failing or "none",
+        "REPO": "o/r",
+        "UPDATED": f"5:{HEAD}:{OLD}:feat/x5 6:{HEAD}:{OLD}:feat/x6",
+    }
+    script = _wf()["jobs"]["start-updated-checks"]["steps"][0]["run"]
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    starts = [c for c in log.read_text(encoding="utf-8").splitlines() if c.startswith("workflow run ")]
+    assert [(c.split()[2], c.split()[6]) for c in starts] == [
+        (workflow, f"feat/x{n}") for n in (5, 6) for workflow in ("ci.yml", "security.yml", "red-test.yml")
+    ]  # all six, each exactly once
+    assert done.returncode == (1 if failing else 0), done.stderr
+    warnings = [line for line in done.stdout.splitlines() if line.startswith("::warning::")]
+    assert warnings == ([f"::warning::PR 5: {failing} may not have started"] if failing else [])
 
 
 def test_sweep_checks_the_pause_again_before_each_merge_and_note() -> None:

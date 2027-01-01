@@ -149,7 +149,8 @@ def review_diff(diff: str) -> list[str]:
     path = "diff"
     spaced = _INHERIT_SPACED.casefold()
     tight = _INHERIT_TIGHT.casefold()
-    for line in diff.splitlines():
+    # Not splitlines(): it also breaks at marks such as U+2028 or a lone CR, which a diff keeps inside one line.
+    for line in diff.split("\n"):
         if line.startswith("+++ b/"):
             path = line[6:]
             continue

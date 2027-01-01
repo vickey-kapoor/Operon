@@ -2172,3 +2172,22 @@ def test_kan_685_a_half_written_character_spoils_only_its_own_label(tmp_path: Pa
     good = json.dumps({"task_id": "pass1", "predicted_label": 1}).encode()
     m.grader_output_path(tmp_path, "gpt-test").write_bytes(good + b"\n{\"task_id\": \"x\xe2")
     assert m.read_labels(tmp_path, "gpt-test") == {"pass1": 1}
+
+
+def test_kan_685_a_report_that_cannot_be_cleared_prints_its_costs_before_it_is_removed(
+        tmp_path: Path, monkeypatch, capsys) -> None:
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"benchmark": "another", "results": [{"cost_usd": 9}]}), encoding="utf-8")
+    full_disk(monkeypatch, lambda path, text: path.name.endswith(".json.tmp"))
+    for path in (report, other):
+        assert m.main(["grade", "--report", str(path), "--trajectories", str(traj), "--grader-dir",
+                       str(tmp_path / "none")]) == 2
+        assert not path.exists()
+        out = capsys.readouterr().out
+        if path == other:
+            assert out == ""
+        else:
+            kept = json.loads(out.splitlines()[-1])
+            assert [r["cost_usd"] for r in kept["results"]] == [0.25, 0.25] and kept["summary"]["cost_usd"] == 0.5
+    assert not list(tmp_path.glob(".*.tmp"))

@@ -69,6 +69,7 @@ from evals.bench_runner import (
     desktop_env,
     kill_until_gone,
     merge_usage,
+    print_saved,
     read_model_id,
     run_cost,
     run_in_group,
@@ -77,6 +78,8 @@ from evals.bench_runner import (
     run_suite,
     run_usage,
     run_usage_gaps,
+    shown_if_unsaved,
+    write_atomically,
 )
 from evals.failure_cause import (
     _CAUSE_BY_STOP_REASON,
@@ -964,10 +967,12 @@ class PublicReport:
         report = public_report(self._raw, rows, self._args, planned=len(self._numbers), suite_size=self._suite_size,
                                complete=complete, started_at=self._started_at,
                                finished_at=bench_runner.utc_text() if finished else None)
-        self.target.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.target.with_name(f".{self.target.name}.tmp")
-        partial.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-        os.replace(partial, self.target)
+        # KAN-685: the last save is the only one whose rows are printed if it fails; a poll is tried again.
+        said = (shown_if_unsaved(lambda: print_saved(report["results"], report["summary"])) if finished
+                else contextlib.nullcontext())
+        with said:
+            self.target.parent.mkdir(parents=True, exist_ok=True)
+            write_atomically(self.target, json.dumps(report, indent=1) + "\n")
         self._saved = state
         return report
 

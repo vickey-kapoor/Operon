@@ -19,6 +19,7 @@ Running costs real credits (agent model plus the grader model): it is started by
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -1177,7 +1178,13 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         if not isinstance(report, dict) or report.get("benchmark") != BENCHMARK:
             raise ValueError("it is not an Online-Mind2Web report")
         drop_grades(report)
-        write_atomically(report_path, json.dumps(report, indent=1))
+        try:
+            write_atomically(report_path, json.dumps(report, indent=1))
+        except OSError:  # KAN-685: the report is removed below, so its costs are printed first
+            with contextlib.suppress(Exception):  # a print problem must not stop the removal
+                print("the report could not be saved; what it held follows")
+                print_saved(report["results"], report["summary"])
+            raise
     except Exception as exc:
         report_path.unlink(missing_ok=True)
         print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",

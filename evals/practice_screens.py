@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from evals import grounding
-from evals.bench_runner import current_gemini_model, write_atomically
+from evals.bench_runner import current_gemini_model, shown_if_unsaved, write_atomically
 from operon.core.run_logging import ensure_console_tag, run_log_scope
 
 WIDTH, HEIGHT = 2560, 1440
@@ -250,11 +250,18 @@ async def run(args: argparse.Namespace, make_backend=None) -> int:
     picked = [s for s in samples(rows) if not args.only or s.id in args.only]
     save(done_so_far, None, complete=False)
     ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
-    with run_log_scope("practice-screens", folder):
-        results, stopped = await grounding.run_samples(
-            picked, _Screens(folder), make_backend, folder,
-            concurrency=args.concurrency, max_cost_usd=cap, on_result=progress)
-    summary = save(results, stopped, complete=True)
+
+    def show() -> None:
+        if done_so_far:
+            print(grounding.format_report(grounding.summarize(done_so_far)), flush=True)
+
+    # KAN-685: a failed save of a result, which ends the run, or of the last report prints the table once.
+    with shown_if_unsaved(show):
+        with run_log_scope("practice-screens", folder):
+            results, stopped = await grounding.run_samples(
+                picked, _Screens(folder), make_backend, folder,
+                concurrency=args.concurrency, max_cost_usd=cap, on_result=progress)
+        summary = save(results, stopped, complete=True)
     print()
     print(grounding.format_report(summary))
     if stopped:

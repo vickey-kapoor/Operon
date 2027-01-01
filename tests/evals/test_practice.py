@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import shlex
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -389,3 +391,41 @@ def test_the_screens_and_desktop_help_say_the_cap_can_be_passed(capsys) -> None:
         with pytest.raises(SystemExit):
             main(["run", "--help"])
         assert sentence in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("when", ['"complete": false', '"complete": true'])
+async def test_kan_685_a_screens_report_that_cannot_be_saved_prints_the_table_once(
+        tmp_path, monkeypatch, capsys, when: str) -> None:
+    def generate(folder):
+        (folder / "code.png").write_bytes(b"png")
+        return [{"id": t.id, "instruction": t.instruction, "image": "code.png", "bbox": [0, 0, 1, 1],
+                 "data_type": t.data_type, "screen": t.screen} for t in practice_screens.TARGETS]
+
+    async def run_sample(sample, image, make_backend, work_dir):
+        return grounding.SampleResult(
+            id=sample.id, set=sample.set, data_type=sample.data_type, source=sample.source,
+            instruction=sample.instruction, outcome="hit", x=0, y=0, bbox=[0, 0, 1, 1], distance_px=0.0,
+            image_width=1, image_height=1, seconds=0.0, cost_usd=0.1, input_tokens=1, output_tokens=1,
+            cache_read_tokens=None, cache_write_tokens=None, detail="")
+
+    real = Path.write_text
+
+    def full_disk(self, text, *args, **kwargs):
+        if self.name.endswith(".tmp") and when in text and '"samples": [\n' in text:
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    monkeypatch.setattr(practice_screens, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(practice_screens, "generate", generate)
+    monkeypatch.setattr(grounding, "run_sample", run_sample)
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    args = practice_screens.build_parser().parse_args(["run", "--out-dir", str(tmp_path / "out"), "--concurrency", "4"])
+    with pytest.raises(OSError, match="No space"):
+        await practice_screens.run(args, make_backend=SimpleNamespace())
+    out = capsys.readouterr().out
+    assert out.count("::error::the report could not be saved") == 1
+    title = grounding.format_report(grounding.summarize([])).splitlines()[0]
+    assert out.count(title) == 1 and "$0." in out.split("::error::")[1]
+    assert not list((tmp_path / "out").glob(".*.tmp"))

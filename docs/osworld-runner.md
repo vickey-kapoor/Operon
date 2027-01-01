@@ -105,7 +105,7 @@ and with hybrid and the done check.
   screen model keeps its own plan. Cell and label: `· running plan`.
 - `--planner <Claude model>` (workflow input `planner`, batch word `planner=<id>`) sets `OPERON_SUBTASK_PLANNER=on`
   and `OPERON_SUBTASK_PLANNER_MODEL`: a planner model gives the screen model one subtask at a time. The ids are
-  `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
+  `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
 
 The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
 `ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic

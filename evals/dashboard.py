@@ -76,6 +76,7 @@ from evals import scorecard as free_scorecard
 from evals.bench_runner import (
     _amount,
     _secret_text,
+    answered_summary,
     clean_lost,
     clean_prices,
     clean_timing,
@@ -946,6 +947,7 @@ def _usage_summary(total: dict | None, prices: object) -> dict:
                                    "calls_without_count")},
         "calls": row.get("requests"),
         **({"lost_calls": row["lost_calls"]} if "lost_calls" in row else {}),
+        **({"answered_by": total["answered_by"]} if total and "answered_by" in total else {}),
         "unpriced_models": sorted(m for m, b in total["by_model"].items() if b["unpriced_calls"]) if total else None,
         **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
            for group in ("by_model", "by_kind")},
@@ -957,6 +959,9 @@ def add_usage(report: dict, prices: object) -> None:
     """Sum the tasks' cleaned ``usage`` into the run's summary, with the report's prices. A report from before
     KAN-521, with no ``usage`` on any task, is left exactly as it was."""
     results = report["results"]
+    # KAN-708: recounted from the rows' cleaned usage below, never the report's own total.
+    report["summary"] = {k: v for k, v in report["summary"].items()
+                         if k not in ("answered_by", "tasks_with_other_model")}
     if not any("usage" in r for r in results):
         return
     report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
@@ -968,6 +973,7 @@ def add_usage(report: dict, prices: object) -> None:
     report["summary"] = {
         **{k: v for k, v in report["summary"].items() if k != "lost_calls"},
         **usage,
+        **answered_summary(results),
         "tasks_without_usage": sum(r["usage"] is None for r in results),
     }
 

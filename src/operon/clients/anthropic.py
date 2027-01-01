@@ -248,7 +248,9 @@ class AnthropicHttpClient:
                         if billed is None or billed.input_tokens is None or billed.output_tokens is None:
                             # The answer is used; what it cost is unknown, so it counts as lost.
                             note("no usage", "no usage", "ok", 200)
-                            billed = billed or ModelUsage(provider="anthropic", model=self.model, request_kind=request_kind)
+                            billed = billed or ModelUsage(
+                                provider="anthropic", model=self.model, request_kind=request_kind,
+                                answered_by=_answered_by(response_payload, self.model))
                         return response_payload
                 except httpx.TimeoutException as exc:
                     last_error = AnthropicClientError(
@@ -358,12 +360,25 @@ def _extract_text(response_payload: dict[str, Any]) -> str:
     return combined
 
 
+def _undated(model: str) -> str:
+    """The model id, lower-cased and without a snapshot date."""
+    return re.sub(r"-\d{8}$", "", model.strip().lower())
+
+
+def _answered_by(payload: dict[str, Any], model: str) -> dict[str, int] | None:
+    """``ModelUsage.answered_by`` for one reply to a request for ``model``: None when that model answered."""
+    answered = payload.get("model")
+    if not isinstance(answered, str) or not answered or _undated(answered) == _undated(model):
+        return None
+    return {_undated(answered): 1}
+
+
 def _priced_model(model: str) -> str:
     """The catalog id whose price ``model`` bills at. An id with no price, after dropping a snapshot date, counts at
     the dearest priced Claude model, so a spending limit never counts it as free."""
     name = model.strip().lower()
     cat = catalog()
-    for candidate in (name, re.sub(r"-\d{8}$", "", name)):
+    for candidate in (name, _undated(name)):
         if cat.price("anthropic", candidate, price_date()) is not None:
             return candidate
     logger.warning("no price for Claude model %r: it is counted at the dearest priced Claude model", model)
@@ -376,7 +391,7 @@ def _dearest(models: Iterable[str]) -> str:
 
 def _fallback_models(model: str) -> tuple[str, ...]:
     """The second model a pass-on request for ``model`` may also run and bill: the dearest it permits, or none."""
-    name = re.sub(r"-\d{8}$", "", model.strip().lower())
+    name = _undated(model)
     permitted = catalog().anthropic_fallbacks.get(name)
     if permitted is not None and not permitted:
         return ()
@@ -426,7 +441,7 @@ def _extract_usage(*, payload: dict[str, Any], model: str, request_kind: str) ->
     if counts["input_tokens"] is not None or counts["output_tokens"] is not None:
         total_tokens = (counts["input_tokens"] or 0) + (counts["output_tokens"] or 0)
     record = ModelUsage(provider="anthropic", model=model, request_kind=request_kind, total_tokens=total_tokens)
-    return record.model_copy(update={**counts, **costs})
+    return record.model_copy(update={**counts, **costs, "answered_by": _answered_by(payload, model)})
 
 
 def _as_int(value: Any) -> int | None:

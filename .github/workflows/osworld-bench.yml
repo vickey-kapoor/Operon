@@ -56,7 +56,7 @@ on:
         description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 16 to 27 times the default Gemini's per-token price, estimated from prices not measured)"
         type: choice
         default: ""
-        options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra, gpt-6-luna]
+        options: ["", claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra, gpt-6-luna]
       gemini_model:
         description: "Gemini model, used only when model is empty. Per million tokens in/out: 3.5 Flash-Lite $0.30/$2.50; 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
         type: choice
@@ -81,7 +81,7 @@ on:
         description: "Planner model over the screen model (KAN-516, empty = none). Spends Anthropic credits on top of the screen model and may be called up to 40 times a task; a model call already in flight can bill past the cost cap. No cost has been measured. Needs Vickey's cost OK"
         type: choice
         default: ""
-        options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5]
+        options: ["", claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5]
       done_proof:
         description: "OPERON_DONE_PROOF (KAN-541): a free check of the model's done. No extra model call of its own, but a done it sends back makes extra steps"
         type: choice
@@ -196,9 +196,9 @@ jobs:
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           case "$RUNNING_PLAN" in (on | off) ;; (*) echo "::error::running_plan must be on or off"; exit 1;; esac
-          case "$PLANNER" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5) ;; (*) echo "::error::planner must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2 or claude-haiku-5-5"; exit 1;; esac
+          case "$PLANNER" in ("" | claude-sonnet-5-6 | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5) ;; (*) echo "::error::planner must be empty, claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2 or claude-haiku-5-5"; exit 1;; esac
           if [ "$RUNNING_PLAN" = on ] && [ -n "$PLANNER" ]; then echo "::error::planner and running_plan cannot run together (KAN-516): leave planner empty or running_plan off"; exit 1; fi
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-6 | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
 

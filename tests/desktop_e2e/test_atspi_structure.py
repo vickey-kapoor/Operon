@@ -15,6 +15,8 @@ import time
 
 import pytest
 
+from .helpers import wait_until
+
 pytestmark = pytest.mark.desktop_container
 
 DRIVER = """\
@@ -112,8 +114,14 @@ def test_read_and_click_through_the_accessibility_tree(desktop):
         before = _display_text(snap["controls"])
         after_click = _read(container, digit["handle"])
         assert after_click["act"]["ok"], after_click["act"]
-        time.sleep(1.0)
-        after = _display_text(_read(container)["controls"])
+        after = before
+
+        def shows_seven() -> bool:
+            nonlocal after
+            after = _display_text(_read(container)["controls"])
+            return after != before and "7" in after
+
+        wait_until(shows_seven)
         assert after != before and "7" in after, (before, after)
     finally:
         subprocess.run(["docker", "exec", container, "pkill", "-x", "galculator"],

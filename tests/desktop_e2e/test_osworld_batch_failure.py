@@ -35,7 +35,7 @@ from operon.models.common import RunStatus
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
 
-from .helpers import sh
+from .helpers import WHEN_SHOWN_SOURCE, sh
 from .test_dialog_ok_capture import DockerExecTransport, docker_exec
 
 pytestmark = pytest.mark.desktop_container
@@ -44,7 +44,7 @@ READY_FILE = "/tmp/kan291_ready.json"
 TYPED_FILE = "/tmp/kan291_typed.txt"
 APP_PATTERN = "python3 /tmp/kan291_ap[p].py"  # the [p] keeps pkill from matching itself
 
-APP_SOURCE = '''\
+APP_SOURCE = WHEN_SHOWN_SOURCE + '''\
 import json
 import os
 import tkinter as tk
@@ -67,7 +67,6 @@ entry.bind("<KeyRelease>", write_typed)
 
 def ready():
     root.update_idletasks()
-    entry.focus_force()
     data = {"entry": [entry.winfo_rootx() + entry.winfo_width() // 2,
                       entry.winfo_rooty() + entry.winfo_height() // 2]}
     with open("/tmp/kan291_ready.json.tmp", "w") as handle:
@@ -76,7 +75,7 @@ def ready():
 
 
 root.update()
-root.after(1500, ready)  # after the window manager has placed the window
+when_shown(root, ready, focus=entry)
 root.mainloop()
 '''
 
@@ -164,8 +163,9 @@ def test_a_failed_osworld_batch_says_where_it_stopped(desktop, entry_point, tmp_
     typed = ""
     while time.monotonic() < deadline:
         proc = sh(desktop, f"cat {TYPED_FILE}")
-        if proc.returncode == 0 and proc.stdout.strip():
-            typed = proc.stdout
+        if proc.returncode == 0 and len(proc.stdout) >= 3:
+            time.sleep(0.3)  # a wrongly typed "xyz" would still show
+            typed = sh(desktop, f"cat {TYPED_FILE}").stdout
             break
         time.sleep(0.3)
     assert typed == "abc"  # "xyz" was never typed

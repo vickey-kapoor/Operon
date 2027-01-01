@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from operon.agent.loop import AgentLoop
-from operon.agent.policy.trust_gate import TrustGate
+from operon.agent.policy.trust_gate import TrustGate, make_trust_gate
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
@@ -64,6 +64,21 @@ async def _ask_yes_step(loop: AgentLoop, state: AgentState, execute: AsyncMock) 
         pytest.param(_says(ENTER, "Press Enter to pay $20"), _says(ENTER, "Press Enter to transfer"), id="enter-other-word"),
         pytest.param(_says(_type(), "Press Enter to pay $20"), _says(_type(), "Press Enter to transfer"), id="type-enter-other-word"),
         pytest.param(
+            _says(_click(200, 200), "Press it to pay $20"),
+            _says(_click(200, 200), "The yes to pay $20 is in. Press it to transfer"),
+            id="click-word-added",
+        ),
+        pytest.param(
+            _says(ENTER, "Press Enter to pay $20"),
+            _says(ENTER, "The yes to pay $20 is in. Press Enter to transfer"),
+            id="enter-word-added",
+        ),
+        pytest.param(
+            _says(_type(), "Press Enter to pay $20"),
+            _says(_type(), "The yes to pay $20 is in. Press Enter to transfer"),
+            id="type-enter-word-added",
+        ),
+        pytest.param(
             _says(_type(text="buy", press_enter=False), "Fill it in"), _says(_type(text="buy"), "Fill it in"), id="enter-added"
         ),
         pytest.param(
@@ -98,6 +113,11 @@ async def test_a_yes_does_not_cover_another_press(monkeypatch, first, second) ->
         pytest.param(_says(_click(200, 200), "Click Pay $20"), _says(_click(206, 195), "Click Pay $20"), id="a-few-pixels-off"),
         pytest.param(_says(_click(200, 200), "Click Pay $20"), _says(_click(200, 200), "As approved"), id="no-risk-word-now"),
         pytest.param(_says(ENTER, "Press Enter to pay $20"), _says(ENTER, "Enter, to pay $20"), id="enter"),
+        pytest.param(
+            _says(_click(200, 200), "Pay $20, then transfer"),
+            _says(_click(200, 200), "Transfer it: pay $20"),
+            id="same-words-other-order",
+        ),
         pytest.param(_says(_type(), "Press Enter to pay $20"), _says(_type(), "Press Enter to pay $20"), id="type-enter"),
     ],
 )
@@ -107,6 +127,27 @@ async def test_one_yes_still_runs_the_same_press_once(monkeypatch, first, second
     await _ask_yes_step(loop, state, execute)
 
     assert len(_ran(execute)) == 1 and state.status is not WAITING
+
+
+@pytest.mark.parametrize(
+    "again, runs",
+    [("Click the Pay now button to pay $20", 1), ("Click the Buy now button to pay $20", 0)],
+    ids=["same-words", "new-word"],
+)
+async def test_a_yes_to_the_screens_words_also_covers_the_reasons(monkeypatch, again, runs) -> None:
+    """With click text on, the screen is read for the question but not after the yes: one yes must be enough."""
+    first = _says(_click(200, 200), "Click the Pay now button to pay $20")
+    second = _says(_click(200, 200), again)
+    loop, execute, state = _build(monkeypatch, first, second, second)
+    loop._trust_gate = make_trust_gate()
+    loop._click_reader = object()
+    reads: list[str] = []
+    monkeypatch.setattr("operon.agent.loop.read_click_text", lambda *a, **k: reads.append("read") or "pay $20.00")
+
+    await _ask_yes_step(loop, state, execute)
+
+    assert reads == ["read"]
+    assert len(_ran(execute)) == runs and (state.status is WAITING) is (runs == 0)
 
 
 async def test_in_ask_mode_a_yes_covers_one_place(monkeypatch) -> None:

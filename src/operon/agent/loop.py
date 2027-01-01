@@ -5190,6 +5190,15 @@ class AgentLoop:
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
 
+    def _type_presses(self, leaf: AgentAction, words: str | None, reason: str) -> list[tuple[AgentAction, str]]:
+        """What a TYPE presses besides typing, each with the words it is judged by."""
+        presses: list[tuple[AgentAction, str]] = []
+        if words and leaf.x is not None and leaf.y is not None:
+            presses.append((AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y), words))
+        if reason and _presses_enter(leaf):
+            presses.append((AgentAction(action_type=ActionType.PRESS_KEY, key="Enter"), reason))
+        return presses
+
     def _judge_type_presses(
         self,
         result: TrustResult,
@@ -5206,12 +5215,7 @@ class AgentLoop:
         ``reason``, like an Enter key. The first verdict that is not ALLOW stands."""
         if result.verdict is not TrustVerdict.ALLOW or leaf.action_type is not ActionType.TYPE:
             return result
-        presses: list[tuple[AgentAction, str]] = []
-        if words and leaf.x is not None and leaf.y is not None:
-            presses.append((AgentAction(action_type=ActionType.CLICK, x=leaf.x, y=leaf.y), words))
-        if reason and _presses_enter(leaf):
-            presses.append((AgentAction(action_type=ActionType.PRESS_KEY, key="Enter"), reason))
-        for press, said in presses:
+        for press, said in self._type_presses(leaf, words, reason):
             pressed = self._trust_gate.evaluate(press, current_url=current_url, stated_reason=said, intent=intent)
             if pressed.verdict is not TrustVerdict.ALLOW:
                 return pressed
@@ -5219,34 +5223,51 @@ class AgentLoop:
 
     def _risk_words(
         self,
+        action: AgentAction,
         leaves: list[AgentAction],
         results: list[TrustResult],
         words: dict[int, str],
         reasons: dict[int, str],
         *,
+        click_text: str | None,
         current_url: str | None,
         intent: str,
     ) -> frozenset[str]:
-        """Digests of the words that made the gate flag each action whose own fields do not say what it presses
-        (KAN-663): a click or key that names no element, and what a TYPE presses, also when its text was flagged
-        first. What an action's fields do say is in its fingerprint already."""
-        found = set()
+        """Digests, by leaf, of every risk word in the texts the gate judges an action by when its own fields do not
+        say what it presses (KAN-663): a click or key that names no element (its stated reason and, for ``action``
+        itself, the screen text under it), and what a TYPE presses, also when its text was flagged first. The word
+        the gate reports for a press it does not allow is included, so a blocked page's host is held too. Other
+        actions are left out: what their fields say is in their fingerprint already."""
+        found: set[str] = set()
         for index, (leaf, result) in enumerate(zip(leaves, results)):
+            presses: list[tuple[AgentAction, str, str | None, TrustResult]]
             if leaf.action_type is ActionType.TYPE:
-                result = self._judge_type_presses(
-                    TrustResult(TrustVerdict.ALLOW), leaf, words.get(id(leaf)), reasons[id(leaf)],
-                    current_url=current_url, intent=intent,
-                )
-            elif not names_no_target(leaf):
+                presses = [
+                    (
+                        press,
+                        said,
+                        None,
+                        self._trust_gate.evaluate(press, current_url=current_url, stated_reason=said, intent=intent),
+                    )
+                    for press, said in self._type_presses(leaf, words.get(id(leaf)), reasons[id(leaf)])
+                ]
+            elif names_no_target(leaf):
+                presses = [(leaf, reasons[id(leaf)], click_text if leaf is action else None, result)]
+            else:
                 continue
-            if result.verdict is not TrustVerdict.ALLOW:
-                key = f"{index}|{result.verdict.value}|{result.matched}"
-                found.add(hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest())
+            for press, said, seen, pressed in presses:
+                held = set(self._trust_gate.risk_words(press, stated_reason=said, click_text=seen))
+                if pressed.verdict is not TrustVerdict.ALLOW:
+                    held.add(" ".join(pressed.matched.split()).lower())
+                found.update(
+                    hashlib.sha256(f"{index}|{word}".encode("utf-8", "surrogatepass")).hexdigest() for word in held
+                )
         return frozenset(found)
 
     def _drop_trust_yes_for_other_words(self, run_id: str, action: AgentAction, words: frozenset[str]) -> None:
-        """Take "trust" out of the yes stored for ``action`` when the gate now flags it for words the person
-        was not asked about (KAN-663). Yeses to other gates stay."""
+        """Take "trust" out of the yes stored for ``action`` when its texts now hold a risk word (``_risk_words``)
+        that they did not hold when the person was asked (KAN-663). Fewer words or another order keep the yes.
+        Yeses to other gates stay."""
         scratch = self._peek(run_id)
         key = self._approval_key(run_id, action)
         prior = scratch.approved_gate_action
@@ -5331,7 +5352,9 @@ class AgentLoop:
             )
             for leaf in leaves
         ]
-        words = self._risk_words(leaves, raw_results, said, reasons, current_url=current_url, intent=intent)
+        words = self._risk_words(
+            action, leaves, raw_results, said, reasons, click_text=click_text, current_url=current_url, intent=intent
+        )
         self._scratch(run_id).risk_words = words
         self._drop_trust_yes_for_other_words(run_id, action, words)
         fingerprint = self._approval_key(run_id, action)

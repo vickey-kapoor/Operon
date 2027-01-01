@@ -1,6 +1,6 @@
 """KAN-507: the paid benchmark workflows' money guards. A model key only on the steps that use it, a cost cap of 0
 (the runners read it as "no cap") refused in the free check, the per-task cap input, and task machines removed with
-their volumes.
+their volumes. KAN-623: a hand-started run's step limit is 1 to 200.
 
 Offline: the workflows are read as text and single check steps run in bash with fake inputs.
 """
@@ -49,6 +49,23 @@ CHECKS = {
     "webgames.yml": ("check-inputs", "Check the run settings", "MAX_RUN_COST_USD", _BROWSER),
     "grounding.yml": ("pin-commit", "Check the cost cap", "MAX_COST", {}),
 }
+# The same shape for the paid workflows whose check is not in CHECKS: only their step limit is run here.
+STEPS_ONLY_CHECKS = {
+    "osworld-v2-bench.yml": ("check", "Check the inputs", "MAX_COST", {**_VM, "MAX_TASK_COST": "2"}),
+    "osworld-full-bench.yml": ("check", "Check the inputs", "MAX_COST",
+                               {**_VM, "PART": "1/4", "MAX_MINUTES": "840", "EXACT_TASK": "off", "MACHINES": "1",
+                                "TASKS": ""}),
+}
+# workflow -> (the step limit's variable, whether empty is allowed: it then falls back to the default)
+STEP_LIMIT = {
+    "osworld-bench.yml": ("MAX_STEPS", True),
+    "osworld-v2-bench.yml": ("MAX_STEPS", True),
+    "waa-bench.yml": ("MAX_STEPS", True),
+    "osworld-full-bench.yml": ("MAX_STEPS", False),
+    "mind2web.yml": ("MIND2WEB_STEPS", False),
+    "webarena.yml": ("STEPS", False),
+    "webgames.yml": ("STEPS", False),
+}
 # workflow -> (the paid job, its run step), for the workflows with a per-task cap
 TASK_CAP = {
     "osworld-bench.yml": ("bench", "Run the tasks"),
@@ -70,7 +87,7 @@ def _step(file: str, job: str, name: str) -> dict:
 def _check(file: str, **env: str) -> subprocess.CompletedProcess[str]:
     if sys.platform == "win32" or not shutil.which("bash"):
         pytest.skip("needs bash")
-    job, step, _, good = CHECKS[file]
+    job, step, _, good = {**CHECKS, **STEPS_ONLY_CHECKS}[file]
     return subprocess.run(["bash", "-e", "-c", _step(file, job, step)["run"]],
                           env={"PATH": "/usr/bin:/bin", **good, **env}, cwd=ROOT, capture_output=True, text=True,
                           timeout=60, check=False)
@@ -188,6 +205,70 @@ def test_an_only_that_names_no_task_is_refused_for_free(tmp_path: Path, only: st
         assert "-fsSL" in args and args[args.index("--retry") + 1] == "3"
     else:
         assert not (tmp_path / "args").exists()
+
+
+def _steps_job(file: str) -> str:
+    return {**CHECKS, **STEPS_ONLY_CHECKS}[file][0]
+
+
+@pytest.mark.parametrize("file", STEP_LIMIT)
+@pytest.mark.parametrize("value", ["1", "50", "200"])
+def test_a_step_limit_from_1_to_200_is_taken(file: str, value: str) -> None:
+    var = STEP_LIMIT[file][0]
+    done = _check(file, **{{**CHECKS, **STEPS_ONLY_CHECKS}[file][2]: "3", var: value})
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("file", STEP_LIMIT)
+@pytest.mark.parametrize("value", ["0", "201", "99999", "30\nx", "x\n30", "30\n40", "-1", "1.5", ""])
+def test_a_step_limit_outside_1_to_200_is_refused_for_free(file: str, value: str) -> None:
+    var, empty_ok = STEP_LIMIT[file]
+    done = _check(file, **{{**CHECKS, **STEPS_ONLY_CHECKS}[file][2]: "3", var: value})
+    if value == "" and empty_ok:
+        assert done.returncode == 0, done.stdout + done.stderr
+        return
+    errors = [line for line in done.stdout.splitlines() if line.startswith("::error::")]
+    assert done.returncode != 0 and errors and "steps" in errors[0], (value, done.stdout, done.stderr)
+
+
+@pytest.mark.parametrize("file", STEP_LIMIT)
+def test_the_step_limit_is_checked_in_a_free_job_from_the_typed_input(file: str) -> None:
+    var = STEP_LIMIT[file][0]
+    name = "max_steps" if var == "MAX_STEPS" else "steps"
+    spec = _wf(file)["jobs"][_steps_job(file)]
+    assert "environment" not in spec and "secrets." not in json.dumps(spec)
+    step = _step(file, _steps_job(file), {**CHECKS, **STEPS_ONLY_CHECKS}[file][1])
+    assert {**spec.get("env", {}), **step.get("env", {})}[var] == f"${{{{ inputs.{name} }}}}"
+    assert "(1 to 200)" in _wf(file)[True]["workflow_dispatch"]["inputs"][name]["description"]
+
+
+def test_every_hand_started_paid_workflow_with_a_step_limit_is_checked_here() -> None:
+    found = set()
+    for path in [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]:
+        wf = _wf(path.name)
+        # PyYAML reads the `on:` key as True.
+        on = wf.get(True)
+        dispatch = on.get("workflow_dispatch") if isinstance(on, dict) else None
+        inputs = (dispatch or {}).get("inputs") or {}
+        environments = [job.get("environment") for job in wf["jobs"].values()]
+        paid = any((e.get("name") if isinstance(e, dict) else e) == "paid-runs" for e in environments)
+        if paid and {"steps", "max_steps"} & set(inputs):
+            found.add(path.name)
+    assert found == set(STEP_LIMIT)
+
+
+@pytest.mark.parametrize(("var", "value", "error"), [
+    ("LIMIT", "", None), ("LIMIT", "0", None), ("LIMIT", "52", None),
+    *[("LIMIT", v, "limit must be a number from 0 to 52") for v in ("53", "99\n5", "5\nx")],
+    ("ONLY", "maze", None),
+    ("ONLY", "maze\nX", "only must be a task id prefix"),
+])
+def test_the_webgames_limit_and_only_are_checked_as_whole_values(var: str, value: str, error: str | None) -> None:
+    done = _check("webgames.yml", **{"MAX_RUN_COST_USD": "2", var: value})
+    if error is None:
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        assert done.returncode != 0 and f"::error::{error}" in done.stdout, (value, done.stdout, done.stderr)
 
 
 def test_every_cleanup_removes_a_containers_volumes_too() -> None:

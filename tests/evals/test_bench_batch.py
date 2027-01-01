@@ -535,9 +535,9 @@ def test_the_webgames_numbers_match_the_runner_and_the_workflow() -> None:
         assert inputs["steps"]["default"] == str(webgames.DEFAULT_STEPS)
         assert float(inputs["max_cost_usd"]["default"]) == webgames.DEFAULT_CAP_USD
     script = _workflow("webgames.yml")["jobs"]["check-inputs"]["steps"][0]["run"]
-    pattern = re.search(r'"\$LIMIT" \| grep -Eq \'([^\']+)\'', script).group(1)
+    pattern = re.search(r'\[\[ "\$LIMIT" =~ (\S+) \]\]', script).group(1)
     assert re.match(pattern, str(webgames.SUITE_SIZE)) and not re.match(pattern, str(webgames.SUITE_SIZE + 1))
-    only = re.search(r'"\$ONLY" \| grep -Eq \'([^\']+)\'', script).group(1)
+    only = re.search(r'\[\[ "\$ONLY" =~ (\S+) \]\]', script).group(1)
     ids = [t["task_id"] for t in json.loads(webgames.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]]
     assert ids and all(re.match(only, i[:40]) and bench_batch._WEBGAMES_PREFIX.match(i[:40]) for i in ids)
 

@@ -189,3 +189,18 @@ async def test_aclose_waits_for_cleanup_runs_closes_even_when_one_fails(executor
         release.set()
         await shutdown
     assert closed == ["good"]
+
+
+@pytest.mark.asyncio
+async def test_a_proxy_that_never_closes_does_not_hold_shutdown(executor, monkeypatch):
+    """KAN-690: a client that stopped reading a large answer can hold the guard proxy's close for ever."""
+    from operon.executor import browser_native
+
+    release = asyncio.Event()
+    monkeypatch.setattr(browser_native, "_SHUTDOWN_STEP_LIMIT_S", 0.1)
+    executor._guard_proxy = MagicMock(aclose=release.wait)
+    try:
+        await asyncio.wait_for(executor.aclose(), timeout=5)
+    finally:
+        release.set()
+        await asyncio.gather(*executor._shutdown_tasks)

@@ -29,6 +29,7 @@ from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
 from operon.api.run_export import EXPORT_WITHHELD
 from operon.api.runtime import loops as runtime_loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.core.addresses import browser_url_refusal
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
@@ -435,6 +436,9 @@ async def add_schedule(body: ScheduleRequest) -> dict[str, Any]:
         body.environment, body.max_cost_usd, body.model, body.abilities, body.permission_mode)
     if refused is None and body.start_url and not is_web_url(body.start_url):
         refused = web_url_refusal(body.start_url, "start_url")
+    # KAN-690: a browser task whose page would be refused when it starts is refused now, while the person is here.
+    if refused is None and body.start_url and body.environment == "browser":
+        refused = await browser_url_refusal(body.start_url, "start_url")
     if refused:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=mask_for_api(refused))
     asked = body.model_dump()

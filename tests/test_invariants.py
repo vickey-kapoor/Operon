@@ -223,7 +223,12 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
-# A. NAVIGATE is guarded (KAN-191, #359): a model-supplied URL must pass is_web_url before goto.
+# A. NAVIGATE is guarded (KAN-191, #359): a model-supplied URL must pass is_web_url before goto, and the
+# private-address check too (KAN-690).
+# The one exception to the second: the sign-in window the person opens for themselves, on their own address.
+GOTO_WITHOUT_ADDRESS_CHECK = {("operon/browser_profile_command.py", "_open")}
+
+
 def _goto_sites_and_violations(source: str, rel: str) -> tuple[list[str], list[str]]:
     sites: list[str] = []
     violations: list[str] = []
@@ -232,15 +237,17 @@ def _goto_sites_and_violations(source: str, rel: str) -> tuple[list[str], list[s
         gotos = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "goto"]
         if not gotos:
             continue
-        guarded = any(_call_name(c) == "is_web_url" for c in calls)
+        required = ["is_web_url"]
+        if (rel, fn.name) not in GOTO_WITHOUT_ADDRESS_CHECK:
+            required.append("browser_url_refusal")
+        missing = [name for name in required if not any(_call_name(c) == name for c in calls)]
         for c in gotos:
             sites.append(f"{rel}:{c.lineno} {fn.name}")
-            if not guarded:
-                violations.append(f"{rel}:{c.lineno} {fn.name}() calls .goto() without is_web_url")
+            violations += [f"{rel}:{c.lineno} {fn.name}() calls .goto() without {name}" for name in missing]
     return sites, violations
 
 
-def test_goto_is_guarded_by_is_web_url() -> None:
+def test_goto_is_guarded() -> None:
     sites: list[str] = []
     violations: list[str] = []
     for path in sorted((SRC / "operon").rglob("*.py")):
@@ -253,8 +260,17 @@ def test_goto_is_guarded_by_is_web_url() -> None:
 
 def test_goto_guard_detects_violations() -> None:
     bad = "async def f(page, u):\n    await page.goto(u)\n"
-    ok = "async def f(page, u):\n    if not is_web_url(u):\n        return\n    await page.goto(u)\n"
-    assert len(_goto_sites_and_violations(bad, "bad.py")[1]) == 1
+    web_only = "async def _open(page, u):\n    if not is_web_url(u):\n        return\n    await page.goto(u)\n"
+    ok = (
+        "async def f(page, u):\n    if not is_web_url(u) or await browser_url_refusal(u):\n        return\n"
+        "    await page.goto(u)\n"
+    )
+    assert len(_goto_sites_and_violations(bad, "bad.py")[1]) == 2
+    assert len(_goto_sites_and_violations(web_only, "other.py")[1]) == 1
+    assert _goto_sites_and_violations(web_only, "operon/browser_profile_command.py")[1] == []
+    # Only that function is excused, and only from the address check.
+    assert len(_goto_sites_and_violations(bad.replace(" f(", " _open("), "operon/browser_profile_command.py")[1]) == 1
+    assert len(_goto_sites_and_violations(bad, "operon/browser_profile_command.py")[1]) == 2
     assert _goto_sites_and_violations(ok, "ok.py")[1] == []
 
 

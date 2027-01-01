@@ -14,6 +14,7 @@ from operon import cli
 from operon.api import frontdoor, scheduler, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
+from operon.core import addresses
 from operon.core.runtime import current_runtime
 from operon.models import task_model
 from operon.models.common import RunStatus, RunTaskRequest
@@ -302,6 +303,35 @@ async def test_add_list_and_remove_over_http(monkeypatch) -> None:
         path = f"/app/api/schedules/{added.json()['id']}"
         assert (await client.delete(path)).status_code == 200
         assert (await client.delete(path)).status_code == 404
+
+
+@pytest.mark.parametrize(("start_url", "environment", "allowed", "status"), [
+    ("http://intranet.example/", "browser", None, 400),
+    ("http://127.0.0.1:8000/", "browser", None, 400),
+    ("http://intranet.example/", "browser", "true", 201),
+    ("http://intranet.example/", "desktop", None, 201),
+    ("http://nosuch.example/", "browser", None, 201),  # left to the guard proxy when the task runs
+])
+async def test_a_browser_task_for_a_private_page_is_refused_when_it_is_scheduled(
+    monkeypatch, start_url, environment, allowed, status
+) -> None:
+    async def resolve(host: str, port: int) -> list[str]:
+        if host != "intranet.example":
+            raise OSError("no such name")
+        return ["10.1.2.3"]
+
+    monkeypatch.setattr(addresses, "resolve", resolve)
+    monkeypatch.delenv("OPERON_BROWSER_ALLOW_PRIVATE", raising=False)
+    if allowed:
+        monkeypatch.setenv("OPERON_BROWSER_ALLOW_PRIVATE", allowed)
+    body = {"intent": "Save the form", "at": "2999-01-04 08:00", "start_url": start_url, "environment": environment}
+    async with _client() as client:
+        answer = await client.post("/app/api/schedules", json=body)
+        listed = (await client.get("/app/api/schedules")).json()["schedules"]
+    assert answer.status_code == status, answer.text
+    assert len(listed) == (1 if status == 201 else 0)
+    if status == 400:
+        assert "start_url blocked" in answer.text and "OPERON_BROWSER_ALLOW_PRIVATE" in answer.text
 
 
 def _cli_against_the_app(monkeypatch) -> None:

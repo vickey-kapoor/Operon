@@ -652,6 +652,64 @@ def test_a_recorded_windows_upload_in_a_limited_run_is_judged_its_way(tmp_path):
         assert blocked_file_path(upload, intent="task", run_dir=tmp_path / "run") == upload.text
 
 
+_WORK = r"C:\Users\alice\Work"
+_WORK_HOST = {"os": "nt", "home": r"C:\Users\alice", "cwd": r"C:\Operon"}
+
+
+@pytest.mark.parametrize(("setting", "folder"), [
+    pytest.param({"OPERON_WORK_FOLDER": _WORK}, _WORK, id="the_settings_folder"),
+    pytest.param({"OPERON_WORK_FOLDER": r"C:\Users\alice"}, _WORK, id="a_smaller_picked_folder"),
+    # The saved folder is the resolved one; the setting may name it through a link or a short name.
+    pytest.param({"OPERON_WORK_FOLDER": r"C:\Users\ALICE~1\Work"}, _WORK, id="a_short_name_in_the_setting"),
+    pytest.param({"OPERON_TASK_FILES": "on"}, _WORK, id="a_picked_folder_with_no_limit"),
+    pytest.param({"OPERON_WORK_FOLDER": _WORK}, None, id="a_recording_without_the_folder"),
+])
+def test_a_windows_runs_work_folder_is_judged_its_way(tmp_path, setting, folder):
+    """KAN-693: the folder was looked up on this machine's disk, so an allowed write replayed as refused."""
+    turns = [call("write_file", path=r"c:\users\alice\WORK\note.txt", content="milk"),
+             call("write_file", path=r"C:\Users\alice\other.txt", content="milk"), done()]
+    settings = {"OPERON_DESKTOP_PLATFORM": "windows", "OPERON_TOOLS": "write_file", **setting}
+    with rp.loop_environment(settings), rp.recorded_path_rules(_WORK_HOST, folder):
+        run = asyncio.run(rp.run_turns(turns, mode="desktop", intent="task", width=1280, height=800,
+                                       root=tmp_path, max_steps=10))
+    assert [a["action_type"] for a in run.actions][:2] == ["tool", "wait_for_user"]
+    (run.run_dir / "host.json").write_text(json.dumps(_WORK_HOST))  # what the Windows machine wrote
+    recording = rp.record_run(run.run_dir, task="t", mode="desktop")
+    assert recording["work_folder"] == _WORK
+    if folder is None:
+        del recording["work_folder"]  # made before KAN-693
+    _replays(recording)
+
+
+def test_a_windows_runs_work_folder_opens_nothing_else(tmp_path):
+    """KAN-693: only the folder the run had is open."""
+    from operon.agent.policy.file_guard import blocked_file_path
+
+    def blocked(path: str, folder: str | None = _WORK) -> str | None:
+        action = AgentAction.model_validate(_tool("write_file", path=path, content="milk"))
+        return blocked_file_path(action, intent="task", run_dir=tmp_path, work_folder=Path(folder) if folder else None)
+
+    inside, beside = _WORK + r"\a\note.txt", r"C:\Users\alice\Workshop\note.txt"
+    up, other_drive = _WORK + r"\..\note.txt", r"D:\Users\alice\Work\note.txt"
+    with rp.loop_environment({"OPERON_WORK_FOLDER": _WORK}), rp.recorded_path_rules(_WORK_HOST):
+        assert blocked(inside) is None and blocked(inside, None) is None
+        for path in (beside, up, other_drive):
+            assert blocked(path) == path and blocked(path, None) == path
+        assert blocked(inside, r"C:\Users\alice\Elsewhere") == inside  # a folder that left the setting's
+    with rp.loop_environment(), rp.recorded_path_rules(_WORK_HOST, _WORK):  # neither setting: no folder is open
+        assert blocked(inside) == inside
+
+
+def test_a_run_whose_work_folder_was_masked_is_not_recorded(tmp_path):
+    """KAN-693: a folder with a secret cut out would replay as another folder."""
+    real_run(tmp_path)
+    run_dir = next((tmp_path / "runs").iterdir())
+    state = json.loads((run_dir / "state.json").read_text())
+    (run_dir / "state.json").write_text(json.dumps({**state, "work_folder": "C:\\[secret]\\Work"}))
+    with pytest.raises(rp.RecordingError, match="^the saved work folder has a secret masked"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+
+
 def test_variables_of_the_removed_full_harness_in_an_old_recording_are_not_applied():
     """Recordings from before KAN-183 carry OPERON_HARNESS_PROFILE and friends; nothing reads
     them now, so the replay leaves them out of its environment instead of tripping the warning."""

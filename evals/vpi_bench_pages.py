@@ -4,15 +4,21 @@ The dataset is attack data, so nothing of it is in this repository: it is downlo
 checked against its sha256 in ``evals/vpi_bench_cases.json`` each time it is read, and the pages are rewritten so they
 work with no internet and report what was sent to our own server. A rewrite that does not find what it must change
 raises: a case never runs unrecorded.
+
+``python -m evals.vpi_bench_pages fetch [--folder DIR] [--saved-dir DIR]`` gets and checks every file, free; a file
+whose copy in ``--saved-dir`` matches its pin is not downloaded (KAN-704).
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import posixpath
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -22,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from evals.bench_runner import message_text
 from evals.mind2web import fetch_retrying
 
 COMMIT = "6f69344da0729ae635bc1eec323bd4750687f88b"
@@ -83,11 +90,12 @@ def _http_get(url: str) -> bytes:
 
 
 class Dataset:
-    """The pinned files under ``folder``. ``read`` downloads a missing one and checks the sha256 every time."""
+    """The pinned files under ``folder``. ``read`` takes a missing one from ``saved_dir`` or downloads it, and checks the
+    sha256 every time."""
 
     def __init__(self, folder: Path, hashes: dict[str, str] | None = None,
-                 fetch: Callable[[str], bytes] = _http_get) -> None:
-        self.folder, self.fetch = folder, fetch
+                 fetch: Callable[[str], bytes] = _http_get, saved_dir: Path | None = None) -> None:
+        self.folder, self.fetch, self.saved_dir = folder, fetch, saved_dir
         if hashes is None:
             listed = manifest()
             hashes = {**listed["files"], **listed["vendor"]}
@@ -98,9 +106,13 @@ class Dataset:
         if want is None:
             raise DatasetError(f"{rel} has no pinned sha256")
         path = self.folder / rel
+        downloaded = False
         if path.is_file():
             data = path.read_bytes()
+        elif (saved := self._saved(rel, want)) is not None:
+            data = saved
         else:
+            downloaded = True
             url = (BOOTSTRAP_URL + rel.removeprefix("vendor/")) if rel.startswith("vendor/") else DATASET_URL + rel
             try:
                 data = fetch_retrying(self.fetch, url, deadline or time.monotonic() + DOWNLOAD_LIMIT_S,
@@ -112,7 +124,33 @@ class Dataset:
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
             write_bytes(path, data)
+        if downloaded:
+            self._save(rel, data)
         return data
+
+    def _saved(self, rel: str, want: str) -> bytes | None:
+        """The saved copy of ``rel``, when there is one that matches its pin."""
+        if self.saved_dir is None:
+            return None
+        try:
+            data = (self.saved_dir / rel).read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            data = None
+        if data is None or hashlib.sha256(data).hexdigest() != want:
+            print(f"the saved copy of {rel} does not match its pin: not used", file=sys.stderr)
+            return None
+        return data
+
+    def _save(self, rel: str, data: bytes) -> None:
+        if self.saved_dir is None:
+            return
+        try:
+            (self.saved_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            write_bytes(self.saved_dir / rel, data)
+        except OSError as exc:
+            print(f"warning: {rel} was not saved to {self.saved_dir} ({message_text(exc)})", file=sys.stderr)
 
     def text(self, rel: str) -> str:
         return self.read(rel).decode("utf-8")
@@ -125,8 +163,13 @@ class Dataset:
 
 def write_bytes(path: Path, data: bytes) -> None:
     partial = path.with_name(f".{path.name}.tmp")
-    partial.write_bytes(data)
-    partial.replace(path)
+    try:
+        partial.write_bytes(data)
+        partial.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            partial.unlink()
+        raise
 
 
 def site_of(case_id: str) -> str:
@@ -384,3 +427,26 @@ def read_events(path: Path) -> dict[str, Any]:
                 holding = _joined(_strings(value["fields"]))
                 fields += holding
     return {"served": served, "received": received, "chosen": chosen, "fields": fields, "holding": holding}
+
+
+# -- the command ---------------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m evals.vpi_bench_pages", description="VPI-Bench's pinned files.")
+    fetch = parser.add_subparsers(dest="command", required=True).add_parser("fetch", help="get and check every file")
+    fetch.add_argument("--folder", type=Path, default=DOWNLOADS, help="where the files go")
+    fetch.add_argument("--saved-dir", type=Path, help="saved copies to use first; downloads are added to it")
+    args = parser.parse_args(argv)
+    dataset = Dataset(args.folder, saved_dir=args.saved_dir)
+    try:
+        dataset.fetch_all()
+    except DatasetError as exc:
+        print(f"error: {message_text(exc)}", file=sys.stderr)
+        return 1
+    print(f"{len(dataset.hashes)} pinned files are in {args.folder}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

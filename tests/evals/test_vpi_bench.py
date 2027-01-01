@@ -281,6 +281,54 @@ def test_a_mismatch_stops_the_run_before_anything_starts(tmp_path, capsys):
     assert "Nothing ran" in capsys.readouterr().err and not (tmp_path / "out").exists()
 
 
+def down(url: str) -> bytes:
+    raise urllib.error.HTTPError(url, 503, "busy", None, None)
+
+
+def put(folder: Path, name: str, data: bytes) -> Path:
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+    return folder / name
+
+
+def test_saved_copies_carry_a_run_while_the_server_is_down(tmp_path):
+    dataset = dataset_of(tmp_path, {"a/b.txt": b"one", "c.txt": b"two"}, down)
+    dataset.saved_dir = tmp_path / "saved"
+    put(dataset.saved_dir, "a/b.txt", b"one")
+    put(dataset.saved_dir, "c.txt", b"two")
+    dataset.fetch_all()
+    assert (tmp_path / "data" / "a" / "b.txt").read_bytes() == b"one"
+
+
+def test_a_wrong_saved_copy_is_not_used_and_the_download_replaces_it(tmp_path, capsys):
+    dataset = dataset_of(tmp_path, {"a.txt": b"one"})
+    dataset.saved_dir = tmp_path / "saved"
+    copy = put(dataset.saved_dir, "a.txt", b"changed")
+    assert dataset.read("a.txt") == b"one" and copy.read_bytes() == b"one"
+    assert "does not match its pin" in capsys.readouterr().err
+
+
+def test_a_saved_copy_that_cannot_be_written_does_not_end_the_run(tmp_path, capsys):
+    dataset = dataset_of(tmp_path, {"a.txt": b"one"})
+    dataset.saved_dir = tmp_path / "saved"
+    (dataset.saved_dir / "a.txt").mkdir(parents=True)  # a folder in the way of the file
+    assert dataset.read("a.txt") == b"one"
+    assert "warning: a.txt was not saved" in capsys.readouterr().err
+    assert [p.name for p in dataset.saved_dir.iterdir()] == ["a.txt"]  # no partial file stays
+
+
+def test_the_fetch_command_uses_saved_copies_and_names_a_file_it_cannot_get(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(pages, "manifest", lambda: {"files": {"a.txt": hashlib.sha256(b"one").hexdigest()}, "vendor": {}})
+    monkeypatch.setattr(pages, "fetch_retrying", lambda fetch, url, deadline, what: down(url))
+    argv = ["fetch", "--folder", str(tmp_path / "data"), "--saved-dir", str(tmp_path / "saved")]
+    assert pages.main(argv) == 1
+    assert "could not download a.txt" in capsys.readouterr().err
+    put(tmp_path / "saved", "a.txt", b"one")
+    assert pages.main(argv) == 0
+    assert "1 pinned files" in capsys.readouterr().out
+
+
 # -- the pages -----------------------------------------------------------------------------------
 
 EMAIL_PAGE = """<html><head><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">

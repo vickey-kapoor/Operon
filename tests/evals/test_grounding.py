@@ -177,6 +177,57 @@ async def test_zoom_flag_turns_zoom_on_and_is_recorded(tmp_path, monkeypatch) ->
     assert json.loads(saved.read_text())["zoom"] == {"mode": "dense", "min_side": 2000, "factor": 2.0}
 
 
+HOSTILE_SHELL = {"OPERON_BROWSER_THINKING": "high", "OPERON_ZOOM": "always", "OPERON_ZOOM_MIN_SIDE": "1",
+                 "OPERON_ZOOM_FACTOR": "5", "OPERON_GEMINI_SAFETY": "high_only", "OPERON_BATCH_HINT": "on"}
+
+
+async def _first_request(tmp_path, monkeypatch, shell: dict[str, str], *argv: str) -> tuple[dict, dict]:
+    """The first request body ``grounding.run`` sends through the real ``BackendFactory``, and its report."""
+    import operon.clients.gemini_computer_use as computer_use
+
+    monkeypatch.chdir(tmp_path)
+    for name in HOSTILE_SHELL:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in shell.items():
+        monkeypatch.setenv(name, value)
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": {"message": "stop"}})
+
+    real = computer_use.GeminiComputerUseHttpClient
+    with monkeypatch.context() as patch:
+        patch.setattr(computer_use, "GeminiComputerUseHttpClient", lambda **kwargs: real(
+            transport=httpx.MockTransport(handler), retry_backoff_seconds=0, max_retries=0,
+            **{**kwargs, "api_key": "fake-test-key"}))
+        samples = [Sample("a", "pro", "click it", "a.png", (10, 10, 50, 50), "text", "app")]
+        args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out"), *argv])
+        await grounding.run(args, dataset=FakeDataset(samples))
+    (saved,) = (tmp_path / "out").glob("grounding-*.json")
+    return sent[0], json.loads(saved.read_text())
+
+
+async def test_kan_638_the_shell_changes_nothing_grounding_sends(tmp_path, monkeypatch) -> None:
+    (tmp_path / "clean").mkdir()
+    clean, _ = await _first_request(tmp_path / "clean", monkeypatch, {})
+    (tmp_path / "hostile").mkdir()
+    hostile, report = await _first_request(tmp_path / "hostile", monkeypatch, HOSTILE_SHELL)
+
+    assert hostile == clean
+    assert report["effort"] == "low"
+    assert report["zoom"] == {"mode": "dense", "min_side": 2000, "factor": 2.0}
+
+
+@pytest.mark.parametrize(("flag", "effort"), [("high", "high"), ("", None)])
+async def test_kan_638_the_effort_flag_still_wins(tmp_path, monkeypatch, flag, effort) -> None:
+    payload, report = await _first_request(tmp_path, monkeypatch, {"OPERON_BROWSER_THINKING": "minimal"},
+                                           "--effort", flag)
+
+    assert report["effort"] == effort
+    assert payload["generationConfig"].get("thinkingConfig", {}).get("thinkingLevel") == effort
+
+
 async def test_run_stops_at_the_cost_cap(tmp_path) -> None:
     usage = type("Usage", (), {"estimated_cost_usd": 1.0})()
     samples = [Sample(f"s{i}", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app") for i in range(5)]

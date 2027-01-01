@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -162,11 +163,29 @@ def test_http_get_uses_the_hosts_guarded_fetch(vm, monkeypatch):
     assert out.ok and seen == [{"url": "http://example.com"}] and vm.commands == []
 
 
+# The command names its parent (the VM script) in a file, then waits to be stopped.
+_WAITING = "echo $PPID > started.tmp && mv started.tmp started; sleep 20"
+
+
+async def _wait_until_running(vm) -> None:
+    """Until the command was sent and, on Linux, the VM script can take a SIGTERM (it registers after bash starts)."""
+    async with asyncio.timeout(10):
+        while not vm.commands:
+            await asyncio.sleep(0.02)
+        if sys.platform == "linux":
+            started = vm.home / "started"
+            while not started.exists():
+                await asyncio.sleep(0.02)
+            status = Path(f"/proc/{int(started.read_text())}/status")
+            while not int(status.read_text().split("SigCgt:")[1].split()[0], 16) & (1 << (signal.SIGTERM - 1)):
+                await asyncio.sleep(0.02)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the kill script reads /proc; it only runs inside the Linux VM")
 def test_stop_kills_the_vm_command(vm):
     async def scenario():
-        task = asyncio.create_task(vm.runner.run("run_shell", {"command": "sleep 20", "timeout_seconds": 30}, "r1"))
-        await asyncio.sleep(1.0)
+        task = asyncio.create_task(vm.runner.run("run_shell", {"command": _WAITING, "timeout_seconds": 30}, "r1"))
+        await _wait_until_running(vm)
         killed = await vm.runner.kill_running("r1")
         return killed, await asyncio.wait_for(task, 10)
 
@@ -219,8 +238,8 @@ def test_batch_with_a_tool_and_a_click_runs_both_on_the_vm(vm):
 
 def test_cancelled_run_shell_sends_the_vm_a_kill(vm):
     async def scenario():
-        task = asyncio.create_task(vm.runner.run("run_shell", {"command": "sleep 20", "timeout_seconds": 30}, "r1"))
-        await asyncio.sleep(1.0)
+        task = asyncio.create_task(vm.runner.run("run_shell", {"command": _WAITING, "timeout_seconds": 30}, "r1"))
+        await _wait_until_running(vm)
         before = len(vm.commands)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

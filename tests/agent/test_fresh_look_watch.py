@@ -192,7 +192,7 @@ async def test_a_stuck_earlier_look_is_recorded_with_no_time(tmp_path, monkeypat
 async def test_an_approved_action_is_not_checked_or_recorded(tmp_path, monkeypatch) -> None:
     peek, _ = _popup_peek(tmp_path)
     loop, ctx, execute, _ = _watch(tmp_path, monkeypatch, peek=peek)
-    loop._scratch("r1").approved_gate_action = (loop._gate_fingerprint(CLICK), frozenset({"coordinate_thrash"}))
+    loop._scratch("r1").approved_gate_action = (loop._approval_key("r1", CLICK), frozenset({"coordinate_thrash"}))
     await _run(loop, ctx)
     peek.assert_not_awaited()
     execute.assert_awaited_once()

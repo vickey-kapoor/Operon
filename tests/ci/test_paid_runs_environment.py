@@ -524,24 +524,76 @@ def test_the_grader_is_kept_as_a_saved_copy() -> None:
     assert restore["with"]["key"].endswith(mind2web.GRADER_COMMIT) and "restore-keys" not in restore["with"]
 
 
+# The setting that turns a setup step's own cache off, for the actions that have one on by default.
+_CACHE_SWITCH = {
+    "setup-uv": "enable-cache",
+    "setup-node": "package-manager-cache",
+    "setup-buildx-action": "cache-binary",
+}
+
+
 def _unpacks_a_cache(step: dict) -> bool:
-    action = str(step.get("uses", "")).split("@")[0]
-    if action.startswith("actions/cache"):
+    action = str(step.get("uses", "")).split("@")[0].lower()
+    settings = step.get("with") or {}
+    if action.startswith("actions/cache") or settings.get("cache-from"):
         return True
-    if not action.split("/")[-1].startswith("setup-"):
+    name = action.split("/")[-1]
+    if not name.startswith("setup-"):
         return False
-    settings = step.get("with", {})
-    off = settings.get("enable-cache") is False or settings.get("package-manager-cache") is False
-    return not off or "cache" in settings
+    if name == "setup-buildx-action" and not settings.get("version"):
+        return False  # it then uses the runner's own buildx and fetches nothing (log of job 164479240630)
+    # An unknown setup step counts as unpacking one, until someone checks it and adds it above.
+    switch = _CACHE_SWITCH.get(name)
+    return switch is None or settings.get(switch) is not False or "cache" in settings
 
 
-def test_no_mind2web_job_with_a_key_unpacks_a_cache() -> None:
-    # KAN-542, review of #870. Only mind2web.yml: other workflows' keyed jobs are not covered by this guard.
-    jobs = _workflows()["mind2web.yml"]["jobs"]
-    keyed = {name: job for name, job in jobs.items() if "secrets." in json.dumps(job)}
-    assert {"check-grader", "run", "grade"} <= set(keyed)
-    assert [(name, s["uses"]) for name, job in keyed.items() for s in job["steps"] if _unpacks_a_cache(s)] == []
-    assert _unpacks_a_cache({"uses": "actions/cache/restore@x"}) and _unpacks_a_cache({"uses": "astral-sh/setup-uv@x"})
+def _holds_a_secret(workflow: dict, job: dict) -> bool:
+    # Any secret, not only a model key. A read at workflow level reaches every job.
+    top_level = {key: value for key, value in workflow.items() if key != "jobs"}
+    text = json.dumps([top_level, job], default=str)
+    return bool(re.search(r"\bsecrets\s*[.\[)]", text, re.IGNORECASE)) or job.get("secrets") == "inherit"
+
+
+def test_no_job_with_a_key_unpacks_a_cache() -> None:
+    # KAN-542 (review of #870) for mind2web.yml, KAN-683 for every workflow.
+    workflows = _workflows()
+    keyed = {
+        (file, name): job
+        for file, workflow in workflows.items()
+        for name, job in workflow["jobs"].items()
+        if _holds_a_secret(workflow, job)
+    }
+    assert {("mind2web.yml", "grade"), ("osworld-full-bench.yml", "split"), ("vpi-bench.yml", "run")} <= set(keyed)
+    found = [(*where, step["uses"]) for where, job in keyed.items() for step in job.get("steps", []) if _unpacks_a_cache(step)]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("uses", "settings", "unpacks"),
+    [
+        ("actions/cache/restore@x", {}, True),
+        ("astral-sh/setup-uv@x", None, True),
+        ("astral-sh/setup-uv@x", {"enable-cache": "auto"}, True),
+        ("astral-sh/setup-uv@x", {"package-manager-cache": False}, True),
+        ("astral-sh/setup-uv@x", {"enable-cache": False}, False),
+        ("actions/setup-node@x", {"package-manager-cache": False}, False),
+        ("actions/setup-node@x", {"package-manager-cache": False, "cache": "npm"}, True),
+        ("docker/setup-buildx-action@x", {}, False),
+        ("docker/setup-buildx-action@x", {"version": "latest"}, True),
+        ("docker/setup-buildx-action@x", {"version": "latest", "cache-binary": False}, False),
+        ("docker/build-push-action@x", {"cache-from": "type=gha"}, True),
+        ("docker/build-push-action@x", {"push": False}, False),
+        ("actions/checkout@x", {}, False),
+    ],
+)
+def test_the_cache_guard_knows_a_step_that_unpacks_one(uses: str, settings: dict | None, unpacks: bool) -> None:
+    assert _unpacks_a_cache({"uses": uses, "with": settings}) is unpacks
+
+
+@pytest.mark.parametrize("read", ["${{ secrets.A_KEY }}", "${{ secrets['A_KEY'] }}", "${{ toJSON(secrets) }}"])
+def test_the_cache_guard_knows_a_job_that_holds_a_secret(read: str) -> None:
+    assert _holds_a_secret({}, {"env": {"A": read}}) and _holds_a_secret({"env": {"A": read}}, {})
+    assert _holds_a_secret({}, {"secrets": "inherit"}) and not _holds_a_secret({}, {"env": {"A": "${{ github.token }}"}})
 
 
 def test_the_saved_grader_copy_is_restored_with_a_short_limit() -> None:

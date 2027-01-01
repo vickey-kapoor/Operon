@@ -42,9 +42,11 @@ def server(chromium):
                 return
             body = b"<title>secret</title>SECRET"
             if self.path == "/public":
-                body = (f'<title>public</title><img src="http://127.0.0.1:{port}/from-img">'
-                        f'<script>fetch("http://localhost:{port}/from-fetch").catch(()=>{{}});'
-                        f'new WebSocket("ws://127.0.0.1:{port}/from-socket")</script>').encode()
+                # ``ended`` counts the image, fetch and socket as each one ends, however it ends.
+                body = (f'<title>public</title><script>window.ended = 0</script>'
+                        f'<img src="http://127.0.0.1:{port}/from-img" onload="ended++" onerror="ended++">'
+                        f'<script>fetch("http://localhost:{port}/from-fetch").catch(()=>{{}}).finally(()=>ended++);'
+                        f'new WebSocket("ws://127.0.0.1:{port}/from-socket").onclose = () => ended++</script>').encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -91,7 +93,8 @@ async def _open(tmp_path, url: str, mode: str = "batch") -> tuple[str, str]:
         page = await executor._current_page()
         try:
             await page.goto(url)
-            await asyncio.sleep(1.0)  # the page's own image, fetch and socket
+            # The page's own image, fetch and socket; other pages do not count them.
+            await page.wait_for_function("window.ended === undefined || window.ended === 3", timeout=10_000)
             return page.url, await page.content()
         except Exception as exc:
             return "", str(exc)

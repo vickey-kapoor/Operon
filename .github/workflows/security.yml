@@ -81,14 +81,22 @@ jobs:
           # A PR scans only its own commits; push scans the history reachable from HEAD;
           # the weekly run and a manual run with empty inputs scan every ref. .gitleaks.toml is loaded from the root.
           # A dispatch that passes both commits scans the same pull range as a pull_request run.
+          # A typed commit that is not a full id fails the run before git or gitleaks sees it.
           case "$EVENT" in
             pull_request) opts="--no-merges $BASE..$HEAD_SHA";;
             schedule|workflow_dispatch) opts="--all";;
             *) opts="HEAD";;
           esac
-          if [ "$EVENT" = workflow_dispatch ] \
-            && printf '%s' "$INPUT_BASE" | grep -Eq '^[0-9a-f]{40}$' \
-            && printf '%s' "$INPUT_HEAD" | grep -Eq '^[0-9a-f]{40}$'; then
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+            for id in "$INPUT_BASE" "$INPUT_HEAD"; do
+              if [ -n "$id" ] && ! [[ "$id" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::base and head must each be one full commit id"
+                exit 1
+              fi
+            done
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ -n "$INPUT_BASE" ] && [ -n "$INPUT_HEAD" ]; then
             if ! git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${INPUT_HEAD}^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$INPUT_BASE" "$INPUT_HEAD" || exit 1
             fi

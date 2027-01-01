@@ -63,6 +63,8 @@ claude-opus-5-6:
   pricing: {input_per_mtok: 4.0, cached_input_per_mtok: 0.20, output_per_mtok: 20.0}
   permitted_fallbacks: [claude-opus-5-5, claude-opus-5, claude-opus-4-8]
 
+# KAN-651: cache reads cost $0.10 since 2026-10-07 (before: $0.20), platform.claude.com/docs/en/release-notes/overview.
+# All prices from platform.claude.com/docs/en/about-claude/pricing, read 2027-01-01.
 claude-sonnet-5-5:
   adapter: claude_native
   model: claude-sonnet-5-5
@@ -70,7 +72,7 @@ claude-sonnet-5-5:
   label: Claude Sonnet 5.5
   osworld: true
   run_room: true
-  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.20, output_per_mtok: 10.0}
+  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
   permitted_fallbacks: [claude-sonnet-5]
 
 claude-opus-5-5:

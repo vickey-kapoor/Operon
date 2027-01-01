@@ -23,7 +23,10 @@ Sets (a fixed, stratified sample of each, the same on every run):
 
 Every sample goes through Gemini's browser computer use backend. The datasets are pinned to a revision and their files cached under
 ``.var/grounding/cache``; ScreenSpot-v2's images come out of its 1.3 GB zip by
-HTTP range requests, so only the sampled screenshots are downloaded.
+HTTP range requests, so only the sampled screenshots are downloaded. A busy server (429, 5xx) or a dropped
+connection is tried again with short waits. With ``OPERON_GROUNDING_SAVED`` (or ``--saved-dir``) naming a folder of
+saved copies, a file is taken from there when it matches its pin in ``evals/grounding_files.json``, else downloaded.
+``--fetch-only --saved-dir <dir>`` brings the picked samples' pinned files into ``<dir>``: no model call, no key (KAN-679).
 
 ``--zoom dense|always`` turns on zoom before clicking (KAN-82, ``OPERON_ZOOM``): a
 second request per zoomed sample, on a crop around the first click; the report
@@ -58,10 +61,12 @@ import json
 import os
 import re
 import shutil
+import ssl
 import sys
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -116,6 +121,11 @@ BUDGET_EXIT_CODE = 3
 SEED = "operon-grounding-v1"
 CACHE_DIR = Path(".var/grounding/cache")
 BENCH_DIR = Path(os.getenv("OPERON_BENCH_DIR", ".var/bench"))
+
+PINS_FILE = Path(__file__).with_name("grounding_files.json")  # {relative cache name: sha256}
+PRO_INDEX = f"ScreenSpot-Pro-{PRO_REVISION[:12]}/annotations.index.json"
+RETRY_WAITS = (2, 5, 10)  # seconds before the second, third and fourth try of one request
+RETRY_LIMIT_S = 180  # no retry starts this long after the first failure since the last answer
 
 INTENT = 'Click the element on the screen that matches this instruction: "{instruction}"'
 
@@ -336,17 +346,131 @@ class Dataset:
         return self._zip
 
 
-class GroundingDataset(Dataset):
-    """``Dataset`` plus OSWorld-G. Kept apart so a frozen season's hash of ``Dataset`` still holds."""
+def _certificate_failure(error: BaseException | None) -> bool:
+    """httpx wraps a bad certificate in a ConnectError: look down the chain for it."""
+    while error is not None:
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
-    def __init__(self, cache_dir: Path = CACHE_DIR, http: httpx.Client | None = None) -> None:
+
+class _RetryingHttp:
+    """``get`` and ``head`` of an httpx client, tried again when the server is busy (429, 5xx) or the connection drops
+    or times out (KAN-679). Other answers (404, 403) are returned at once. The waits hold no lock of their own."""
+
+    def __init__(self, http: httpx.Client) -> None:
+        self.http = http
+        self._failing_since: float | None = None  # one limit for an outage, not one per file
+
+    def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self._send(self.http.get, url, kwargs)
+
+    def head(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self._send(self.http.head, url, kwargs)
+
+    def _send(self, send, url: str, kwargs: dict) -> httpx.Response:
+        for wait in (*RETRY_WAITS, None):
+            response = error = None
+            try:
+                response = send(url, **kwargs)
+            except httpx.TransportError as exc:
+                if _certificate_failure(exc):
+                    raise
+                error = exc
+            if response is not None and response.status_code != 429 and response.status_code < 500:
+                self._failing_since = None
+                return response
+            now = time.monotonic()
+            since = self._failing_since = self._failing_since or now
+            if wait is None or now + wait >= since + RETRY_LIMIT_S:
+                break
+            why = f"HTTP {response.status_code}" if response is not None else type(error).__name__
+            print(f"{url} failed ({why}); retrying in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+        if response is None:
+            assert error is not None  # a try ends in a response or an error
+            raise error
+        return response
+
+
+def _read_pinned(folder: Path, name: str, pin: str) -> bytes | None:
+    """``folder/name``, read once, when its sha256 is ``pin``; else None."""
+    try:
+        data = (folder / name).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != pin:
+        print(f"saved copy of {name} does not match its pin; not used", file=sys.stderr)
+        return None
+    return data
+
+
+def _write_whole(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".part")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class GroundingDataset(Dataset):
+    """``Dataset`` plus OSWorld-G, retries and saved copies (KAN-679). Kept apart so a frozen season's hash of
+    ``Dataset`` still holds.
+
+    ``saved_dir`` holds saved copies, used only when they match their pin. ``store_dir`` (``--fetch-only``) receives
+    every pinned file this dataset reads; the cache is then neither read nor written for those.
+    """
+
+    def __init__(self, cache_dir: Path = CACHE_DIR, http: httpx.Client | None = None,
+                 saved_dir: Path | None = None, store_dir: Path | None = None) -> None:
         super().__init__(cache_dir, http)
+        self.http = _RetryingHttp(self.http)  # only get and head are used
+        self.saved_dir, self.store_dir = saved_dir, store_dir
+        self.pins: dict[str, str] = json.loads(PINS_FILE.read_text(encoding="utf-8"))
         self._locks: dict[str, threading.Lock] = {}
+        self._zip_lock = threading.Lock()
 
     def _cached(self, name: str, fetch) -> bytes:
+        if name == PRO_INDEX:  # asked of an API, whose answer has no fixed bytes: the pins already name these files
+            folder = name.removesuffix("annotations.index.json")
+            paths = [n.removeprefix(folder) for n in self.pins if n.startswith(f"{folder}annotations/")]
+            return json.dumps([{"type": "file", "path": path} for path in paths]).encode()
         # Samples share screenshots and workers fetch at once: two writers of one ``.part`` file would lose a sample.
         with self._locks.setdefault(name, threading.Lock()):
-            return super()._cached(name, fetch)
+            pin = self.pins.get(name)
+            if pin is None:
+                return super()._cached(name, fetch)
+            if self.store_dir is not None:
+                return self._store(name, pin, fetch)
+            return super()._cached(name, lambda: self._saved_or(name, pin, fetch))
+
+    def _saved_or(self, name: str, pin: str, fetch) -> bytes:
+        saved = _read_pinned(self.saved_dir, name, pin) if self.saved_dir else None
+        return fetch() if saved is None else saved
+
+    def _store(self, name: str, pin: str, fetch) -> bytes:
+        data = _read_pinned(self.store_dir, name, pin)
+        if data is None:
+            data = self._saved_or(name, pin, fetch)
+            if hashlib.sha256(data).hexdigest() != pin:
+                raise ValueError(f"the download of {name} does not match its pin; not saved")
+            _write_whole(self.store_dir / name, data)
+        return data
+
+    def _v2_zip(self) -> zipfile.ZipFile:
+        with self._zip_lock:  # one HEAD, however many threads ask first; zipfile itself locks its reads
+            return super()._v2_zip()
+
+    def image_name(self, sample: Sample) -> str:
+        """The cache name ``image`` reads."""
+        if sample.set == OSWORLD_G:
+            return f"OSWorld-G-{OSWORLD_G_REVISION[:12]}/benchmark/images/{sample.image}"
+        if sample.set == "pro":
+            return f"ScreenSpot-Pro-{PRO_REVISION[:12]}/{sample.image}"
+        return f"ScreenSpot-v2-{V2_REVISION[:12]}/images/{sample.image}"
 
     def samples(self, set_name: str) -> list[Sample]:
         if set_name != OSWORLD_G:
@@ -420,6 +544,43 @@ def pick_samples(dataset: Dataset, sets: list[str], per_set: int) -> list[Sample
         else:
             picked.extend(select_samples(dataset, [set_name], per_set))
     return picked
+
+
+def fetch_only(dataset: GroundingDataset, sets: list[str], per_set: int, threads: int = 4) -> int:
+    """Bring the pinned files of the picked samples into ``dataset.store_dir`` (KAN-679). No model call, no key.
+
+    Returns 1 when any file could not be fetched or did not match its pin, after trying the rest.
+    """
+    failures: list[str] = []
+    images: dict[str, Sample] = {}
+    skipped: set[str] = set()
+    for set_name in sets:
+        try:  # reads, and so stores, the set's annotation files
+            samples = pick_samples(dataset, [set_name], per_set)
+        except Exception as exc:
+            failures.append(f"{set_name} annotations: {error_text(exc)}")
+            continue
+        for sample in samples:
+            name = dataset.image_name(sample)
+            if name in dataset.pins:
+                images[name] = sample
+            else:
+                skipped.add(name)
+
+    def fetch(item: tuple[str, Sample]) -> str | None:
+        try:
+            dataset.image(item[1])
+        except Exception as exc:
+            return f"{item[0]}: {error_text(exc)}"
+        return None
+
+    with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
+        failures.extend(failed for failed in pool.map(fetch, images.items()) if failed)
+    for failed in failures:
+        print(f"::error::could not get {failed}", file=sys.stderr)
+    stored = sum((dataset.store_dir / name).is_file() for name in dataset.pins)
+    print(f"{stored} pinned files in {dataset.store_dir}, {len(skipped)} skipped without a pin, {len(failures)} failed")
+    return 1 if failures else 0
 
 
 # ---------- scoring ----------
@@ -741,6 +902,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="stop once the run has spent this much (default $MAX_RUN_COST_USD or 5; 0: no cap)",
     )
     parser.add_argument("--cache-dir", default=str(CACHE_DIR))
+    parser.add_argument(
+        "--saved-dir", default="",
+        help="folder of saved copies of the dataset files, each used only when it matches its pin "
+             "(default $OPERON_GROUNDING_SAVED)",
+    )
+    parser.add_argument(
+        "--fetch-only", action="store_true",
+        help="only bring the picked samples' pinned files into --saved-dir (no model call, no key); "
+             "$OPERON_GROUNDING_SAVED may name a second folder to copy from",
+    )
     parser.add_argument("--out-dir", default=str(BENCH_DIR))
     parser.add_argument("--keep", action="store_true", help="keep each sample's prompt and model reply under .var/grounding/")
     parser.add_argument(
@@ -781,8 +952,16 @@ def season_for(args: argparse.Namespace):
 
 async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | None = None) -> int:
     season_run = season_for(args)
-    dataset = dataset or GroundingDataset(Path(args.cache_dir))
     sets = args.set or list(SETS)
+    env_saved = os.getenv("OPERON_GROUNDING_SAVED", "")
+    if args.fetch_only:
+        if not args.saved_dir:
+            sys.exit("--fetch-only needs --saved-dir")
+        dataset = dataset or GroundingDataset(
+            Path(args.cache_dir), saved_dir=Path(env_saved) if env_saved else None, store_dir=Path(args.saved_dir))
+        return await asyncio.to_thread(fetch_only, dataset, sets, args.per_set, args.concurrency)
+    saved = args.saved_dir or env_saved
+    dataset = dataset or GroundingDataset(Path(args.cache_dir), saved_dir=Path(saved) if saved else None)
     samples = pick_samples(dataset, sets, args.per_set)
     if args.list:
         for s in samples:

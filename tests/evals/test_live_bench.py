@@ -1145,6 +1145,70 @@ async def test_kan_535_a_run_that_ended_by_the_time_limit_adds_no_reserve(tmp_pa
     assert (result.lost_calls, result.lost_call_max_usd) == (None, None)
 
 
+async def _broken_run(tmp_path, monkeypatch, mode, broken, state="running"):
+    """run_task against a server that breaks the calls in ``broken`` (path ending: an error or a reply)."""
+    (tmp_path / "run-x").mkdir()
+    (tmp_path / "run-x" / "state.json").write_text(json.dumps({"status": state}))
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})  # desktop: graded by the judge, no real probe
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    monkeypatch.setattr(live_bench.time, "time", lambda: 100.0)
+    status = "waiting_for_user" if "/resume" in broken else "running"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        for ending, reply in broken.items():
+            if request.url.path.endswith(ending):
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+        if request.url.path == "/app/api/runs":
+            return httpx.Response(200, json=_listed(("run-x", TASKS[0].intent, 100.0)))
+        return httpx.Response(200, json={"run_id": "run-x", "status": status, "step_count": 1, "closed_count": 0})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        return await run_task(client, TASKS[0], judge, timeout_s=60, approve_pauses=1, mode=mode)
+
+
+SLOW, BOOM = httpx.ReadTimeout("slow"), httpx.Response(500, json={"detail": "boom"})
+
+
+@pytest.mark.parametrize(("mode", "broken"), [
+    ("browser", {"/run-task": SLOW}),
+    ("browser", {"/run/run-x": SLOW}),
+    ("browser", {"/run/run-x": BOOM}),
+    ("browser", {"/run/run-x": SLOW, "/stop": httpx.ConnectError("gone")}),
+    ("desktop", {"/step": SLOW}),
+    ("desktop", {"/step": httpx.RemoteProtocolError("dropped"), "/stop": SLOW}),
+], ids=["lost-start", "lost-poll", "failed-poll", "failed-stop", "lost-step", "dropped-step"])
+async def test_kan_691_a_call_cut_off_by_an_error_stop_adds_the_reserve_once(tmp_path, monkeypatch, mode,
+                                                                              broken) -> None:
+    result = await _broken_run(tmp_path, monkeypatch, mode, broken)
+
+    assert (result.run_id, result.status) == ("run-x", "error")
+    assert (result.lost_calls, result.lost_call_max_usd) == (1, 0.25)
+    assert live_bench.budget_stop([result], 2, 0.25) and not live_bench.budget_stop([result], 2, 0.26)
+
+
+@pytest.mark.parametrize(("mode", "broken", "state"), [
+    ("browser", {"/run/run-x": SLOW}, "succeeded"),
+    ("desktop", {"/step": SLOW}, "failed"),
+    ("desktop", {"/run-task": SLOW}, "running"),  # a desktop start steps nothing
+    ("desktop", {"/step": httpx.ConnectError("refused")}, "running"),
+    ("desktop", {"/step": httpx.Response(409, json={"detail": "no"})}, "running"),
+    ("desktop", {"/step": httpx.Response(200, text="<html>")}, "running"),
+    ("desktop", {"/resume": SLOW}, "running"),
+], ids=["ended", "ended-step", "lost-start", "never-sent", "refused", "unreadable", "lost-resume"])
+async def test_kan_691_an_error_with_no_call_under_way_adds_no_reserve(tmp_path, monkeypatch, mode, broken,
+                                                                        state) -> None:
+    result = await _broken_run(tmp_path, monkeypatch, mode, broken, state)
+
+    assert (result.run_id, result.status) == ("run-x", "error")
+    assert (result.lost_calls, result.lost_call_max_usd) == (None, None)
+
+
 @pytest.mark.parametrize(
     ("reply", "allowed"),
     [

@@ -713,6 +713,13 @@ async def find_lost_run(client: httpx.AsyncClient, intent: str, since: float) ->
     return None
 
 
+def step_reply_lost(exc: httpx.HTTPError) -> bool:
+    """A desktop step that may still be running on the server: it was sent and no reply came (KAN-691). Any reply,
+    a refusal or an unreadable one too, means the step is over."""
+    return (isinstance(exc, httpx.TransportError) and request_may_have_run(exc)
+            and exc.request.url.path.endswith("/step"))
+
+
 async def run_task(
     client: httpx.AsyncClient,
     task: LiveTask,
@@ -817,6 +824,9 @@ async def run_task(
             elif on_run:
                 on_run(run_id)
         if run_id:
+            # KAN-691: the browser's loop may be in a model call, which the stop below cuts off. A desktop run is in
+            # one only while a step has no reply.
+            cut_off_mid_call = mode == "browser" or step_reply_lost(exc)
             # The run may still be going on the server (a failed poll is not a
             # finished run): stop it so it doesn't keep spending model calls.
             try:

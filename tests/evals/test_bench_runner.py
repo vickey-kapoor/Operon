@@ -67,13 +67,14 @@ def test_the_settings_guard_sees_the_usual_ways_to_write_one() -> None:
 
 
 def _runner_envs() -> dict[str, dict[str, str]]:
-    from evals import mind2web, osworld, waa, webarena, webgames
+    from evals import mind2web, osworld, vpi_bench, waa, webarena, webgames
 
     return {"osworld": osworld.operon_env("http://vm:5000", "/runs"),
             "waa": waa.waa_env("http://vm:5000", "/runs"),
             "mind2web": mind2web.operon_env("/runs"),
             "webarena": webarena.task_env("/runs", Path("har")),
-            "webgames": webgames.operon_env("/runs")}
+            "webgames": webgames.operon_env("/runs"),
+            "vpi_bench": vpi_bench.task_env("/runs")}
 
 
 def test_no_other_benchmark_takes_the_shells_give_up_line(monkeypatch: pytest.MonkeyPatch) -> None:

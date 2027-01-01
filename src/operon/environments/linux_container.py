@@ -71,7 +71,8 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
         return float(self.start_timeout_s)
 
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None,
-                 no_internet: bool = False) -> None:
+                 no_internet: bool = False, name: str | None = None) -> None:
+        self._container_name = name  # KAN-484: None picks a random one at each start
         self._run = runner or subprocess.run
         self.no_internet = no_internet
         self.root = root if root is not None else source_checkout()
@@ -164,7 +165,7 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
         if not self._image_present():
             self.build_image()
         self._token = new_token()
-        self.container = f"operon-desktop-{uuid.uuid4().hex[:8]}"
+        self.container = self._container_name or f"operon-desktop-{uuid.uuid4().hex[:8]}"
         env = {**launch_env(), "OPERON_GUEST_TOKEN": self._token}
         try:
             if self.no_internet:

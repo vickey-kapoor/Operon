@@ -653,6 +653,19 @@ def _worth_retrying(error: Exception) -> bool:
                               http.client.IncompleteRead, http.client.BadStatusLine))
 
 
+def fetch_retrying(fetch: Callable[[str], bytes], url: str, deadline: float, what: str) -> bytes:
+    """``fetch(url)``, tried again on a busy or dropped connection with short waits; no retry starts at ``deadline``."""
+    for wait in (*GRADER_RETRY_WAITS, None):
+        try:
+            return fetch(url)
+        except (OSError, http.client.IncompleteRead, http.client.BadStatusLine) as error:  # URLError is an OSError
+            if wait is None or not _worth_retrying(error) or time.monotonic() + wait >= deadline:
+                raise
+            print(f"{what} failed ({error}); retrying in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def _saved_copy(saved_dir: Path, rel: str) -> bytes | None:
     """The saved copy of one pinned file, read once, or None when it cannot be used (KAN-542)."""
     try:
@@ -673,7 +686,6 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None,
     def get(url: str) -> bytes:
         with urllib.request.urlopen(url, timeout=60) as response:
             return response.read()
-    fetch = opener or get
     deadline = time.monotonic() + GRADER_RETRY_LIMIT_S
     for rel in GRADER_SHA256:
         dest = grader_dir / rel
@@ -682,17 +694,8 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None,
         if saved is not None:
             dest.write_bytes(saved)  # the very bytes that were checked
             continue
-        url = FETCH_URL.format(commit=GRADER_COMMIT, path=rel)
-        for wait in (*GRADER_RETRY_WAITS, None):
-            try:
-                data = fetch(url)
-                break
-            except (OSError, http.client.IncompleteRead, http.client.BadStatusLine) as error:  # URLError is an OSError
-                if wait is None or not _worth_retrying(error) or time.monotonic() + wait >= deadline:
-                    raise
-                print(f"grader download of {rel} failed ({error}); retrying in {wait}s", file=sys.stderr)
-                time.sleep(wait)
-        dest.write_bytes(data)
+        dest.write_bytes(fetch_retrying(opener or get, FETCH_URL.format(commit=GRADER_COMMIT, path=rel), deadline,
+                                        f"grader download of {rel}"))
 
 
 def verify_grader(grader_dir: Path) -> None:

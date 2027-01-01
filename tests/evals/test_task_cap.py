@@ -21,6 +21,7 @@ from evals import (
     osworld,
     practice_desktop,
     sanity,
+    vpi_bench,
     webarena,
     webgames,
 )
@@ -203,7 +204,7 @@ def test_lost_calls_count_toward_the_task_cap(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("module, extra", [
-    (mind2web, ["run"]), (webgames, ["run"]), (webarena, ["run"]), (osworld, [])])
+    (mind2web, ["run"]), (vpi_bench, ["run"]), (webgames, ["run"]), (webarena, ["run"]), (osworld, [])])
 @pytest.mark.parametrize("flag", ["--max-cost-usd", "--max-task-cost-usd"])
 @pytest.mark.parametrize("value", ["nan", "inf", "-1", "x"])
 def test_a_cap_that_would_not_cap_is_refused(capsys, module: Any, extra: list[str], flag: str, value: str) -> None:

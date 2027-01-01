@@ -184,13 +184,13 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 | `evals.osworld_full` | $8 | `0` is refused; each run or resumed run has its own cap |
 | `evals.osworld_v2` | $10 | `0` is refused |
 | `evals.webgames` | $2 | reads `MAX_RUN_COST_USD`; `0` = no cap |
-| `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
+| `evals.mind2web`, `evals.webarena`, `evals.vpi_bench` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
 
  Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).
 
 ## Running paid benchmarks
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, VPI-Bench (by hand only, no workflow yet) and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 There are two exceptions. One is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
 real models (paid)" (`sanity.yml`), started by hand after Vickey's OK. It runs 15 tasks of our own (documents, web,

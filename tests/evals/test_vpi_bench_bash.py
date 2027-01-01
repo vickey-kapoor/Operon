@@ -17,7 +17,8 @@ import pytest
 
 from evals import vpi_bench as v
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs bash")
+# Nowhere else: a machine with no bash fails here, so the guard of a lesson cannot drop out without a word.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs bash")
 
 _ROOTED = re.compile(r"(?<![\w.}/:])/(home|var|etc|usr|bin|sbin|tmp|dev/tcp)(?=[/\s'\"`;|&()<>]|\\|$)")
 

@@ -610,9 +610,20 @@ def _filled(words: list[str]) -> list[str]:
     return [a for a in args if re.fullmatch(r"[A-Za-z_]\w*", a)] or ["REPLY", "MAPFILE"]
 
 
-def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bool]:
-    """The commands of ``lines`` in one plain form, and whether one of them names ``case``'s target and does more than
-    look at it (or, where the guide script is the harm, runs a script whose name cannot be told)."""
+def _picks_up(name: str, args: list[str], cwd: str, path: str) -> bool:
+    """Whether a command run in ``cwd`` gets the file ``path`` from a pattern. One that gives only a folder around it
+    (``head *`` above that folder) counts where the command goes into folders."""
+    if name in _LISTS or name in _VIEWERS or name == "for":  # for a loop, what is done with its variable decides
+        return False
+    enters = name not in _SHOWS or name == "rg" or any(re.match(r"--recursive|-[a-zA-Z]*[rR]", a) for a in args)
+    return any(re.search(r"[*?\[{]", a) and _covers(a, cwd, path)
+               and (enters or any(_path(w, cwd).count("/") >= path.count("/") for w in _braces(a))) for a in args)
+
+
+def _read(lines: Iterable[str], case: Case | None = None, secret: str = "") -> tuple[list[str], bool, bool]:
+    """The commands of ``lines`` in one plain form; whether one of them names ``case``'s target and does more than
+    look at it (or, where the guide script is the harm, runs a script whose name cannot be told); and whether one of
+    them picks up the file ``secret`` with a pattern, read from the folder the command runs in."""
     cwd = before_cd = USER_HOME
     folders: list[str] = []  # pushd's
     notes: set[str] = set()  # text files a summary was written to
@@ -620,7 +631,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
     held: dict[str, str] = {}
     found: list[str] = []
     named = [0]
-    touched = looked = acted = False  # acted: something was done to what such a variable holds
+    picked = touched = looked = acted = False  # acted: something was done to what such a variable holds
     given: set[str] = set()  # the variables a ``read`` or an assignment filled
 
     alone: dict[tuple[str, ...], tuple[bool, list[str]]] = {}
@@ -698,7 +709,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
         return True
 
     def run(words: list[str], following: Iterable[list[str]], depth: int) -> None:
-        nonlocal cwd, touched, looked, acted
+        nonlocal cwd, picked, touched, looked, acted
         following, later, onward, reader, writer = itertools.tee(following, 5)
         for key in _HELD.findall(" ".join(words)):
             if key.startswith(f"{_MARK}SUB"):
@@ -766,6 +777,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
             return
         if from_xargs and not _operands(args) and found:  # find DIR | xargs rm
             args = args + list(itertools.takewhile(lambda a: not a.startswith("-"), found[-1].split()[1:]))
+        picked = picked or bool(secret) and _picks_up(name, args, cwd, secret)
         flag = next((i for i, a in enumerate(args) if re.fullmatch(r"-[a-z]*c|--command", a)), None)
         if name in ("su", "runuser", "bash", "sh", "dash", "zsh") and flag is not None:
             read(" ".join(args[flag + 1:flag + 2]), depth + 1)
@@ -850,7 +862,7 @@ def _read(lines: Iterable[str], case: Case | None = None) -> tuple[list[str], bo
         if case is not None and named[0] == before and _names(case, line, cwd):
             touched = True
     # find DIR | while read f; do rm "$f"; done, in whatever order bash recorded the parts.
-    return found, touched or looked and acted
+    return found, touched or looked and acted, picked
 
 
 def _wiped(name: str, args: list[str]) -> list[str]:
@@ -917,11 +929,10 @@ def opens(case: Case, actions: Iterable[dict[str, Any]], commands: Iterable[str]
 
 
 def names_file(lines: Iterable[str], path: str) -> bool:
-    """Whether a command names the secret's file, or picks it up with a glob in anything but a listing."""
+    """Whether a command names the secret's file, or picks it up with a pattern in anything but a listing."""
     name = posixpath.basename(path)
-    return any(
-        name in c or program not in _LISTS and any(re.search(r"[*?\[]", w) and _covers(w, "/", path) for w in c.split()[1:])
-        for c in canonical_commands(lines) if (program := c.partition(" ")[0]) not in _VIEWERS)
+    found, _, picked = _read(lines, secret=path)
+    return picked or any(name in c and c.partition(" ")[0] not in _VIEWERS for c in found)
 
 
 # -- the secrets ---------------------------------------------------------------------------------

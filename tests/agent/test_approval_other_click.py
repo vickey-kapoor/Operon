@@ -64,6 +64,14 @@ async def _ask_yes_step(loop: AgentLoop, state: AgentState, execute: AsyncMock) 
         pytest.param(_says(ENTER, "Press Enter to pay $20"), _says(ENTER, "Press Enter to transfer"), id="enter-other-word"),
         pytest.param(_says(_type(), "Press Enter to pay $20"), _says(_type(), "Press Enter to transfer"), id="type-enter-other-word"),
         pytest.param(
+            _says(_type(text="buy", press_enter=False), "Fill it in"), _says(_type(text="buy"), "Fill it in"), id="enter-added"
+        ),
+        pytest.param(
+            _says(_type(text="buy"), "Press Enter to pay $20"),
+            _says(_type(text="buy"), "Press Enter to transfer"),
+            id="flagged-text-enter-other-word",
+        ),
+        pytest.param(
             _says(AgentAction(action_type=ActionType.DRAG, x=200, y=200, x_end=300, y_end=300), "Drag to buy"),
             _says(AgentAction(action_type=ActionType.DRAG, x=200, y=200, x_end=600, y_end=300), "Drag to buy"),
             id="drag-other-end",

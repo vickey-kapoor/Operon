@@ -168,7 +168,7 @@ async def test_an_approved_action_runs_without_a_peek(tmp_path, monkeypatch) -> 
     fresh look must still honor it, or an animated target could never be clicked."""
     peek, _ = _peek_returning(tmp_path, popup=True)
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
-    loop._scratch("r1").approved_gate_action = (loop._gate_fingerprint(CLICK), frozenset({"coordinate_thrash"}))
+    loop._scratch("r1").approved_gate_action = (loop._approval_key("r1", CLICK), frozenset({"coordinate_thrash"}))
 
     assert await loop._gate_stage(ctx) is None
     assert loop._peek("r1").approved_gate_action is None  # the gate stage used the approval up

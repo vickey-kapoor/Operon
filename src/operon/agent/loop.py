@@ -587,7 +587,7 @@ def _refused_for_phone(run, action: AgentAction) -> str | None:
 def _saved_fingerprint(fingerprint: str) -> str:
     """A gate fingerprint as ``state.json`` holds it: a digest, since the fingerprint names the typed text
     (KAN-425). A digest stays as it is, so an approval compares equal before and after a restart, and one
-    saved raw by an older version still counts. It is unsalted: it keeps the text out of the file, no more."""
+    saved raw by an older version is digested the same way. It is unsalted: it keeps the text out of the file, no more."""
     if fingerprint.startswith(_FINGERPRINT_DIGEST):
         return fingerprint
     action, mark, bound = fingerprint.rpartition(_APPROVAL_BOUND)
@@ -5218,23 +5218,30 @@ class AgentLoop:
         return result
 
     def _risk_words(
-        self, leaves: list[AgentAction], results: list[TrustResult], *, current_url: str | None, intent: str
+        self,
+        leaves: list[AgentAction],
+        results: list[TrustResult],
+        words: dict[int, str],
+        reasons: dict[int, str],
+        *,
+        current_url: str | None,
+        intent: str,
     ) -> frozenset[str]:
         """Digests of the words that made the gate flag each action whose own fields do not say what it presses
-        (KAN-663): a click or key that names no element, and a TYPE flagged only for what it presses. What an
-        action's fields do say is in its fingerprint already."""
+        (KAN-663): a click or key that names no element, and what a TYPE presses, also when its text was flagged
+        first. What an action's fields do say is in its fingerprint already."""
         found = set()
         for index, (leaf, result) in enumerate(zip(leaves, results)):
-            if result.verdict is TrustVerdict.ALLOW:
+            if leaf.action_type is ActionType.TYPE:
+                result = self._judge_type_presses(
+                    TrustResult(TrustVerdict.ALLOW), leaf, words.get(id(leaf)), reasons[id(leaf)],
+                    current_url=current_url, intent=intent,
+                )
+            elif not names_no_target(leaf):
                 continue
-            if not names_no_target(leaf) and (
-                leaf.action_type is not ActionType.TYPE
-                or self._trust_gate.evaluate(leaf, current_url=current_url, intent=intent).verdict
-                is not TrustVerdict.ALLOW
-            ):
-                continue
-            words = f"{index}|{result.verdict.value}|{result.matched}"
-            found.add(hashlib.sha256(words.encode("utf-8", "surrogatepass")).hexdigest())
+            if result.verdict is not TrustVerdict.ALLOW:
+                key = f"{index}|{result.verdict.value}|{result.matched}"
+                found.add(hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest())
         return frozenset(found)
 
     def _drop_trust_yes_for_other_words(self, run_id: str, action: AgentAction, words: frozenset[str]) -> None:
@@ -5324,7 +5331,7 @@ class AgentLoop:
             )
             for leaf in leaves
         ]
-        words = self._risk_words(leaves, raw_results, current_url=current_url, intent=intent)
+        words = self._risk_words(leaves, raw_results, said, reasons, current_url=current_url, intent=intent)
         self._scratch(run_id).risk_words = words
         self._drop_trust_yes_for_other_words(run_id, action, words)
         fingerprint = self._approval_key(run_id, action)
@@ -5550,6 +5557,9 @@ class AgentLoop:
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()
+        if action.action_type is ActionType.TYPE and action.press_enter:
+            # Typing and sending is more than typing: a separate approval (KAN-663).
+            fingerprint += "|enter"
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
             fingerprint += "|held:" + held_keys_label(action.modifiers)

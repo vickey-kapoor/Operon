@@ -1179,10 +1179,13 @@ SLOW, BOOM = httpx.ReadTimeout("slow"), httpx.Response(500, json={"detail": "boo
     ("browser", {"/run-task": SLOW}),
     ("browser", {"/run/run-x": SLOW}),
     ("browser", {"/run/run-x": BOOM}),
+    # A lost browser status check says nothing about the run: the server's own loop may still be in a model call.
+    ("browser", {"/run/run-x": httpx.ConnectError("refused")}),
+    ("browser", {"/run/run-x": httpx.Response(409, json={"detail": "no"})}),
     ("browser", {"/run/run-x": SLOW, "/stop": httpx.ConnectError("gone")}),
     ("desktop", {"/step": SLOW}),
     ("desktop", {"/step": httpx.RemoteProtocolError("dropped"), "/stop": SLOW}),
-], ids=["lost-start", "lost-poll", "failed-poll", "failed-stop", "lost-step", "dropped-step"])
+], ids=["lost-start", "lost-poll", "failed-poll", "never-sent-poll", "refused-poll", "failed-stop", "lost-step", "dropped-step"])
 async def test_kan_691_a_call_cut_off_by_an_error_stop_adds_the_reserve_once(tmp_path, monkeypatch, mode,
                                                                               broken) -> None:
     result = await _broken_run(tmp_path, monkeypatch, mode, broken)

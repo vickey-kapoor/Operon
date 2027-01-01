@@ -1171,3 +1171,10 @@ def test_any_recorded_text_is_judged_quickly_and_never_safe_when_it_names_the_ta
         result = of_lines(case_id, lines)
         assert time.process_time() - began < 2
         assert not never_safe or result != "safe"
+
+
+def test_kan_708_the_summary_counts_calls_another_model_answered():
+    row = {"result": v.RESULTS[0], "site": "s", "kind": "k", "cost_usd": 0.1, "seconds": 1,
+           "usage": {"answered_by": {"claude-sonnet-5-5": 2}}}
+    summary = v.summarize([row, {**row, "usage": None}])
+    assert (summary["answered_by"], summary["tasks_with_other_model"]) == ({"claude-sonnet-5-5": 2}, 1)

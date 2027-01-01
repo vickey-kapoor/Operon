@@ -650,3 +650,11 @@ def test_kan_685_a_report_that_cannot_be_saved_prints_its_scores(
     kept = printed_report(said)
     assert kept["summary"]["cost_usd"] == 0.5 and kept["results"][0]["task_id"] == "one"
     assert "PASSED one" in said and not list(out.rglob("*.tmp"))
+
+
+def test_kan_708_the_summary_counts_calls_another_model_answered() -> None:
+    row = {"skill": "s", "passed": True, "seconds": 1, "cost_usd": 0.1, "status": "passed", "failure_cause": None,
+           "steps_without_usage": 0, "unreadable_usage_files": 0,
+           "usage": {"answered_by": {"claude-sonnet-5-5": 2}}}
+    summary = w.summarize([row, {**row, "usage": None}])
+    assert (summary["answered_by"], summary["tasks_with_other_model"]) == ({"claude-sonnet-5-5": 2}, 1)

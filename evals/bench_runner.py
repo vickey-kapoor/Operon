@@ -953,6 +953,11 @@ def answered_names(found: dict[str, Any]) -> str:
     return " and ".join(MODEL_LABELS.get(model, model) for model in found["answered_by"])
 
 
+def answered_suffix(found: dict[str, Any]) -> str:
+    """What a report's label adds for a summary's ``answered_by``; "" without one."""
+    return f" · some calls answered by {answered_names(found)}" if found.get("answered_by") else ""
+
+
 def answered_words(found: dict[str, Any], asked: str) -> str:
     """The sentence for a summary's ``answered_by``; "" when every call was answered by the model asked."""
     if not found.get("answered_by"):
@@ -1781,7 +1786,6 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         done_proof = spec.planning and args.done_proof == "on"
         exact_task = spec.exact_task and args.exact_task == "on"
         name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
-        answered = answered_summary(results)
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
@@ -1797,7 +1801,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   + (" · exact task" if exact_task else "")
                   + (" · done proof" if done_proof else "")
                   + (" · done check" if done_check else "")
-                  + (f" · some calls answered by {answered_names(answered)}" if answered else ""),
+                  + answered_suffix(answered_summary(results)),
                   "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
                   "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped,

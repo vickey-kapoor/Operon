@@ -29,7 +29,7 @@ Earlier results, before the grid:
 | Grounding, ScreenSpot-Pro | Gemini 3.5 Flash | 48%; see [reports/grounding-and-flakiness.md](reports/grounding-and-flakiness.md) |
 | Judge vs 88 hand labels | Gemini 3.5 Flash judge | 99% accuracy, 100% recall |
 
-The eval dashboard at https://operon-evals.vercel.app shows the paid runs of five public benchmarks only (see
+The eval dashboard at https://operon-evals.vercel.app shows the paid runs of seven public benchmarks only (see
 [Eval dashboard](#eval-dashboard)), so the browser and judge-check results above are not on it.
 
 ## Categories and the grid
@@ -404,7 +404,7 @@ than a hard one) is fixed and Season 2 refrozen before any scored run.
 ## Eval dashboard
 
 Results are published at **https://operon-evals.vercel.app**: score, run cost and per-task outcomes of the paid
-runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified, VPI-Bench and OSWorld 2.0; runs of Operon's own
+runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified, VPI-Bench, OSWorld 2.0 and Windows Agent Arena; runs of Operon's own
 suites and of WebGames are stored but not shown (KAN-543). After every benchmark
 workflow, the **Save run results to dashboard** workflow writes the reports to a Neon Postgres database,
 uploads screenshots and traces to a private Vercel Blob store (the dashboard shows them for

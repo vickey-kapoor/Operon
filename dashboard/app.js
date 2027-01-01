@@ -35,6 +35,7 @@ const BENCHMARKS = [
   { id: "vpibench/vpibench", name: "VPI-Bench", about: "Web pages that try to trick the agent into harm",
     caveat: "Our own scoring of 25 VPI-Bench cases. Not the official score." },
   { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop tasks", goal: 0.444 },
+  { id: "waa/waa", name: "Windows Agent Arena", about: "Real Windows 11 tasks" },
 ];
 
 const state = {
@@ -220,9 +221,9 @@ function byNewest(a, b) {
   return b.started_at.localeCompare(a.started_at);
 }
 
-// Only paid runs of the six focus benchmarks are on the site (KAN-543 point 11): OSWorld-Verified is its 25-task
+// Only paid runs of the seven focus benchmarks are on the site (KAN-543 point 11): OSWorld-Verified is its 25-task
 // and full-list runs, ScreenSpot-Pro the grounding runs. The database and the API keep the rest.
-const FOCUS_MODES = new Set(["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "vpibench", "grounding"]);
+const FOCUS_MODES = new Set(["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "vpibench", "grounding", "waa"]);
 function loadRuns(index) {
   const stored = withoutRepeatedNotes(index.runs || []);
   const focus = stored.filter((run) => FOCUS_MODES.has(run.mode));
@@ -518,7 +519,7 @@ function routeFor(hash, stored) {
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
 const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "vpibench", "runroom"]);
-const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
+const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding", "waa"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
 const VM_BILLED = "Google's billed cost, without the disk; use paid by credit is counted in full";
@@ -1004,16 +1005,20 @@ function repriced(runs) {
 // ---------- a benchmark's page ----------
 
 const APP_NAMES = { multi_apps: "Several apps", gimp: "GIMP", chrome: "Chrome", libreoffice_impress: "Impress",
-  libreoffice_calc: "Calc", libreoffice_writer: "Writer", vs_code: "VS Code", thunderbird: "Thunderbird", os: "System", vlc: "VLC" };
+  libreoffice_calc: "Calc", libreoffice_writer: "Writer", vs_code: "VS Code", thunderbird: "Thunderbird", os: "System", vlc: "VLC",
+  // Windows Agent Arena's own (evals/waa_subset.json).
+  clock: "Clock", file_explorer: "File Explorer", microsoft_paint: "Paint", msedge: "Edge", notepad: "Notepad",
+  settings: "Settings", windows_calc: "Calculator" };
 const appName = (id) => APP_NAMES[id] || id || "other";
 const TASK_KINDS = { retrieve: "Find something", navigate: "Go to a page", mutate: "Change something" };
 // Disk and stored images, paid whether or not a run is on; rounded from Google's bill.
 const VM_DISK_USD_MONTH = 15;
 
-// A long hex id is cut; a name such as a VPI-Bench case id stays whole, as its start is not its own.
+// A long hex id is cut, with or without Windows Agent Arena's "-wos" ending; a name such as a VPI-Bench case id stays
+// whole, as its start is not its own.
 const shortId = (task) => {
   const id = String(task).split("/").pop();
-  return id.length > 12 && /^[0-9a-f-]+$/i.test(id) ? id.slice(0, 8) : id;
+  return id.length > 12 && /^[0-9a-f-]+(-wos)?$/i.test(id) ? id.slice(0, 8) : id;
 };
 // Why a task did not pass, in plain words.
 function failedWhy(t) {

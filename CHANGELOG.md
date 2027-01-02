@@ -21,6 +21,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- Windows Agent Arena runs are now imported and shown on the dashboard's Results page, and its cookies task can be set up
+  and scored with today's Chrome (KAN-184).
 - VPI-Bench can now be run as a paid benchmark: its own workflow and `vpibench` batch cells (default cap $3), and its
   runs on the dashboard with results by site. It is our own scoring of 25 VPI-Bench cases, not the official score
   (KAN-484).

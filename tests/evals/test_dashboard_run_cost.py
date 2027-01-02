@@ -439,3 +439,12 @@ def test_two_runs_of_one_part_under_one_workflow_run_still_take_no_lost_entry() 
 def test_a_pass_of_split_parts_names_no_google_machine() -> None:
     found = _run(SPLIT + "out([runCost(split).vm, costLines(split).map((l) => l[0])]);")
     assert found == [0, ["Model (API)", "Two lost answers (API)", "GitHub machine"]]
+
+
+def test_a_windows_agent_arena_run_pays_for_the_vm_and_nothing_for_grading() -> None:
+    found = _run(SETUP + """
+    costs(vmRow(1, 3600, 0.5));
+    const r = bare("a", "waa", 1);
+    state.vmRuns = [r];
+    out([...c(r).slice(0, 4), graderPart(r).note]);""")
+    assert found == [1, 0.5, 0, 1.5, "scored by the benchmark's own checker, free"]

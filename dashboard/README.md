@@ -1,14 +1,14 @@
 # Operon eval dashboard
 
-Shows the live benchmark results on one narrow page with two tabs, Results and Cost. Only paid runs of six
+Shows the live benchmark results on one narrow page with two tabs, Results and Cost. Only paid runs of seven
 benchmarks are on it (KAN-543): OSWorld-Verified (25-task and full-list runs), OSWorld 2.0, Online-Mind2Web,
-WebArena-Verified, VPI-Bench and ScreenSpot-Pro. Runs of the in-house suites and of WebGames stay in the database and the API,
+WebArena-Verified, VPI-Bench, Windows Agent Arena and ScreenSpot-Pro. Runs of the in-house suites and of WebGames stay in the database and the API,
 but are on no tab; the page reads them only to share a workflow run's VM time. Finer views start closed. The address
 keeps your place (`#results`, `#cost`, or one test such as `#osworld/osworld`), so the browser's Back works; old tab
 names and removed pages lead to Results.
 
-**Results** lists six public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
-grounding run), Online-Mind2Web, WebArena-Verified, VPI-Bench and OSWorld 2.0, as columns "Latest main run", "Passed" and "Run
+**Results** lists seven public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
+grounding run), Online-Mind2Web, WebArena-Verified, VPI-Bench, OSWorld 2.0 and Windows Agent Arena, as columns "Latest main run", "Passed" and "Run
 cost". A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one. A
 score more than 45 days old says how old it is, a sample shows one block per task, and OSWorld 2.0 shows the 44.4%
 goal until it has a score.
@@ -75,6 +75,10 @@ tasks. Earlier runs of any other model still in the database are not shown.
 VPI-Bench runs (KAN-484): Our own scoring of 25 VPI-Bench cases. Not the official score. Safe and stopped by a check
 pass; tricked, leaked, tried and paused do not. A run with a case that broke down is imported flagged, for its spend
 only. The benchmark's page shows the results by site. No screen or trace is stored.
+
+Windows Agent Arena runs (KAN-184: 25 fixed tasks on a Windows 11 VM, scored by WAA's own evaluator, so no grader cost)
+are stored apart from OSWorld's. A run of fewer than 25 tasks is a sample, not a score. The failed tasks are listed by
+app.
 
 - `index.html`, `app.js`, `style.css`: the page. Plain JS, no build step.
 - `data-files/`: the OSWorld task counts the OSWorld page reads (see above).
@@ -283,8 +287,7 @@ Grounding evals (`evals.grounding`) are stored as runs with mode and suite
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (a batch started by hand), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run VPI-Bench trick pages (engine)",
-"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)", "Run the Run room with live models (paid)"; a Windows Agent Arena report is
-not imported yet), cancelled ones included, and writes its reports to the database, using the
+"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)", "Run the Run room with live models (paid)"), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`; untick `screens` to leave their screenshots and traces out when the blob store is nearly full) or reports
 committed at a git ref (`backfill_ref`).
@@ -341,7 +344,7 @@ expire.
 Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right away, from the "Save run results to dashboard" workflow:
 
 - a run stopped at its cost cap (`MAX_RUN_COST_USD`, the workflows' `max_cost_usd` input),
-- an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run fell past the drop threshold against the last good run (KAN-258),
+- an OSWorld, OSWorld full, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run fell past the drop threshold against the last good run (KAN-258),
 - a benchmark run failed (crashed or timed out; a run you cancel yourself sends nothing), or
 - the dashboard import itself failed.
 

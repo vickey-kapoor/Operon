@@ -96,6 +96,7 @@ app.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `schema/typed_costs.sql`: the cost tables written by hand (`typed_bill`, `lost_calls`, `cost_log`).
 - `schema/run_reviews.sql`: the table of run reviews, written by hand (`run_reviews`).
+- `schema/month_budget.sql`: the tables `evals/month_budget.py` writes (`paid_run_budget`, `month_budget_checks`; see [Month budget](#month-budget)).
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
 
 ## Monthly bill
@@ -192,6 +193,73 @@ how many there were (a whole number), both 0 when nothing was missing, and `note
 and the server log names its run id. For a run with an entry, the page shows the cost as its own row, adds it to the
 totals, and no longer marks the model cost as too low for lost calls; other gaps still do. When one workflow run holds
 several GPT runs, the entry is ignored, as it cannot be split.
+
+## Month budget
+
+Before a paid run, `evals/month_budget.py` says whether its limit still fits in the month's $100 (KAN-713). No workflow
+asks it yet (KAN-714).
+
+```bash
+python -m evals.month_budget --run-id 77 --limit-usd 12.50 --google-vm   # a run: sets the limit aside when it fits
+python -m evals.month_budget --try --limit-usd 12.50                     # only asks
+```
+
+It reads `DATABASE_URL` and prints only `fits` (exit 0) or `does not fit` (exit 1), as job logs are public.
+`--google-vm` adds $3.50 for the VM. A run fits when these add up to no more than the month's cap (a month is a Chicago
+month):
+
+- used: the larger of two totals. One is the billed cloud records plus every run with a known cost. The other is the
+  Cost tab's total plus every run the typed bill is not shown to hold. In it, a typed cloud amount still counts where it
+  is larger than records with days missing, and a typed Gemini amount even where complete records replace it;
+- cloud cost still to come: disks, images and other daily costs for each day of the month not billed yet;
+- the limits of the other runs whose cost is not known yet;
+- this run's limit.
+
+A run counts beside the typed bill unless the bill was typed 4 days or more after the run ended and has counted Claude,
+GPT and Gemini items under "Model APIs" (0 when there is none). **So type all three, 4 days or more after a run, or that
+run is counted twice until the bill is typed again.** This is the careful way. A typed amount is trusted per bill, not
+per provider, as the record does not say which provider a run used; when such runs cost more than all typed "Model APIs"
+items, the difference is added. Until Google's records give a run's share, its VM is added too.
+
+A VM whose time is not known counts $3.50 plus the hours from the run's first job to its end at the VM's hourly price.
+A machine with no known price (`vm_usd_per_hour` and `vm_cost_usd` both empty) refuses every paid run until its cost is
+typed in `run_costs`; a later import of that run replaces it. The number is made up:
+
+```sql
+UPDATE run_costs SET vm_cost_usd = 1.23 WHERE run_id = 77;
+```
+
+Azure with no fixed-cost records in the last 75 days (virtual machine hours do not count) is taken as closed, at $0.
+With older fixed-cost records only, it refuses.
+
+A run that crosses midnight at month end counts in both months. Some costs can be counted twice, on purpose: a run's
+Gemini calls and its machine time (by the run and in the cloud's bill), and a run that ended just before the bill was
+typed.
+
+**A counted cost marked unknown (`usd` `null`) holds every paid run back until it is typed**, unless complete billed
+records replace it.
+
+It does not fit, too, when it cannot tell: no database after three tries, a missing table, no recent Google or Azure
+bill, a typed bill that cannot be read or is dated later than now, a run of the month with no full cost and no limit on
+record, or a bad `lost_calls` entry. A run that is over is not asked again. To see why, and how much room is left, run
+in the Neon SQL editor:
+
+```sql
+SELECT * FROM month_budget_checks ORDER BY id DESC LIMIT 1;
+```
+
+When a run's full cost stays unknown, its limit stays set aside until its real model cost (lost calls included) is
+typed. The numbers here are made up:
+
+```sql
+UPDATE paid_run_budget SET real_usd = 1.23 WHERE run_id = 77;
+-- A run with no row yet: its limit is the same amount.
+INSERT INTO paid_run_budget (run_id, month, limit_usd, real_usd) VALUES (78, '2030-01', 1.23, 1.23);
+```
+
+The cap is `MONTH_CAP_USD` in `evals/month_budget.py`, with one month's own number in `MONTH_CAPS_USD`. Only a PR that
+Vickey merges raises it; the typed bill's `cap_usd` is not read. The program makes its two tables when they are missing;
+applying `schema/month_budget.sql` in the Neon SQL editor does the same, and is safe to repeat.
 
 ## Run reviews
 

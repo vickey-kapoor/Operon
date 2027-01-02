@@ -380,9 +380,28 @@ def test_a_split_part_that_lost_its_runner_still_owes_a_report(runner, owed) -> 
     lost = {**_job(f"{name} (2, 2/2)", "10:00:00", "10:30:00", conclusion="failure"), "runner_name": runner}
     assert _record([ran, lost])["paid_cells"] == owed
     assert _gaps([ran, lost], [_stored("a", "osworldfull")]) == (["cells_without_report"] if owed == 2 else [])
-    # Any other job with no steps is judged as before (a lost VM runner: older_vm).
-    other = {**_job("Run the web tasks", "10:00:00", "10:30:00", conclusion="failure"), "runner_name": runner}
-    assert _record([ran, other])["paid_cells"] == 1
+
+
+@pytest.mark.parametrize("name", ["Run the web tasks", "Run the sanity tasks", "Run the OSWorld tasks"])
+def test_any_paid_job_that_lost_its_runner_still_owes_a_report(name) -> None:
+    """KAN-713: like a split part. One refused at Approve was given no runner and counts 0."""
+    lost = {**_job(name, "10:00:00", "10:30:00", conclusion="failure"), "runner_name": "GitHub Actions 2"}
+    assert _record([lost])["paid_cells"] == 1
+    assert _gaps([lost]) == ["no_report"]
+    refused = {**lost, "runner_name": ""}
+    setup = _job("Check the limits", "09:00:00", "09:01:00", steps=[("Check", "success")])
+    assert _record([setup, refused])["paid_cells"] == 0
+    assert _gaps([setup, refused]) == ["no_paid_task_ran"]
+
+
+def test_a_lost_vm_or_grader_job_reads_as_unknown_never_as_none() -> None:
+    def lost(name: str, **more) -> dict:
+        return {**_job(name, "10:00:00", "10:30:00", conclusion="failure"), "runner_name": "x", **more}
+
+    record = _record([lost("Start the Google Cloud VM")])
+    assert (record["vm_seconds"], record["vm_cost_usd"]) == (None, None)
+    assert _record([lost("Run the web tasks", labels=["self-hosted"])])["vm_cost_usd"] is None
+    assert _record([lost("Grade with the official grader")])["grader_ran"]
 
 
 def test_a_run_without_a_report_is_saved_and_the_cost_of_reports_is_summed(tmp_path) -> None:

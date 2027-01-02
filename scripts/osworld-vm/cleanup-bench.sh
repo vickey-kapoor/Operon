@@ -8,16 +8,18 @@
 # prune of any kind. The VM runs one benchmark at a time, so every match of a name below is from this run or a dead one.
 set -euo pipefail
 
-containers=() networks=() images=()   # name filters for containers and networks, repositories for images
+containers=() networks=() volumes=() images=()   # name filters, and repositories for images
 case "${1:-}" in
   webarena)
     containers=('^webarena-shopping-admin$')
     images=(am1n3e/webarena-verified-shopping_admin)
     ;;
   vpi-bench)
-    containers=('^operon-desktop-vpi-')
+    # Its image is built with Buildx, whose builder (container, volume with the layers, image) a killed job leaves.
+    containers=('^operon-desktop-vpi-' '^buildx_buildkit_')
     networks=('^operon-desktop-vpi-')
-    images=(operon-linux-desktop)
+    volumes=('buildx_buildkit_')
+    images=(operon-linux-desktop moby/buildkit)
     ;;
   webgames | mind2web | grounding | run-room-live)
     echo "$1 makes no containers or images: nothing to remove"
@@ -39,6 +41,10 @@ done
 for filter in ${networks[@]+"${networks[@]}"}; do
   found="$(docker network ls --filter "name=$filter" --format '{{.Name}}')"
   for name in $found; do docker network rm "$name" || failed=1; done
+done
+for filter in ${volumes[@]+"${volumes[@]}"}; do
+  found="$(docker volume ls -q --filter "name=$filter")"
+  for name in $found; do docker volume rm "$name" || failed=1; done
 done
 for repository in ${images[@]+"${images[@]}"}; do
   found="$(docker image ls -q "$repository" | sort -u)"

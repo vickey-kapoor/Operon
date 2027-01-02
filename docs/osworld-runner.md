@@ -261,7 +261,7 @@ KAN-722).
   `BENCH_MIN_FREE_GB`.
 - **Cleanup.** `scripts/osworld-vm/cleanup-bench.sh <benchmark>` removes that benchmark's containers, networks and images
   by name, in an `if: always()` step. It cannot be given an image name, so it never removes OSWorld's or Windows Agent
-  Arena's, and it never prunes. Docker's build cache is not touched.
+  Arena's, and it never prunes. For VPI-Bench it also removes the Buildx builder and its layers.
 - **Free check.** `bench-setup-free.yml` runs the setup on Debian 12 with the VM's packages and a user without root, then
   the scripted browser tasks, and checks their videos are H.264.
 

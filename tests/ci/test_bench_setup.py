@@ -56,6 +56,7 @@ def _docker(tmp_path: Path) -> Path:
 case "$1 $2" in
   "ps -a") echo the-container ;;
   "network ls") echo the-network ;;
+  "volume ls") echo the-volume ;;
   "image ls") echo 0123abcd ;;
 esac
 ''')
@@ -67,8 +68,11 @@ esac
     ("webarena", [f"ps -a --filter name=^{CONTAINER}$ --format {{{{.Names}}}}", "rm -f -v the-container",
                   f"image ls -q {IMAGE.split('@')[0].split(':')[0]}", "image rm -f 0123abcd"]),
     ("vpi-bench", [f"ps -a --filter name=^{CONTAINER_PREFIX} --format {{{{.Names}}}}", "rm -f -v the-container",
+                   "ps -a --filter name=^buildx_buildkit_ --format {{.Names}}", "rm -f -v the-container",
                    f"network ls --filter name=^{CONTAINER_PREFIX} --format {{{{.Name}}}}", "network rm the-network",
-                   f"image ls -q {IMAGE_REPO}", "image rm -f 0123abcd"]),
+                   "volume ls -q --filter name=buildx_buildkit_", "volume rm the-volume",
+                   f"image ls -q {IMAGE_REPO}", "image rm -f 0123abcd",
+                   "image ls -q moby/buildkit", "image rm -f 0123abcd"]),
 ])
 def test_cleanup_removes_only_that_benchmarks_own_names(tmp_path: Path, benchmark: str, expected: list[str]) -> None:
     log = _docker(tmp_path)

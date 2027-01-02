@@ -195,14 +195,24 @@ def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
             "server": bool(state["server"]), "windows": [str(title) for title in state["windows"]]}
 
 
+def _sent_back(row: dict[str, Any]) -> bool:
+    """``done_proof.sent_back`` on a saved row, without Operon. Ask only about a stop."""
+    check = row.get("verification_result")
+    return isinstance(check, dict) and check.get("status") == "uncertain" and check.get("stop_condition_met") is False
+
+
 def final_words(run_dir: Path | None) -> str | None:
     """The run's answer. A model that answers in words before any action gets no stop row (the run ends as
     model_only_talked), so then its last words are taken, as in ``evals.webarena.final_words``."""
     rows = bench_runner.read_steps(run_dir) if run_dir else []
     answer = None
+    stopped_back = False  # the last row is a stop that a check sent back
     for row in rows:
-        answer = bench_runner.final_answer(row) or answer
-    if answer is None and rows:
+        found = bench_runner.final_answer(row)
+        stopped_back = found is not None and _sent_back(row)
+        if not stopped_back:
+            answer = found or answer
+    if answer is None and rows and not stopped_back:
         decision = rows[-1].get("policy_decision") or {}
         if isinstance(decision.get("words_only"), str):
             answer = decision["words_only"] or decision.get("rationale")
@@ -210,12 +220,17 @@ def final_words(run_dir: Path | None) -> str | None:
 
 
 def start_recording(url: str, *, transport: Any = None) -> bool:
-    """Ask the VM to record its screen; False, with a warning, when it cannot."""
+    """Ask the VM to record its screen; False, with a warning, when it cannot. A lost reply is True, with a warning:
+    the VM may be recording, so the save step asks for the video (KAN-699)."""
     try:
         import httpx
 
         with httpx.Client(timeout=RECORD_TIMEOUT_S, trust_env=False, transport=transport) as client:
-            client.post(f"{url}/start_recording").raise_for_status()
+            try:
+                client.post(f"{url}/start_recording").raise_for_status()
+            except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+                print("::warning::the reply to the screen recording's start was lost; will try to save it anyway: "
+                      f"{error_text(exc, sys.maxsize)}", flush=True)
     except Exception as exc:  # a video is a help only
         print(f"::warning::no screen recording: {error_text(exc, sys.maxsize)}", flush=True)
         return False

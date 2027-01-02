@@ -49,6 +49,7 @@ claude-sonnet-5-6:
   model: claude-sonnet-5-6
   effort: low
   label: Claude Sonnet 5.6
+  osworld: true
   run_room: true
   pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
   permitted_fallbacks: [claude-sonnet-5-5, claude-sonnet-5]

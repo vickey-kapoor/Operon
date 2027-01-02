@@ -273,7 +273,8 @@ def test_smart_capture_turned_on_for_one_task_adds_no_pictures_for_5_6(model: st
 def test_claude_5_6_is_priced_and_listed(model: str, label: str, prices: tuple, fallbacks: tuple) -> None:
     profile = load_registry()[model]
     assert (profile.adapter, profile.model, profile.effort, profile.label) == ("claude_native", model, "low", label)
-    assert profile.run_room and not profile.osworld and profile.permitted_fallbacks == fallbacks
+    assert profile.run_room and profile.permitted_fallbacks == fallbacks
+    assert profile.osworld is (model == "claude-sonnet-5-6")  # KAN-708: Opus 5.6 is not offered to OSWorld
     assert catalog().anthropic_prices[model] == prices
     assert catalog().run_room[model].profile == model
     cost = estimate_usage_cost(provider="anthropic", model=model, input_tokens=1_000_000, output_tokens=1_000_000,

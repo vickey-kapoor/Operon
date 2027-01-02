@@ -1219,18 +1219,78 @@ def test_a_graded_report_in_a_checkout_folder_named_like_a_run_artifact_is_still
     assert not written[0]["config"].get("flagged")
 
 
-def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tmp_path, monkeypatch, capsys) -> None:
-    """KAN-184: no dashboard import for Windows Agent Arena yet; it must not stop the folder's import."""
+def _waa_report(passed: int = 3, tasks: int = 5, **top) -> dict:
+    """The shape evals/waa.py writes: OSWorld's (both are evals/bench_runner.py). Made up."""
+    results = [{"domain": "clock", "id": f"aaaa{i:04d}-WOS", "score": 1.0 if i < passed else 0.0, "passed": i < passed,
+                "run_id": f"r{i}", "status": "passed" if i < passed else "failed", "cost_usd": 0.01, "seconds": 100}
+               for i in range(tasks)]
+    return {"benchmark": "windows-agent-arena-subset", "harness": "thin", "model": "", "model_id": "gemini-3.5-flash-lite",
+            "label": "Gemini 3.5 Flash-Lite \u00b7 Windows Agent Arena", "started_at": "20261130T101500Z",
+            "suite_size": 25, "tasks_planned": tasks, "complete": True, "budget_stop": None,
+            "summary": {"tasks": tasks, "passed": passed, "errors": 0, "timed_out": 0, "cost_usd": round(0.01 * tasks, 4),
+                        "success_rate": round(passed / tasks, 3)},
+            "results": results, **top}
+
+
+def test_a_waa_report_is_imported_as_its_own_mode_next_to_an_osworld_report(tmp_path, monkeypatch) -> None:
+    """KAN-184: Windows Agent Arena is stored apart from OSWorld."""
     import evals.dashboard as dashboard
 
     (tmp_path / "osworld-20261129T101500Z.json").write_text(json.dumps(_osworld_report()))
-    waa = {**_osworld_report(), "benchmark": "windows-agent-arena-subset"}
-    (tmp_path / "waa-20261130T101500Z.json").write_text(json.dumps(waa))
+    # No started_at: the "waa-" file-name stamp stands in.
+    waa = {k: v for k, v in _waa_report().items() if k != "started_at"}
+    (tmp_path / "waa-20261130T101500.json").write_text(json.dumps(waa))
+    written: list[dict] = []
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
-    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "stored-key")
-    assert import_reports([tmp_path], _NoConn(), {}) == ["stored-key"]
-    err = capsys.readouterr().err
-    assert "Skipping waa-20261130T101500Z.json" in err and "Windows Agent Arena" in err
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path], _NoConn(), {}) == ["key", "key"]
+    run, tasks = to_rows(next(r for r in written if r["mode"] == "waa"))
+    assert (run["suite"], run["mode"], run["model"], run["backend"]) == (
+        "waa", "waa", "gemini-3.5-flash-lite", "computer_use")
+    assert run["started_at"] == datetime(2026, 11, 30, 10, 15, tzinfo=timezone.utc)
+    assert run["summary"]["success"] == 3 and run["summary"]["judge_cost_usd"] == 0.0
+    assert run["flagged"] == "partial: 5 of 25 tasks"
+    assert tasks[0]["task"] == "clock/aaaa0000-WOS" and tasks[0]["category"] == "clock"
+    assert sorted(r["mode"] for r in written) == ["osworld", "waa"]
+
+
+def test_a_full_waa_run_is_a_score_and_its_own_task_list_stands_in_for_a_missing_size(monkeypatch) -> None:
+    import evals.dashboard as dashboard
+    from evals.leaderboard.changes import DROP_POINTS
+
+    assert prepare(_waa_report(20, 25), {})["config"].get("flagged") is None
+    assert DROP_POINTS["waa"] == 8.0
+    monkeypatch.setattr(dashboard, "load_waa_subset", lambda: [{}] * 7)  # not OSWorld's list
+    report = _waa_report()
+    del report["suite_size"]
+    assert prepare(report, {})["config"]["flagged"] == "partial: 5 of 7 tasks"
+
+
+def test_a_waa_run_in_which_every_task_broke_down_has_no_score() -> None:
+    report = _waa_report(0, 2)
+    for row in report["results"]:
+        row.update(status="error", failure_cause="bench_error", error="RuntimeError: boom")
+    run = prepare(report, {})
+    assert run["config"]["flagged"].startswith("no score:")
+    assert run["summary"]["success_rate"] is None and run["summary"]["passed"] is None
+
+
+def test_a_waa_runs_usage_is_summed() -> None:
+    report = _waa_report(1, 2)
+    for row in report["results"]:
+        row["usage"] = {"calls": 2, "input_tokens": 100, "output_tokens": 10, "cost_usd": 0.01,
+                        "by_model": {"gemini-3.5-flash-lite": {"calls": 2, "input_tokens": 100}}, "by_kind": {}}
+    run, tasks = to_rows(prepare(report, {}))
+    assert run["summary"]["input_tokens"] == 200 and run["summary"]["tasks_without_usage"] == 0
+    assert tasks[0]["input_tokens"] == 100
+    assert run["summary"]["by_model"]["gemini-3.5-flash-lite"]["requests"] == 4
+
+
+def test_a_waa_report_with_no_start_time_says_so_in_waas_words() -> None:
+    report = _waa_report()
+    del report["started_at"]
+    with pytest.raises(UnusableReport, match="Windows Agent Arena report needs .* waa-<"):
+        prepare(report, {})
 
 
 def test_two_mind2web_runs_in_the_same_second_get_different_keys() -> None:
@@ -1357,7 +1417,7 @@ def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, m
     ("osworld-report-v2", "osworld2"), ("osworld-report-full", "osworldfull"), ("mind2web-report", "mind2web"),
     ("mind2web-run-cell1", "mind2web"), ("webarena-report", "webarena"), ("webgames-report", "webgames"),
     ("webgames-run-cell1", "webgames"), ("vpi-bench-report", "vpibench"), ("vpi-bench-report-cell2", "vpibench"),
-    ("vpi-bench-out/vpi-bench-x", "vpibench")])
+    ("vpi-bench-out/vpi-bench-x", "vpibench"), ("waa-report", "waa"), ("waa-report/.var/bench", "waa")])
 def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str, own: str) -> None:
     """The per-benchmark rules can hide a name missing from ARTIFACT_GIVES, so ask the shared rule itself."""
     import evals.dashboard as dashboard
@@ -1830,7 +1890,7 @@ def _reports_by_benchmark() -> dict[str, dict]:
         "osworld": _full_osworld_report(), "osworld2": _osworld_v2_report(),
         "osworldfull": {**_full_osworld_report(), "benchmark": SPEC.benchmark}, "grounding": _grounding_report(),
         "mind2web": _mind2web_report(graded=True), "webarena": _webarena_report(), "webgames": _webgames_report(),
-        "vpibench": _vpi_report(), "plain": plain, "plain-named-grounding": {**plain, "suite": "grounding", "mode": "grounding"},
+        "vpibench": _vpi_report(), "waa": _waa_report(), "plain": plain, "plain-named-grounding": {**plain, "suite": "grounding", "mode": "grounding"},
         "plain-named-osworld": {**plain, "suite": "OSWorld", "mode": "browser"},
         "no-suite": {k: v for k, v in plain.items() if k != "suite"},
     }
@@ -1844,8 +1904,9 @@ def _reports_by_benchmark() -> dict[str, dict]:
     ("webarena-report", "webarena"), ("webgames-report/webgames-out/webgames-x", "webgames"),
     ("vpi-bench-report/vpi-bench-out/vpi-bench-x", "vpibench"), ("vpi-bench-out/vpi-bench-x", "vpibench"),
     ("bench-computer_use/.var/bench", "plain"), ("grounding-computer_use/vpi-bench-out", None),
-    ("grounding-computer_use/osworld-report", None), ("grounding-computer_use/mind2web-report", None)])
-@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench",
+    ("grounding-computer_use/osworld-report", None), ("grounding-computer_use/mind2web-report", None),
+    ("waa-report/.var/bench", "waa"), ("grounding-computer_use/waa-report", None)])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench", "waa",
                                   "plain", "plain-named-grounding", "plain-named-osworld", "no-suite"])
 def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch, capsys, folder, own, kind) -> None:
     """KAN-506: a PR's code writes a grounding artifact, so any other score in it is made up."""
@@ -1868,7 +1929,7 @@ def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch,
     assert ("::warning::Skipping" in capsys.readouterr().err) is (kind != own)
 
 
-@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench"])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench", "waa"])
 @pytest.mark.parametrize("also_grounding", [False, True])
 def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_grounding) -> None:
     """report_kind() and prepare() ask the shapes in one order, or a file with two shapes is judged as one benchmark and
@@ -1882,7 +1943,7 @@ def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_groundin
     assert {stored["suite"], stored["mode"]} == {dashboard.report_kind(report)} == {"grounding" if also_grounding else kind}
 
 
-@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench", "plain"])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "vpibench", "waa", "plain"])
 @pytest.mark.parametrize("by_hand", [False, True])
 def test_a_report_outside_any_artifact_folder_is_still_imported(tmp_path, monkeypatch, kind, by_hand) -> None:
     """The backfill of committed reports (dashboard/data/reports), and a file a person names by hand."""

@@ -117,6 +117,8 @@ def test_a_second_desktop_task_is_refused_with_a_link_to_the_first(
         # The follow-up box of the stopped task says the same, and keeps its words.
         page.goto(first)
         box = page.locator("#message-input")
+        # Until the task has loaded, the box is for a message to a running one and holds the words back (KAN-705).
+        expect(page.locator("#message-label")).to_have_text("What should I do next?")
         box.fill("Now send it too")
         page.locator("#message-send").click()
         expect(page.locator("#message-note")).to_have_text(f"{WORDS} Open that task")

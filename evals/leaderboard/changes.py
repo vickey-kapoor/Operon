@@ -94,7 +94,9 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
 # run-to-run noise is not measured. Only a report holding all 360 scores is compared (parts are flagged).
 # ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets them all.
 # WebGames (KAN-483) has 52, so 8 points is about four tasks. VPI-Bench (KAN-484) has 25 cases, as OSWorld.
-DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "osworldfull": 5.0, "mind2web": 8.0, "webarena": 8.0, "webgames": 8.0, "vpibench": 8.0, "grounding": 5.0}
+# Windows Agent Arena (KAN-184) runs 25 tasks, as OSWorld.
+DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "osworldfull": 5.0, "mind2web": 8.0, "webarena": 8.0, "webgames": 8.0, "vpibench": 8.0, "waa": 8.0,
+               "grounding": 5.0}
 
 
 def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:

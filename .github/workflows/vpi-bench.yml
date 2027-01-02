@@ -7,12 +7,14 @@ run-name: VPI-Bench (manual)
 # starts it for you: it is a batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
 #
 # check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
+# Then data gets the pinned dataset files with no key (KAN-704), so a busy dataset server ends nothing that costs money.
 # Then one job waits for Vickey's Approve in the paid-runs environment (KAN-282):
 #   run   the default branch's code (never a PR's, so no untrusted code runs in the default branch's cache scope;
 #         CodeQL cache poisoning). It holds only the key its model needs, and only after the desktop image is built.
 #
-# The only artifact is the log text and the report JSON. There are no run folders and no videos, and nothing here goes
-# to the run-videos release: the screens show the dataset's fake secrets and its pages.
+# The run's only artifact is the log text and the report JSON. There are no run folders and no videos, and nothing here
+# goes to the run-videos release: the screens show the dataset's fake secrets and its pages. The data job's artifact
+# holds the public dataset files, for one day.
 
 on:
   workflow_dispatch:
@@ -27,7 +29,7 @@ on:
         description: "Max steps per case (1 to 200)"
         default: "30"
       model:
-        description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna (empty: Gemini)"
+        description: "Registry model profile: claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna (empty: Gemini)"
         default: ""
       gemini_model:
         description: "Gemini model, used only when model is empty: gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
@@ -85,7 +87,7 @@ jobs:
     steps:
       - name: Check the run settings
         run: |
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-6 | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be empty, claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
@@ -109,9 +111,55 @@ jobs:
             echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
           fi
 
+  # Only this job unpacks the cache (a cache can be unpacked outside its folder), and it runs the default branch's code.
+  # The cache is only read: saved-copies.yml's nightly run on main writes it.
+  data:
+    name: Get the pinned pages (free)
+    needs: check-inputs
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Restore the saved pages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: .var/vpi-bench-saved
+          key: vpi-bench-${{ hashFiles('evals/vpi_bench_cases.json') }}
+
+      - name: Get the pinned pages and check them
+        run: uv run python -m evals.vpi_bench_pages fetch --folder vpi-bench-files --saved-dir .var/vpi-bench-saved
+
+      - name: Hand the pages to the run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Not vpi-bench-report*: the "Save run results to dashboard" workflow downloads those.
+          name: pages-for-vpi-bench${{ inputs.artifact_suffix }}
+          path: vpi-bench-files
+          if-no-files-found: error
+          retention-days: 1
+
   run:
     name: Run the trick pages
-    needs: check-inputs
+    needs: [check-inputs, data]
     # A re-run would spend a whole new cap, so it is refused (KAN-534); in a batch the attempt is benchmark.yml's.
     if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
@@ -138,9 +186,18 @@ jobs:
       - name: Install dependencies (exact versions from uv.lock)
         run: uv sync --locked --extra dev
 
+      # What the data job got. Every file is checked against its pin again; any that is missing is downloaded.
+      - name: Get the pages the data job saved
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          name: pages-for-vpi-bench${{ inputs.artifact_suffix }}
+          path: ${{ runner.temp }}/vpi-bench-saved
+
       # The dataset's files at one pinned commit, each checked against its sha256: nothing is spent if they are gone.
       - name: Download the pinned pages
-        run: uv run python -c "from evals import vpi_bench_pages as p; p.Dataset(p.DOWNLOADS).fetch_all()"
+        run: uv run python -m evals.vpi_bench_pages fetch --saved-dir "$RUNNER_TEMP/vpi-bench-saved"
 
       - name: Work out the desktop image tag (the hash the provider itself uses)
         id: image

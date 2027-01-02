@@ -232,6 +232,24 @@ def test_a_practice_answer_is_never_a_give_up_line(tmp_path, monkeypatch, rows, 
     assert live_bench._run_answer("x") == answer
 
 
+_SENT_BACK = {"status": "uncertain", "stop_condition_met": False}
+
+
+@pytest.mark.parametrize(
+    ("rows", "answer"),
+    [
+        ([_stop_row("Done.", "3") | {"verification_result": _SENT_BACK}, _words_row(None, "waiting")], None),
+        ([_stop_row("Done.", "3") | {"verification_result": _SENT_BACK}, _stop_row("Done.", "4")], "4"),
+        ([_stop_row("Done.", "4") | {"verification_result": {"status": "success", "stop_condition_met": True}}], "4"),
+    ],
+    ids=["sent back", "then accepted", "accepted"],
+)
+def test_a_practice_answer_was_not_sent_back(tmp_path, monkeypatch, rows, answer) -> None:
+    monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path)
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert live_bench._run_answer("x") == answer
+
+
 async def test_the_words_only_answer_survives_the_run_end_row(tmp_path, monkeypatch) -> None:
     store = FileBackedRunStore(tmp_path)
     run_id = store.create_run("How many are pending?").run_id

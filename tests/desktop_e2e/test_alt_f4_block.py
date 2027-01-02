@@ -23,14 +23,14 @@ import pytest
 
 from operon.agent.actions.translation import translate_computer_use_action
 
-from .helpers import sh
+from .helpers import WHEN_SHOWN_SOURCE, sh
 
 pytestmark = pytest.mark.desktop_container
 
 READY_FILE = "/tmp/kan315_ready"
 APP_PATTERN = "python3 /tmp/kan315_ap[p].py"  # the [p] keeps pkill from matching itself
 
-APP_SOURCE = '''\
+APP_SOURCE = WHEN_SHOWN_SOURCE + '''\
 import tkinter as tk
 
 root = tk.Tk()
@@ -40,12 +40,11 @@ tk.Label(root, text="close me with alt+F4", font=("DejaVu Sans", 20)).pack(expan
 
 
 def ready():
-    root.focus_force()
     open("/tmp/kan315_ready", "w").close()
 
 
 root.update()
-root.after(1500, ready)  # after the window manager has placed the window
+when_shown(root, ready, focus=root)
 root.mainloop()
 '''
 
@@ -79,7 +78,6 @@ def window(desktop):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if sh(desktop, f"test -f {READY_FILE}").returncode == 0:
-                time.sleep(0.5)
                 yield
                 return
             time.sleep(0.3)

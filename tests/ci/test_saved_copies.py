@@ -216,7 +216,7 @@ def test_a_server_that_stays_busy_ends_after_three_tries_and_a_copy_that_cannot_
 
 # -- the workflows ---------------------------------------------------------------------------------
 
-PREFIXES = ("osworld-source-", "webgames-source-", "grounding-")
+PREFIXES = ("osworld-source-", "webgames-source-", "grounding-", "vpi-bench-")
 PACK = "${{ runner.temp }}/osworld-source/osworld.pack"
 
 
@@ -244,7 +244,8 @@ def test_readers_only_restore_what_the_writer_saves_under_the_same_path_and_key(
     readers = [c for c in _caches() if c[0] != WRITER]
     assert {(file, job) for file, job, _, _ in readers} >= {
         ("osworld-free.yml", "probe"), ("osworld-free.yml", "setup-runner"), ("sanity-free.yml", "check"),
-        ("practice-free.yml", "check"), ("osworld-full-bench.yml", "osworld-source"), ("webgames.yml", "build-site")}
+        ("practice-free.yml", "check"), ("osworld-full-bench.yml", "osworld-source"), ("webgames.yml", "build-site"),
+        ("vpi-bench-free.yml", "check"), ("vpi-bench.yml", "data")}
     for file, job, _, step in _caches():
         assert step["uses"].startswith("actions/cache@" if file == WRITER else "actions/cache/restore@"), (file, job)
         assert re.fullmatch(r"actions/cache(/restore)?@[0-9a-f]{40}", step["uses"])
@@ -271,7 +272,7 @@ def test_the_writer_runs_daily_and_on_a_change_to_the_download_code() -> None:
     assert on["schedule"][0]["cron"].split()[2:] == ["*", "*", "*"]
     assert set(on["pull_request"]["paths"]) == {
         f".github/workflows/{WRITER}", "scripts/fetch-commit.sh", "evals/webgames.py", "evals/grounding.py",
-        "evals/grounding_files.json"}
+        "evals/grounding_files.json", "evals/vpi_bench_pages.py", "evals/vpi_bench_cases.json"}
     assert SCRIPT.stat().st_mode & 0o111 or os.name == "nt"
 
 

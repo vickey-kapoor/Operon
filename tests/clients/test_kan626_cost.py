@@ -15,6 +15,7 @@ import httpx
 import pytest
 from PIL import Image
 
+from evals import bench_runner
 from operon.agent.backends.base import BackendCompatibilityError, ModelBlockedError
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
@@ -661,3 +662,16 @@ async def test_a_usage_typed_message_with_no_iterations_is_priced_as_served() ->
     served = client.latest_usage()
     assert served.estimated_cost_usd == pytest.approx((1000 * 8 + 100 * 40) / 1_000_000)
     assert not served.lost_calls
+
+
+async def test_kan_708_a_reply_with_no_usage_still_says_which_model_answered(tmp_path: Path) -> None:
+    reply = _reply()
+    del reply["usage"]
+    client = AnthropicComputerUseHttpClient(api_key="fake", model="claude-sonnet-5-6", transport=Script(reply).transport)
+    await client.generate_turn(system="s", messages=[{"role": "user", "content": "go"}])
+    usage = client.latest_usage()
+    assert (usage.answered_by, usage.lost_calls, usage.estimated_cost_usd) == ({MODEL: 1}, 1, None)
+    step = tmp_path / "run" / "step_1"
+    step.mkdir(parents=True)
+    (step / "computer_use_usage.json").write_text(usage.model_dump_json(), encoding="utf-8")
+    assert bench_runner.run_usage("run", tmp_path)["answered_by"] == {MODEL: 1}

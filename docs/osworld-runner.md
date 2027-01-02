@@ -105,7 +105,7 @@ and with hybrid and the done check.
   screen model keeps its own plan. Cell and label: `· running plan`.
 - `--planner <Claude model>` (workflow input `planner`, batch word `planner=<id>`) sets `OPERON_SUBTASK_PLANNER=on`
   and `OPERON_SUBTASK_PLANNER_MODEL`: a planner model gives the screen model one subtask at a time. The ids are
-  `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
+  `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
 
 The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
 `ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic
@@ -358,6 +358,8 @@ on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld
   it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
   step cap and model inputs. The report is the `waa-report` artifact. Vision only: there is no hybrid.
+- `evals.waa` changes one task (7b6c7e24, cookies) in two ways: tab URLs go on the Chrome launch (Chrome 136+ blocks the debug port),
+  and Chrome is closed before cookie scoring (it locks the cookie file while open). WAA's files are not edited.
 - The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
   starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
   rebuild with `task=build-image` before then (not checked how WAA's tasks behave near the end of the trial).

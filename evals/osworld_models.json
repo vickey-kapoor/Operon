@@ -1,6 +1,7 @@
 {
   "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by python -m operon.models.catalog --write; do not edit.",
   "profiles": {
+    "claude-sonnet-5-6": "Claude Sonnet 5.6",
     "claude-sonnet-5-5": "Claude Sonnet 5.5",
     "claude-opus-5-5": "Claude Opus 5.5",
     "claude-fable-5-2": "Claude Fable 5.2",

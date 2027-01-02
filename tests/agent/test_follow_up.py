@@ -25,6 +25,7 @@ from operon.models.execution import ExecutedAction
 from operon.models.plan import RunningPlan
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
+from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.frontdoor import build_loop
 
@@ -298,3 +299,22 @@ def test_the_account_keeps_the_answer_the_plan_held(logged: bool) -> None:
     final = next(line for line in account.splitlines() if line.startswith("Final message: "))
     assert "The lamp costs 40, sold with [secret]." in final and PASSWORD not in account
     assert final.count("The lamp costs 40") == 1
+
+
+@pytest.mark.parametrize("logged", [True, False])
+@pytest.mark.parametrize("accepted", [True, False])
+def test_the_account_has_no_final_message_from_a_done_sent_back(logged: bool, accepted: bool) -> None:
+    stop = AgentAction(action_type=ActionType.STOP, text="The lamp costs 40.")
+    executed = ExecutedAction(action=stop, success=True, detail="stopped")
+    check = VerificationResult(status=VerificationStatus.SUCCESS if accepted else VerificationStatus.UNCERTAIN,
+                               expected_outcome_met=accepted,
+                               stop_condition_met=accepted, reason="checked")
+    earlier = AgentState(run_id="r", intent=FIRST, status=RunStatus.FAILED, action_history=[executed],
+                         verification_history=[check])
+    rows = []
+    if logged:
+        decision = PolicyDecision(action=stop, rationale="Done.", confidence=0.9, active_subgoal="s")
+        rows = [SimpleNamespace(executed_action=executed, policy_decision=decision, plan_answer="40",
+                                verification_result=check)]
+
+    assert ("Final message: " in build_account(earlier, rows)) is accepted

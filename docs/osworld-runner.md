@@ -248,6 +248,23 @@ A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`
 a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs one Approve click per OSWorld cell,
 and its cells run one after another.
 
+## Browser benchmarks on the same VM (KAN-717)
+
+Nothing uses this yet: the browser benchmarks still run on GitHub's machines until their workflows move (KAN-719 to
+KAN-722).
+
+- **Setup.** `scripts/osworld-vm/setup-bench.sh` installs uv, Operon from `uv.lock`, Chromium and a pinned static ffmpeg
+  under `~/operon-bench` (uv's Pythons and the download caches too), with no admin rights. It does not touch `~/operon-venv`, which OSWorld and the sanity test use.
+  Later steps of the job find `uv`, `python` and `ffmpeg` on PATH, and `uv run` uses that venv. Call it before any step
+  that holds a model key.
+- **Disk.** It refuses to start with less than 10 GB free and says how much there is; a workflow that needs more sets
+  `BENCH_MIN_FREE_GB`.
+- **Cleanup.** `scripts/osworld-vm/cleanup-bench.sh <benchmark>` removes that benchmark's containers, networks and images
+  by name, in an `if: always()` step. It cannot be given an image name, so it never removes OSWorld's or Windows Agent
+  Arena's, and it never prunes. For VPI-Bench it also removes the Buildx builder and its layers.
+- **Free check.** `bench-setup-free.yml` runs the setup on Debian 12 with the VM's packages and a user without root, then
+  the scripted browser tasks, and checks their videos are H.264.
+
 ## One part of OSWorld's full list on the same VM (KAN-524)
 
 Start it by hand only: Actions > **Run OSWorld full list, one part (own VM)** (`osworld-full-bench.yml`) > Run workflow.
@@ -358,8 +375,9 @@ on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld
   it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
   step cap and model inputs. The report is the `waa-report` artifact. Vision only: there is no hybrid.
-- `evals.waa` changes one task (7b6c7e24, cookies) in two ways: tab URLs go on the Chrome launch (Chrome 136+ blocks the debug port),
-  and Chrome is closed before cookie scoring (it locks the cookie file while open). WAA's files are not edited.
+- `evals.waa` changes two tasks. For 7b6c7e24 (cookies), tab URLs go on the Chrome launch (Chrome 136+ blocks the debug
+  port), and Chrome is closed before cookie scoring (it locks the cookie file while open). For 91A30BE9 (Clock), setup
+  waits up to about 5 minutes for Clock's first-start update. WAA's files are not edited.
 - The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
   starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
   rebuild with `task=build-image` before then (not checked how WAA's tasks behave near the end of the trial).

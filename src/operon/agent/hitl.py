@@ -17,6 +17,7 @@ import httpx
 
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
+from operon.core.text_parts import whole_characters
 from operon.core.urls import site_of
 from operon.models.common import RunStatus
 
@@ -72,7 +73,7 @@ async def generate_hitl_message(
             elements=", ".join(visible_element_names[:10]) or "none visible",
         )
         raw = await gemini_client.generate_policy(prompt)
-        msg = raw.strip()
+        msg = whole_characters(raw).strip()  # KAN-652: it is saved as the pause message
         if msg:
             return msg
     except Exception as exc:

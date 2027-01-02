@@ -16,6 +16,7 @@ from typing import Any
 from operon.agent.intent_check import _latest_usage
 from operon.agent.task_note import build_task_note
 from operon.core.secret_text import default_masker, loop_text
+from operon.core.text_parts import whole_characters
 from operon.core.untrusted import mark
 from operon.models.common import RunFailureCause
 from operon.models.execution import ExecutedAction
@@ -108,10 +109,10 @@ def parse_lesson(raw: str) -> str | None:
     fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
     try:
         data = json.loads(fenced.group(1) if fenced else text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     lesson = data.get("lesson") if isinstance(data, dict) else None
-    return lesson.strip() if isinstance(lesson, str) else None  # masked before its whitespace is collapsed
+    return whole_characters(lesson).strip() if isinstance(lesson, str) else None  # masked before its whitespace is collapsed
 
 
 async def write_lesson(client: Any, prompt: str) -> LessonResult:
@@ -123,7 +124,7 @@ async def write_lesson(client: Any, prompt: str) -> LessonResult:
         # A 200 reply with usage but no usable text is billed before the client raises: keep that cost.
         usage = _latest_usage(client)
         usage = usage if usage is not before else None
-        return LessonResult(error=f"{type(exc).__name__}: {exc}", usage=usage, prompt=prompt)
+        return LessonResult(error=whole_characters(f"{type(exc).__name__}: {exc}"), usage=usage, prompt=prompt)
     lesson = parse_lesson(raw)
     return LessonResult(
         lesson=lesson or "",

@@ -195,14 +195,24 @@ def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
             "server": bool(state["server"]), "windows": [str(title) for title in state["windows"]]}
 
 
+def _sent_back(row: dict[str, Any]) -> bool:
+    """``done_proof.sent_back`` on a saved row, without Operon. Ask only about a stop."""
+    check = row.get("verification_result")
+    return isinstance(check, dict) and check.get("status") == "uncertain" and check.get("stop_condition_met") is False
+
+
 def final_words(run_dir: Path | None) -> str | None:
     """The run's answer. A model that answers in words before any action gets no stop row (the run ends as
     model_only_talked), so then its last words are taken, as in ``evals.webarena.final_words``."""
     rows = bench_runner.read_steps(run_dir) if run_dir else []
     answer = None
+    stopped_back = False  # the last row is a stop that a check sent back
     for row in rows:
-        answer = bench_runner.final_answer(row) or answer
-    if answer is None and rows:
+        found = bench_runner.final_answer(row)
+        stopped_back = found is not None and _sent_back(row)
+        if not stopped_back:
+            answer = found or answer
+    if answer is None and rows and not stopped_back:
         decision = rows[-1].get("policy_decision") or {}
         if isinstance(decision.get("words_only"), str):
             answer = decision["words_only"] or decision.get("rationale")

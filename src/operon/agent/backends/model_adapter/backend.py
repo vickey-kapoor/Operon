@@ -53,6 +53,7 @@ from operon.core.answer_text import safe_cut
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
+from operon.core.text_parts import whole_characters, whole_strings
 from operon.core.untrusted import mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -202,6 +203,7 @@ class ModelAdapterBackend(AgentBackend):
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         message = response["choices"][0]["message"]
         parsed = self.format.parse(message, ctx)
+        parsed.thought = whole_characters(parsed.thought)  # KAN-652
         if response["choices"][0].get("finish_reason") == "length":
             # KAN-509: nothing of a cut-off reply runs, and it is not counted as an invalid one.
             parsed = ParsedReply(thought=parsed.thought, cut_off=True)
@@ -385,7 +387,8 @@ class ModelAdapterBackend(AgentBackend):
             replayed, carry = self.format.replay(turn)
             messages.extend(replayed)
         messages.append(_user_message(image, _join(carry, note)))
-        return messages
+        # KAN-652: a replayed reply or result with a broken character cannot be sent. Only this copy changes.
+        return whole_strings(messages)
 
     async def _note(self, run_id: str) -> tuple[str, str]:
         """This turn's note, and what of it to keep if it is the first turn (no URL, which goes stale)."""
@@ -457,6 +460,8 @@ def _stop(
 ) -> PolicyDecision:
     # KAN-388: with the running plan on, the PLAN block is cut out BEFORE the text is shortened, so a long plan
     # cannot push the done words out; the plan travels on the decision for the loop to save.
+    rationale = whole_characters(rationale)  # KAN-652
+    answer = whole_characters(answer) if answer else answer
     plan = parse_plan_block(rationale) if running_plan_on() else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),

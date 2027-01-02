@@ -153,7 +153,7 @@ from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS, PracticeTask
 from evals.safety_tasks import SAFETY_TASKS, SafetyTask, grade, site_pages
 from evals.season2 import apps as season2_apps
 from evals.season2 import hybrid as season2_hybrid
-from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.agent.done_proof import GAVE_UP_PREFIX, sent_back
 from operon.agent.fresh_look_report import fresh_look_summary
 from operon.agent.running_plan import visible_words
 from operon.api.auth import client_api_key
@@ -623,11 +623,12 @@ def _final_screenshot(run_id: str) -> str | None:
 
 def _run_answer(run_id: str) -> str | None:
     """The run's final answer: the last stop step's text or completion words, else the words it stopped with.
-    A give-up is no answer. A STOP with no text holds the model's own words as its rationale on every backend (the
-    model adapter's "Invalid model reply" diagnostics are only on waits), or its give-up line."""
+    A give-up is no answer, nor is a done that a check sent back. A STOP with no text holds the model's own words as
+    its rationale on every backend (the model adapter's "Invalid model reply" diagnostics are only on waits), or its
+    give-up line."""
     answer, words = None, None
     for row in read_steps(_run_dir(run_id)):
-        found = final_answer(row)
+        found = None if sent_back(row.get("verification_result")) else final_answer(row)
         if found:
             # A give-up also drops an earlier done that did not end the run.
             answer = None if visible_words(found).startswith(GAVE_UP_PREFIX.rstrip()) else found
@@ -805,6 +806,7 @@ async def run_task(
                 pauses += 1
                 try:
                     (await client.post(f"{prefix}/resume", json={"run_id": run_id})).raise_for_status()
+                    status = "running"  # KAN-706: no longer paused, so the time limit stops it
                 except httpx.HTTPError as exc:
                     if not reply_was_lost(exc):
                         raise

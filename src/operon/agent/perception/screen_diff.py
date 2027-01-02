@@ -116,8 +116,8 @@ def dominant_color(rgb: bytes, stride: int = 16) -> tuple[int, int, int]:
     """The most common colour in raw RGB bytes (histogram mode over 5-bit quantised pixels)."""
     import numpy as np
 
-    px = np.frombuffer(rgb, dtype=np.uint8)
-    px = px[: len(px) // 3 * 3].reshape(-1, 3)[::stride]
+    flat = np.frombuffer(rgb, dtype=np.uint8)
+    px = flat[: len(flat) // 3 * 3].reshape(-1, 3)[::stride]
     if len(px) == 0:
         return (255, 255, 255)
     quant = px >> 3

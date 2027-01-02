@@ -193,13 +193,16 @@ def test_the_machine_counts_until_the_clouds_records_give_its_share() -> None:
     vm = {"vm": "operon-osworld (n2-standard-4)", "vm_cost_usd": Decimal("0.75")}
     assert mb.unbilled_machine_cost(run_row(**vm), NOW) == Decimal("0.75")
     assert mb.unbilled_machine_cost(run_row(**vm, in_cloud=True), NOW) == 0
-    assert mb.unbilled_machine_cost(run_row(vm=vm["vm"], vm_cost_usd=None), NOW) == mb.GOOGLE_VM_USD
+    unseen = {"vm": vm["vm"], "vm_cost_usd": None, "vm_usd_per_hour": Decimal("0.5")}  # no span here: just the allowance
+    assert mb.unbilled_machine_cost(run_row(**unseen), NOW) == mb.GOOGLE_VM_USD
+    with pytest.raises(mb.Unknown, match="price is not known"):
+        mb.machine_cost(run_row(vm="self-hosted runner", vm_cost_usd=None), NOW)
     assert mb.unbilled_machine_cost(run_row(), NOW) == 0
     assert mb.unbilled_machine_cost(run_row(recorded=False, google_vm=True), NOW) == mb.GOOGLE_VM_USD
     assert mb.unbilled_machine_cost(run_row(recorded=False, google_vm=False), NOW) == 0
     # In full, whatever the records hold.
     assert mb.machine_cost(run_row(**vm, in_cloud=True), NOW) == Decimal("0.75")
-    assert mb.machine_cost(run_row(vm=vm["vm"], vm_cost_usd=None, in_cloud=True), NOW) == mb.GOOGLE_VM_USD
+    assert mb.machine_cost(run_row(**unseen, in_cloud=True), NOW) == mb.GOOGLE_VM_USD
     assert mb.machine_cost(run_row(in_cloud=True), NOW) == 0
 
 
@@ -279,7 +282,7 @@ def test_a_run_added_or_an_amount_raised_never_lowers_what_counts() -> None:
     def one() -> dict:
         over = random.random() < 0.7
         return run_row(**aside(random.randrange(50), random.choice(["2026-11", "2026-12"]), set_at=ago()),
-                       conclusion="success" if over else None, created_at=ago(), vm="operon-osworld",
+                       conclusion="success" if over else None, created_at=ago(), vm="operon-osworld", vm_usd_per_hour=Decimal("0.2"),
                        finished_at=ago() if over else None, model_cost_usd=Decimal(random.randrange(40)),
                        vm_cost_usd=random.choice([None, Decimal(random.randrange(5))]), in_cloud=random.random() < 0.5,
                        model_cost_gaps=random.choice([[], ["no_report"]]),
@@ -561,7 +564,7 @@ def test_cloud_cost_and_a_runs_vm(capsys, db: Db) -> None:
     db.run(7, model_cost_usd=0, vm="operon-osworld (n2-standard-4)", vm_cost_usd=2)
     assert db.ask(capsys, "98")
     assert not db.ask(capsys, "98.01")
-    db("INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (7, 1.5, now())")
+    db("INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (7, 1.5, '2026-12-27T00:00:00Z')")
     db.cloud(date(2026, 12, 21), 1.5, sku="N2 Instance Core", grain="hour")
     # The records' side has 1.5, once. The Cost tab's side has it and the run's machine in full: twice, on purpose.
     assert db.ask(capsys, "96.5")
@@ -574,7 +577,7 @@ def test_a_hole_in_the_records_does_not_lose_a_later_runs_machine(capsys, db: Db
     db.cloud(date(2026, 12, 21), 2, sku="N2 Instance Core", grain="hour")  # most days are missing: 70 stays
     db.run(7, model_cost_usd=5, vm="operon-osworld (n2-standard-4)", vm_cost_usd=2,
            finished_at=datetime(2026, 12, 25, 12, tzinfo=timezone.utc))  # after the bill was typed
-    db("INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (7, 2, now())")
+    db("INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (7, 2, '2026-12-27T00:00:00Z')")
     assert db.ask(capsys, "23")
     assert Decimal(db.last()[3]["used"]) == 77
     assert not db.ask(capsys, "23.01")
@@ -746,6 +749,53 @@ def test_two_finished_sessions_and_one_never_seen_to_stop_count_their_whole_span
     assert db("SELECT vm_cost_usd, model_cost_gaps FROM run_costs") == [(None, ["no_paid_task_ran"])]
     assert not db.ask(capsys, "96.50")
     assert Decimal(db.last()[3]["used"]) >= Decimal(str(34 * VM_USD_PER_HOUR))
+
+
+def imported(db: Db, tmp_path: Path, jobs: list[dict]) -> None:
+    run = {"id": 7, "status": "completed", "conclusion": "failure", "run_attempt": 1,
+           "created_at": "2026-12-20T00:00:00Z", "html_url": "https://example.invalid/runs/7"}
+    (tmp_path / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
+    db(SCHEMA)
+    with db.psycopg.connect(db.url) as conn:
+        assert import_run_cost(tmp_path / "run.json", tmp_path / "jobs.json", conn) == 7
+
+
+def test_a_machine_with_no_known_price_refuses_until_its_cost_is_typed(capsys, db: Db, tmp_path) -> None:
+    imported(db, tmp_path, [{"name": "Do the work", "conclusion": "success", "run_attempt": 1, "labels": ["self-hosted"],
+                             "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T10:00:00Z",
+                             "steps": [{"name": "x", "conclusion": "success"}]}])
+    assert db("SELECT vm_usd_per_hour, vm_cost_usd FROM run_costs") == [(None, None)]
+    assert not db.ask(capsys, "1")
+    assert db.last()[2] == "run 7 ran on a machine whose price is not known"
+    db("UPDATE run_costs SET vm_cost_usd = 12 WHERE run_id = 7")
+    assert db.ask(capsys, "88")
+    assert not db.ask(capsys, "88.01")
+
+
+def test_the_checked_runs_own_machine_with_no_known_price_refuses(capsys, db: Db) -> None:
+    db.run(7, conclusion=None, finished_at=None, model_cost_usd=0, vm="self-hosted runner", vm_cost_usd=None)
+    assert not db.ask(capsys, "1", 7)
+    assert db.last()[2] == "run 7 ran on a machine whose price is not known"
+
+
+@pytest.mark.parametrize(("share", "counts"), [
+    ({}, False),
+    ({"computed_at": "2026-12-19T00:00:00Z"}, True),  # worked out before the record was imported again
+    ({"billed_through": "2026-12-20T00:00:00Z"}, True),  # the export did not reach the run's end
+], ids=["covers the record", "older than the record", "not billed to the end"])
+def test_a_cloud_share_counts_only_for_the_record_it_covers(capsys, db: Db, share: dict, counts: bool) -> None:
+    db.typed(10, items=[*model_items(0), {"group": "Other", "item": "Example tool", "usd": 10, "counted": True}])
+    ended = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)  # long before the bill was typed
+    # A later attempt's record, imported on the 22nd, with a dearer machine.
+    db.run(7, model_cost_usd=0, vm="operon-osworld (n2-standard-4)", vm_cost_usd=8, created_at=ended,
+           finished_at=ended, imported_at="2026-12-22T00:00:00Z")
+    row = {"computed_at": "2026-12-23T00:00:00Z", "billed_through": "2026-12-23T00:00:00Z", **share}
+    db("INSERT INTO cloud_run_costs (run_id, vm_usd, computed_at, billed_through) VALUES (7, 1, %s, %s)",
+       (row["computed_at"], row["billed_through"]))
+    assert db.ask(capsys, "1")
+    # The records' side has the machine only while no share covers it: 8, beside the bill's 10 or the runs' own.
+    assert Decimal(db.last()[3]["used"]) == (18 if counts else 10)
 
 
 def test_the_checked_runs_own_machine_counts_by_its_span_when_its_cost_is_not_known(capsys, db: Db) -> None:

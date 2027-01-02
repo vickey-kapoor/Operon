@@ -30,7 +30,6 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from evals.cloud_bill import DISK_SKU
-from evals.run_costs import AZURE_VM_USD_PER_HOUR, VM_USD_PER_HOUR
 
 # Only a PR that Vickey merges changes these two. The typed bill's cap_usd is never read.
 MONTH_CAP_USD = Decimal("100")
@@ -50,7 +49,8 @@ RUNS = """
 SELECT k.run_id, r.run_id IS NOT NULL AS recorded, r.conclusion, r.created_at, r.first_job_at, r.finished_at, r.vm,
        r.vm_usd_per_hour::numeric AS vm_usd_per_hour, r.vm_cost_usd::numeric AS vm_cost_usd,
        r.model_cost_usd::numeric AS model_cost_usd, r.model_cost_gaps,
-       l.run_id IS NOT NULL AS has_lost, l.entry AS lost, c.run_id IS NOT NULL AS in_cloud,
+       l.run_id IS NOT NULL AS has_lost, l.entry AS lost,
+       COALESCE(c.computed_at >= r.imported_at AND c.billed_through >= r.finished_at, false) AS in_cloud,
        b.run_id IS NOT NULL AS set_aside, b.month, b.limit_usd, b.google_vm, b.checked_at AS set_at, b.real_usd
   FROM (SELECT run_id FROM run_costs UNION SELECT run_id FROM paid_run_budget) k
   LEFT JOIN run_costs r ON r.run_id = k.run_id
@@ -153,15 +153,17 @@ def machine_cost(run: Mapping[str, Any], now: datetime) -> Decimal:
     if not start:
         raise Unknown(f"run {run['run_id']} has no time on record")
     end = run["finished_at"] or min(now, start + LONGEST_RUN)
-    rate = run["vm_usd_per_hour"]
-    rate = Decimal(str(max(VM_USD_PER_HOUR, AZURE_VM_USD_PER_HOUR))) if rate is None else cost(rate)
+    if run["vm_usd_per_hour"] is None:
+        raise Unknown(f"run {run['run_id']} ran on a machine whose price is not known")
+    rate = cost(run["vm_usd_per_hour"])
     hours = Decimal(str(max(0.0, (end - start).total_seconds()))) / 3600
     return cents_up(GOOGLE_VM_USD + rate * hours)
 
 
 def unbilled_machine_cost(run: Mapping[str, Any], now: datetime) -> Decimal:
-    """What to add next to the clouds' records: 0 once they have given this run's own share (cloud_run_costs). Days of
-    records are no proof of it: disks are billed on days whose machine hours are missing."""
+    """What to add next to the clouds' records: 0 once they have given this run's own share (cloud_run_costs), worked
+    out from its present record. Days of records are no proof of it: disks are billed on days whose machine hours are
+    missing."""
     return Decimal(0) if run["recorded"] and run["in_cloud"] else machine_cost(run, now)
 
 

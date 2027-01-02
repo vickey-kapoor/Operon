@@ -222,7 +222,15 @@ per provider, as the record does not say which provider a run used; when such ru
 items, the difference is added. Until Google's records give a run's share, its VM is added too.
 
 A VM whose time is not known counts $3.50 plus the hours from the run's first job to its end at the VM's hourly price.
-Azure with no records at all in the last 75 days counts as closed, at $0; with older records only, it refuses.
+A machine with no known price (`vm_usd_per_hour` and `vm_cost_usd` both empty) refuses every paid run until its cost is
+typed in `run_costs`; a later import of that run replaces it. The number is made up:
+
+```sql
+UPDATE run_costs SET vm_cost_usd = 1.23 WHERE run_id = 77;
+```
+
+Azure with no fixed-cost records in the last 75 days (virtual machine hours do not count) is taken as closed, at $0.
+With older fixed-cost records only, it refuses.
 
 A run that crosses midnight at month end counts in both months. Some costs can be counted twice, on purpose: a run's
 Gemini calls and its machine time (by the run and in the cloud's bill), and a run that ended just before the bill was

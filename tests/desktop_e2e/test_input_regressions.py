@@ -20,7 +20,7 @@ from operon.environments.osworld import _plain_snippet
 from operon.models.common import RunStatus
 from operon.models.policy import ActionType, AgentAction
 
-from .helpers import sh
+from .helpers import WHEN_SHOWN_SOURCE, sh, wait_until
 from .test_linux_desktop import call, run_script, say
 
 pytestmark = pytest.mark.desktop_container
@@ -33,7 +33,7 @@ WAIT_LIMIT_S = 15  # for a ready file or for logged events
 
 # A window that appends one line per X11 wheel notch (Button-4 up, Button-5 down) and, in
 # "flat" mode, per left press. In "type" mode, log the entry on Return. Solid grey (equal RGB channels, so the servo sees zero variance) with one big text label.
-WINDOW_SOURCE = '''\
+WINDOW_SOURCE = WHEN_SHOWN_SOURCE + '''\
 import json
 import os
 import sys
@@ -78,15 +78,13 @@ def ready():
             "flat": [root.winfo_rootx() + 400, root.winfo_rooty() + 220],
             "label": centre(label) if mode == "flat" else None,
             "entry": centre(entry) if mode == "type" else None}
-    if mode == "type":
-        entry.focus_force()
     with open("/tmp/inp-ready.json.tmp", "w") as handle:
         json.dump(data, handle)
     os.replace("/tmp/inp-ready.json.tmp", "/tmp/inp-ready.json")
 
 
 root.update()
-root.after(1500, ready)
+when_shown(root, ready, focus=entry if mode == "type" else None)
 root.mainloop()
 '''
 
@@ -163,40 +161,18 @@ def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_pa
         say("The task is complete."),
     ]
     status, _steps, _client, log = asyncio.run(
-        run_script(desktop, tmp_path, "Scroll down in the window", script, grade=lambda: events(desktop))
+        run_script(desktop, tmp_path, "Scroll down in the window", script,
+                   grade=lambda: settled_events(desktop, 3))
     )
     assert status is RunStatus.SUCCEEDED
     assert log == ["wheel-down"] * 3
 
 
-# For the guest windows below: write the ready file only once each (window, x, y) shows that window on the real screen.
-WHEN_SHOWN_SOURCE = '''\
-import os
-import tkinter as tk
-
-
-def when_shown(spots):
-    def shows(window, x, y):
-        try:
-            found = window.winfo_containing(x, y)
-            return found is not None and str(found.winfo_toplevel()) == str(window) and bool(window.winfo_viewable())
-        except KeyError:  # a window Tkinter did not make
-            return False
-
-    def check():
-        if not all(shows(*spot) for spot in spots):
-            spots[0][0].after(50, check)
-            return
-        with open("/tmp/inp-ready.json.tmp", "w") as handle:
-            handle.write("{}")
-        os.replace("/tmp/inp-ready.json.tmp", "/tmp/inp-ready.json")
-
-    spots[0][0].after(50, check)
-'''
-
 # Two windows side by side that log each wheel notch, and a run of a real scroll (the desktop's or OSWorld's) that goes back and
 # forth between them, so each scroll lands on the window that is not active yet.
 TWO_WINDOWS_SOURCE = WHEN_SHOWN_SOURCE + '''\
+import os
+import tkinter as tk
 
 left = tk.Tk()
 left.geometry("400x300+50+150")
@@ -204,7 +180,14 @@ right = tk.Toplevel(left)
 right.geometry("400x300+650+150")
 for window in (left, right):
     window.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("wheel-down\\n"))
-when_shown([(left, 250, 300), (right, 850, 300)])
+
+def ready():
+    with open("/tmp/inp-ready.json.tmp", "w") as handle:
+        handle.write("{}")
+    os.replace("/tmp/inp-ready.json.tmp", "/tmp/inp-ready.json")
+
+
+when_shown(left, ready, spots=lambda: [(left, 250, 300), (right, 850, 300)])
 left.mainloop()
 '''
 SCROLL_ROUNDS = 60
@@ -255,6 +238,8 @@ def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window, 
 
 # A borderless window over the top-left corner that logs each wheel notch, and one scroll each way at (0, 0).
 CORNER_WINDOW_SOURCE = WHEN_SHOWN_SOURCE + '''\
+import os
+import tkinter as tk
 
 root = tk.Tk()
 root.overrideredirect(True)
@@ -264,7 +249,14 @@ root.attributes("-topmost", True)
 root.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("down\\n"))
 root.bind("<Shift-Button-4>", lambda e: open("/tmp/inp-events.log", "a").write("left\\n"))
 root.bind("<Button-1>", lambda e: open("/tmp/inp-events.log", "a").write("press\\n"))
-when_shown([(root, 0, 0), (root, 100, 100)])
+
+def ready():
+    with open("/tmp/inp-ready.json.tmp", "w") as handle:
+        handle.write("{}")
+    os.replace("/tmp/inp-ready.json.tmp", "/tmp/inp-ready.json")
+
+
+when_shown(root, ready, spots=lambda: [(root, 0, 0), (root, 100, 100)])
 root.mainloop()
 '''
 CORNER_SCROLLS = '''\
@@ -335,10 +327,10 @@ def _drag_script(start: list[int], end: list[int]) -> list[dict]:
     ]
 
 
-def _drag(desktop, tmp_path, start: list[int], end: list[int]) -> list[str]:
+def _drag(desktop, tmp_path, start: list[int], end: list[int], presses: int) -> list[str]:
     _status, _steps, _client, log = asyncio.run(
         run_script(desktop, tmp_path, "Drag in the window", _drag_script(start, end),
-                   grade=lambda: events(desktop))
+                   grade=lambda: settled_events(desktop, presses))
     )
     return log
 
@@ -348,9 +340,9 @@ def test_drag_from_a_flat_area_is_refused_by_the_visual_servo(desktop, window, t
     empty space. Dragging from the flat area logs no press; a drag from the label logs one."""
     points = window("flat")
     end = [points["flat"][0] - 150, points["flat"][1]]
-    assert _drag(desktop, tmp_path / "flat", points["flat"], end) == []
+    assert _drag(desktop, tmp_path / "flat", points["flat"], end, 0) == []
     sh(desktop, f"rm -f {EVENT_LOG}")
-    assert _drag(desktop, tmp_path / "label", points["label"], end) == ["press"]
+    assert _drag(desktop, tmp_path / "label", points["label"], end, 1) == ["press"]
 
 
 def test_less_than_arrives_intact_on_linux_desktop(desktop, window, tmp_path):
@@ -360,9 +352,13 @@ def test_less_than_arrives_intact_on_linux_desktop(desktop, window, tmp_path):
         call("type_text_at", **grid(points["entry"]), text=text, press_enter=True),
         say("The task is complete."),
     ]
+    def log_line() -> str:
+        wait_until(lambda: sh(desktop, f"cat {EVENT_LOG}").stdout.endswith("\n"), WAIT_LIMIT_S)
+        return sh(desktop, f"cat {EVENT_LOG}").stdout
+
     status, _steps, _client, typed = asyncio.run(
         run_script(desktop, tmp_path, "Type the text exactly", script,
-                   grade=lambda: sh(desktop, f"cat {EVENT_LOG}").stdout)
+                   grade=log_line)
     )
     assert status is RunStatus.SUCCEEDED
     assert typed == text + "\n"

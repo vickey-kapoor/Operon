@@ -737,6 +737,7 @@ async def run_task(
     mark = started  # when the running phase began
     judge_cost_unknown = False
     cut_off_mid_call = False
+    stepping = False  # a desktop step was sent and has no reply yet
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -786,7 +787,9 @@ async def run_task(
         while time.monotonic() - started < timeout_s:
             if mode in DESKTOP_MODES:
                 # The desktop API has no background loop: each POST advances the run one step.
+                stepping = True
                 response = await client.post(f"{prefix}/step", json={"run_id": run_id})
+                stepping = False
             else:
                 await asyncio.sleep(2)
                 response = await client.get(f"{prefix}/run/{run_id}")
@@ -818,6 +821,9 @@ async def run_task(
             elif on_run:
                 on_run(run_id)
         if run_id:
+            # KAN-691: the browser's loop may be in a model call, which the stop below cuts off. A desktop run is in
+            # one only while a step has no reply.
+            cut_off_mid_call = mode == "browser" or (stepping and request_may_have_run(exc))
             # The run may still be going on the server (a failed poll is not a
             # finished run): stop it so it doesn't keep spending model calls.
             try:

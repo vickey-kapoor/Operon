@@ -248,6 +248,23 @@ A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`
 a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs one Approve click per OSWorld cell,
 and its cells run one after another.
 
+## Browser benchmarks on the same VM (KAN-717)
+
+Nothing uses this yet: the browser benchmarks still run on GitHub's machines until their workflows move (KAN-719 to
+KAN-722).
+
+- **Setup.** `scripts/osworld-vm/setup-bench.sh` installs uv, Operon from `uv.lock`, Chromium and a pinned static ffmpeg
+  under `~/operon-bench`, with no admin rights. It does not touch `~/operon-venv`, which OSWorld and the sanity test use.
+  Later steps of the job find `uv`, `python` and `ffmpeg` on PATH, and `uv run` uses that venv. Call it before any step
+  that holds a model key.
+- **Disk.** It refuses to start with less than 10 GB free and says how much there is; a workflow that needs more sets
+  `BENCH_MIN_FREE_GB`.
+- **Cleanup.** `scripts/osworld-vm/cleanup-bench.sh <benchmark>` removes that benchmark's containers, networks and images
+  by name, in an `if: always()` step. It cannot be given an image name, so it never removes OSWorld's or Windows Agent
+  Arena's, and it never prunes. Docker's build cache is not touched.
+- **Free check.** `bench-setup-free.yml` runs the setup on Debian 12 with the VM's packages and a user without root, then
+  the scripted browser tasks, and checks their videos are H.264.
+
 ## One part of OSWorld's full list on the same VM (KAN-524)
 
 Start it by hand only: Actions > **Run OSWorld full list, one part (own VM)** (`osworld-full-bench.yml`) > Run workflow.

@@ -1,0 +1,71 @@
+# KAN-717: the browser benchmarks' setup on the paid VM, checked on the same Linux as far as a container goes: Debian 12,
+# the VM's package list and a user with no root. Then the scripted browser tasks with a fake key. $0, no secrets.
+name: Check the Google machine's browser benchmark setup (free)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/osworld-vm/setup-bench.sh
+      - scripts/osworld-vm/setup-app.sh
+      - infra/gcp/startup.sh
+      - uv.lock
+      - evals/run_video.py
+      - evals/sanity_free.py
+      - .github/workflows/bench-setup-free.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-setup-free-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    name: Set up and run browser tasks on a plain Debian 12, like our VM
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the paid VM's packages (the list in infra/gcp/startup.sh) and add its user
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          read -ra packages <<<"$(sed -n 's/^PACKAGES=(\(.*\))$/\1/p' infra/gcp/startup.sh)"
+          [ "${#packages[@]}" -gt 0 ] || { echo "::error::no PACKAGES=(...) line in infra/gcp/startup.sh"; exit 1; }
+          apt-get -o DPkg::Lock::Timeout=600 update -q
+          apt-get -o DPkg::Lock::Timeout=600 install -y -q "${packages[@]}"
+          useradd --create-home --shell /bin/bash vmuser
+          cp -r "$PWD" /home/vmuser/operon
+          chown -R vmuser: /home/vmuser
+
+      - name: Set up without root, run the scripted browser tasks, check their videos
+        shell: bash
+        run: |
+          cat > /tmp/bench.sh <<'SCRIPT'
+          set -euo pipefail
+          cd "$HOME/operon"
+          export GITHUB_ENV="$HOME/env" GITHUB_PATH="$HOME/path"
+          scripts/osworld-vm/setup-bench.sh
+          # What the next step of a workflow would see.
+          set -a; . "$GITHUB_ENV"; set +a
+          while read -r dir; do PATH="$dir:$PATH"; done < "$GITHUB_PATH"
+          GEMINI_API_KEY=fake-test-key python -m evals.sanity_free --through app \
+            --operon-python "$UV_PROJECT_ENVIRONMENT/bin/python" --out "$HOME/out" --budget-minutes 30
+          uv run --locked --extra dev python -c 'import playwright, operon'
+          videos=0
+          while IFS= read -r video; do
+            info="$(ffmpeg -hide_banner -i "$video" 2>&1 || true)"
+            [[ "$info" == *"Video: h264"* ]] || { echo "::error::not H.264, browsers may not play it: $video"; exit 1; }
+            videos=$((videos + 1))
+          done < <(find "$HOME/out" -name '*.mp4')
+          [ "$videos" -gt 0 ] || { echo "::error::no run video was written"; exit 1; }
+          echo "$videos run videos, all H.264"
+          SCRIPT
+          su - vmuser -c 'bash /tmp/bench.sh'

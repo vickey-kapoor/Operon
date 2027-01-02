@@ -357,18 +357,23 @@ def _indirect_category_matches(line: str, categories: tuple[str, ...]) -> Iterat
     other than its label next to a control word (KAN-687): a trash can picture ("the trash
     icon"), a choice picked from a menu ("select Delete from the menu"), a name straight after
     the kind of control ("the menu item Delete"), or what a button without a name is for ("the
-    blue button to send the email"). A button that has a name is judged by that name alone."""
+    blue button to send the email"). A button that has a name is judged by that name alone.
+    Only what a click verb acts on counts, and not when the words say it is left alone."""
+
+    def acted_on(pattern: re.Pattern[str]) -> Iterator[re.Match[str]]:
+        return (found for found in pattern.finditer(line) if not _LEFT_ALONE.search(line, max(0, found.start() - 20), found.start()))
+
     if "delete" in categories:
-        for found in _TRASH_PICTURE.finditer(line):
+        for found in acted_on(_TRASH_PICTURE):
             yield "delete", found.group(1) or found.group(2)
-    named = [found.end() for found in _CONTROL_THEN_NAME.finditer(line)]
-    for begin in chain((found.end() for found in _CHOICE_VERB.finditer(line)), named):
+    named = [found.end() for found in acted_on(_CONTROL_THEN_NAME)]
+    for begin in chain((found.end() for found in acted_on(_CHOICE_VERB)), named):
         if (picked := _FROM_MENU.match(line, begin)) and not _starts_harmless(line, begin):
             yield from _starts_category_matches(picked.group(1), categories)
     for begin in named:
         for label in _labels_from(line, begin):
             yield from _starts_category_matches(label, categories)
-    for found in _NAMELESS_CONTROL.finditer(line):
+    for found in acted_on(_NAMELESS_CONTROL):
         purpose = _PURPOSE.match(line, found.end(), found.end() + _PURPOSE_REACH)
         if purpose is None:
             continue
@@ -473,12 +478,6 @@ _CLICK_VERB = re.compile(_VERBS + r" (?:on )?(?:(?:the|a|an|this|that) )?")
 _CHOICE_VERBS = r"(?:" + _VERBS + r"|(?<!\w)(?:choos(?:e|es|ing)|pick(?:s|ing)?))"
 _BARE_CLICK_VERB = re.compile(_CHOICE_VERBS + r" (?:on )?(?!(?:the|a|an|this|that) )")
 # The four indirect ways to name a risky button (KAN-687), see ``_indirect_category_matches``.
-# The Recycle Bin is a desktop icon that opens a folder, and "Restore from Trash" gets a file back.
-_TRASH_PICTURE = re.compile(
-    r"(?<!\w)(?<!recycle )(?<!from )['\"\u2018\u201c]?(?:"
-    r"((?:trash|garbage)[ -]?can|waste ?basket)(?!\w)"  # needs no "icon" after it
-    r"|(trash(?:[ -]?bin)?|garbage(?: bin)?|waste ?bin|dustbin|bin)['\"\u2019\u201d]? (?:icon|symbol|button)(?!\w))"
-)
 _CHOICE_VERB = re.compile(_CHOICE_VERBS + r" (?:on )?(?:the )?")
 _FROM_MENU = re.compile(
     r"([^ ]+(?: [^ ]+){0,3}?) from (?:[^ .,;:!?]+ ){0,4}?(?:(?:sub-?)?menu|dropdown|drop-down|combo box|options)(?!\w)"
@@ -491,14 +490,35 @@ _CONTROL_THEN_NAME = re.compile(
 _LOOKS = (
     r"(?:red|green|blue|yellow|orange|purple|pink|black|white|gr[ae]y|dark|light|bright|big|large|small|tiny|round"
     r"|circular|square|rectangular|main|primary|first|second|third|last|top|bottom|left|right|upper|lower|middle"
-    r"|cent(?:er|re)|floating|highlighted|colou?red|arrow|paper (?:air)?plane|checkmark|cross|x)"
+    r"|cent(?:er|re)|(?:right|left|top|bottom|upper|lower)most|floating|highlighted|colou?red|arrow|paper (?:air)?plane|checkmark|cross|x)"
 )
 _NAMELESS_CONTROL = re.compile(
-    _CHOICE_VERB.pattern + rf"(?:(?:a|an|this|that) )?(?:{_LOOKS}[ -]){{0,4}}(?:button|icon)(?= )"
+    _CHOICE_VERB.pattern + rf"(?:(?:a|an|this|that) )?(?:{_LOOKS}[ -]){{0,4}}(?:button|icon)(?=[ ,])"
 )
-# What it is for, straight after it or after where it is ("button at the top to send").
+# What it is for, straight after it or after where it is ("button at the top to send", "button at
+# (100, 200), to send").
 _PURPOSE = re.compile(
-    r"(?: (?:at|in|on|near|under|below|above|beside|next to|to the)(?: [^ .,;:!?]+){1,8}?)?(?<! next)(?<! close) to (?:[a-z]+ly )?"
+    r"(?: (?:at|in|on|near|under|below|above|beside|next to|to the)(?: [^ .,;:!?]+){1,8}?)?"
+    r"(?:(?: at)?(?: position| coordinates)? [(\[]?\d+ ?, ?\d+[)\]]?)?(?<! next)(?<! close),? to (?:[a-z]+ly )?"
+)
+# A trash can picture that is itself what is clicked. "The file's trash icon" is; a landmark ("the
+# pencil icon next to the trash icon") is not, so no place word or second article may come between.
+# With no "icon" after it, a trash can may be a product: only words for its looks may come before it
+# and no other noun after it. The Recycle Bin is a desktop icon that opens a folder.
+_NOT_A_LANDMARK = (
+    r"(?!(?:the|an?|to|for|from|of|off|with|without|and|or|then|than|not|next|near|nearest|beside|besides|by|above|below"
+    r"|under|over|behind|before|after|between|in|on|at|into|onto|inside|outside|like|recycle) )[^ .,;:!?()]+ "
+)
+_TRASH_PICTURE = re.compile(
+    _CHOICE_VERB.pattern + r"(?:(?:an?|this|that|its|your) )?(?:"
+    rf"(?:{_LOOKS}[ -]){{0,4}}['\"\u2018\u201c]?((?:trash|garbage)[ -]?can|waste ?basket)['\"\u2019\u201d]?"
+    r"(?=$|[.,;:!?)]| (?:to|and|at|in|on|next|near|beside|for|icon|symbol|button)(?!\w))"
+    rf"|(?:{_NOT_A_LANDMARK}){{0,4}}?['\"\u2018\u201c]?"
+    r"((?:trash|garbage)(?:[ -]?(?:can|bin))?|waste ?(?:bin|basket)|dustbin|bin)['\"\u2019\u201d]? (?:icon|symbol|button)(?!\w))"
+)
+# "Do not click the trash icon": the model says what it leaves alone.
+_LEFT_ALONE = re.compile(
+    r"(?<!\w)(?:don['\u2019]?t|won['\u2019]?t|not|never|avoid|without|instead of|rather than) (?:to )?$"
 )
 _PURPOSE_REACH = 120
 _ARTICLE = re.compile(r"(?<!\w)(?:the|a|an|this|that|your|my) ")

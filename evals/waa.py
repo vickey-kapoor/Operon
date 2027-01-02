@@ -49,6 +49,28 @@ EVALUATE_SETTLE_S = 5.0
 TABS_LOAD_S = 30
 # Characters cmd.exe, which runs WAA's launch steps, does not pass through as text.
 CMD_SPECIAL = '&|<>^%"'
+# Windows downloads the real Clock app the first time it opens, and every run starts from a fresh copy of Windows. One
+# check waits CLOCK_CHECK_S at most (WAA's server stops a command at 120 s, and PowerShell took 25 s to start) and ends at once when Clock shows its menu.
+CLOCK_CHECK_S = 75
+CLOCK_CHECKS = 4
+# No double quotes: the script is one argument of a Windows command line.
+CLOCK_READY = f"""
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$element = [System.Windows.Automation.AutomationElement]
+$is = [System.Windows.Automation.PropertyCondition]
+$window = New-Object $is($element::NameProperty, 'Clock')
+$button = New-Object $is($element::AutomationIdProperty, 'TogglePaneButton')
+$page = New-Object $is($element::NameProperty, 'World clock', 'IgnoreCase')
+$menu = New-Object System.Windows.Automation.OrCondition($button, $page)
+$end = (Get-Date).AddSeconds({CLOCK_CHECK_S})
+while ((Get-Date) -lt $end) {{
+  $clock = $element::RootElement.FindFirst('Children', $window)
+  if (-not $clock) {{ Start-Process 'ms-clock:' }}
+  elseif ($clock.FindFirst('Descendants', $menu)) {{ 'Clock is ready'; exit 0 }}
+  Start-Sleep 5
+}}
+'Clock is not ready'; exit 1
+"""
 # Smallest PNG that counts as a drawn Windows desktop. NOT measured on WAA: a conservative guess (a blank
 # first frame is tiny, a drawn 1920x1200 desktop is far larger); measure it on the first real run.
 DESKTOP_MIN_BYTES = 30_000
@@ -70,6 +92,7 @@ def task_config(repo: Path, task: dict[str, str]) -> dict[str, Any]:
     config = json.loads(path.read_text(encoding="utf-8"))
     _open_tabs_at_launch(config)
     _close_chrome_before_scoring(config)
+    _wait_for_clock(config)
     return config
 
 
@@ -112,6 +135,15 @@ def _close_chrome_before_scoring(config: dict[str, Any]) -> None:
         {"type": "execute", "parameters": {"command": ["taskkill", "/IM", "chrome.exe", "/F"]}},
         {"type": "sleep", "parameters": {"seconds": 2}},
     ])
+
+
+def _wait_for_clock(config: dict[str, Any]) -> None:
+    """A task that opens Clock starts after Clock's first-start update, or after the limit."""
+    steps = config.get("config", [])
+    if any(step["type"] == "launch" and any(part.startswith("ms-clock:") for part in step["parameters"]["command"])
+           for step in steps):
+        check = {"type": "execute", "parameters": {"command": ["powershell", "-NoProfile", "-Command", CLOCK_READY]}}
+        steps.extend([check] * CLOCK_CHECKS)
 
 
 def server_url(emulator_ip: str) -> str:

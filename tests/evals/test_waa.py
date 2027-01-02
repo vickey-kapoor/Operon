@@ -468,3 +468,25 @@ def test_kan_184_env_reset_is_given_the_adjusted_config(repo, tmp_path) -> None:
     code, _, _ = go(["--limit", "1"], repo, tmp_path, env=Env())
     assert code == 0 and len(given) == 1
     check_adjusted_cookies_task(given[0])
+
+
+# WAA's Clock task 91A30BE9 (the parts task_config reads).
+CLOCK_TASK = {
+    "config": [
+        {"type": "launch", "parameters": {"command": ["start", "ms-clock://"]}},
+        {"type": "sleep", "parameters": {"seconds": 1}},
+    ],
+    "evaluator": {"result": {"type": "check_if_world_clock_exists", "city": "Munich", "country": "Germany"}},
+}
+
+
+def test_kan_184_the_clock_task_waits_for_clocks_first_start_update(repo) -> None:
+    config = waa.task_config(repo, write_task(repo, CLOCK_TASK))
+    waits = config["config"][2:]
+    assert config["config"][:2] == CLOCK_TASK["config"] and config["evaluator"] == CLOCK_TASK["evaluator"]
+    assert len(waits) == 4 and all(step["type"] == "execute" for step in waits)
+    for step in waits:
+        *shell, script = step["parameters"]["command"]
+        assert shell == ["powershell", "-NoProfile", "-Command"]
+        assert set(step["parameters"]) == {"command"}  # WAA's "until" has no limit: it would wait for ever
+        assert '"' not in script and "AddSeconds(75)" in script  # WAA's server stops a command at 120 s

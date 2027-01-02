@@ -1,0 +1,26 @@
+# Temporary, never merged: does CLOCK_READY's script run, and see the menu of an app built like Clock?
+name: Clock try (temporary)
+on:
+  push:
+    branches: [claude/project-thread-do7pyy]
+    paths: [.github/workflows/clock-try.yml]
+permissions:
+  contents: read
+jobs:
+  clock:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: python
+        run: |
+          import subprocess, sys, time
+          sys.path.insert(0, ".")
+          from evals import waa
+          for app, link in (("Clock", "ms-clock:"), ("Calculator", "calculator:"), ("Settings", "ms-settings:")):
+              script = waa.CLOCK_READY.replace("'Clock'", f"'{app}'").replace("ms-clock:", link)
+              start = time.time()
+              done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=120)
+              print("RESULT", app, round(time.time() - start), "s", done.returncode, done.stdout.strip(), done.stderr[-600:].strip(), flush=True)

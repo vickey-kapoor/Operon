@@ -805,6 +805,7 @@ async def run_task(
                 pauses += 1
                 try:
                     (await client.post(f"{prefix}/resume", json={"run_id": run_id})).raise_for_status()
+                    status = "running"  # KAN-706: no longer paused, so the time limit stops it
                 except httpx.HTTPError as exc:
                     if not reply_was_lost(exc):
                         raise

@@ -208,12 +208,21 @@ It reads `DATABASE_URL` and prints only `fits` (exit 0) or `does not fit` (exit 
 `--google-vm` adds $3.50 for the VM. A run fits when these add up to no more than the month's cap (a month is a Chicago
 month):
 
-- used: the larger of two totals. The Cost tab's total (with the billed records where they are larger than a typed
-  amount), plus the runs that ended after the bill was typed or in the last 3 days, plus the VM of an older run until
-  Google's records give its share. Or the billed cloud records plus every run with a known cost;
+- used: the larger of two totals. One is the billed cloud records plus every run with a known cost. The other is the
+  Cost tab's total plus every run the typed bill is not shown to hold. In it, a typed cloud amount still counts where it
+  is larger than records with days missing, and a typed Gemini amount even where complete records replace it;
 - cloud cost still to come: disks, images and other daily costs for each day of the month not billed yet;
 - the limits of the other runs whose cost is not known yet;
 - this run's limit.
+
+A run counts beside the typed bill unless the bill was typed 4 days or more after the run ended and has counted Claude,
+GPT and Gemini items under "Model APIs" (0 when there is none). **So type all three, 4 days or more after a run, or that
+run is counted twice until the bill is typed again.** This is the careful way. A typed amount is trusted per bill, not
+per provider, as the record does not say which provider a run used; when such runs cost more than all typed "Model APIs"
+items, the difference is added. Until Google's records give a run's share, its VM is added too.
+
+A VM whose time is not known counts $3.50 plus the hours from the run's first job to its end at the VM's hourly price.
+Azure with no records at all in the last 75 days counts as closed, at $0; with older records only, it refuses.
 
 A run that crosses midnight at month end counts in both months. Some costs can be counted twice, on purpose: a run's
 Gemini calls and its machine time (by the run and in the cloud's bill), and a run that ended just before the bill was
@@ -222,17 +231,17 @@ typed.
 **A counted cost marked unknown (`usd` `null`) holds every paid run back until it is typed**, unless complete billed
 records replace it.
 
-It does not fit, too, when it cannot tell: no database after three tries, a missing table, no recent Google bill, a
-typed bill that cannot be read or is dated later than now, a run of the month with no full cost and no limit on record,
-or a bad `lost_calls` entry. A run that is over is not asked again. To see why, and how much room is left, run in the
-Neon SQL editor:
+It does not fit, too, when it cannot tell: no database after three tries, a missing table, no recent Google or Azure
+bill, a typed bill that cannot be read or is dated later than now, a run of the month with no full cost and no limit on
+record, or a bad `lost_calls` entry. A run that is over is not asked again. To see why, and how much room is left, run
+in the Neon SQL editor:
 
 ```sql
 SELECT * FROM month_budget_checks ORDER BY id DESC LIMIT 1;
 ```
 
-When a run's full cost stays unknown, its limit stays set aside until its real model cost (lost calls included) is typed.
-The numbers here are made up:
+When a run's full cost stays unknown, its limit stays set aside until its real model cost (lost calls included) is
+typed. The numbers here are made up:
 
 ```sql
 UPDATE paid_run_budget SET real_usd = 1.23 WHERE run_id = 77;

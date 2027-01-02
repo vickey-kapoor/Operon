@@ -47,7 +47,8 @@
         {"group": "Cloud", "item": "Google Cloud", "usd": 11, "basis": "from you", "counted": true}
       ],
       "rows": [{"provider": "google", "service": "Generative Language API", "usd": 12, "from": "2026-12-01", "to": "2026-12-24"}],
-      "tab_usd": 28
+      "tab_usd": 28,
+      "python_usd": 46
     },
     {
       "name": "not counted, not logged and a refund",

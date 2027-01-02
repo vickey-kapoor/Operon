@@ -655,6 +655,104 @@ async def test_an_api_error_mid_run_stops_the_run(tmp_path, monkeypatch) -> None
     assert result.status == "error"
 
 
+async def _paused_run(tmp_path, monkeypatch, mode, resume, after, *, look=None):
+    """run_task against a run that pauses. The first /resume goes as ``resume`` says (an error is raised, a number
+    is the reply's status), later ones are answered; each resume moves the run to the next of ``after``."""
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})  # desktop: graded by the judge, no real probe
+    prefix = "/desktop" if mode == "desktop" else ""
+    states, now, calls = iter(after), {"status": "waiting_for_user", "step_count": 1}, []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix(prefix)
+        calls.append(f"{request.method} {path}")
+        if path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-1", "status": "running"})
+        if path in ("/stop", "/cleanup"):
+            return httpx.Response(200, json={"closed_count": 0})
+        if path == "/resume":
+            now.update(next(states))
+            if calls.count("POST /resume") > 1 or resume is None:
+                return httpx.Response(200, json={})
+            if isinstance(resume, int):
+                return httpx.Response(resume, json={})
+            raise resume("lost", request=request)
+        if request.method == "GET" and "POST /resume" in calls and look:
+            return look
+        return httpx.Response(200, json=now)
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    task = TASKS[0] if mode == "browser" else DESKTOP_TASKS[-1]
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, task, judge, timeout_s=60, approve_pauses=2, mode=mode)
+    return result, calls
+
+
+DONE = {"status": "succeeded", "step_count": 2}
+PAUSED_AGAIN = {"status": "waiting_for_user", "step_count": 2}
+
+
+@pytest.mark.parametrize("mode", ["browser", "desktop"])
+@pytest.mark.parametrize("lost", [httpx.ReadTimeout, httpx.RemoteProtocolError])
+async def test_kan_699_a_lost_resume_that_took_ends_like_a_good_reply(tmp_path, monkeypatch, mode, lost) -> None:
+    good, _ = await _paused_run(tmp_path, monkeypatch, mode, None, [DONE])
+    result, calls = await _paused_run(tmp_path, monkeypatch, mode, lost, [DONE])
+
+    assert (result.status, result.outcome, result.pauses) == (good.status, good.outcome, good.pauses)
+    assert result.status == "succeeded" and result.error is None
+    assert calls.count("POST /resume") == 1 and "POST /stop" not in calls
+
+
+@pytest.mark.parametrize("mode", ["browser", "desktop"])
+async def test_kan_699_a_lost_resume_then_a_new_pause_is_approved_as_usual(tmp_path, monkeypatch, mode) -> None:
+    result, calls = await _paused_run(tmp_path, monkeypatch, mode, httpx.ReadError, [PAUSED_AGAIN, DONE])
+
+    assert (result.status, result.pauses, calls.count("POST /resume")) == ("succeeded", 2, 2)
+    assert "POST /stop" not in calls
+
+
+@pytest.mark.parametrize(("resume", "after", "look"), [
+    (httpx.ReadTimeout, {"status": "waiting_for_user", "step_count": 1}, None),
+    (httpx.ReadTimeout, DONE, httpx.Response(500, json={})),
+    (500, DONE, None),
+], ids=["did-not-take", "the-look-fails", "a-500"])
+async def test_kan_699_a_resume_not_known_to_have_taken_is_an_error(tmp_path, monkeypatch, resume, after,
+                                                                    look) -> None:
+    result, calls = await _paused_run(tmp_path, monkeypatch, "browser", resume, [after], look=look)
+
+    assert result.status == "error"
+    assert calls.count("POST /resume") == 1 and calls[-1] == "POST /stop"
+
+
+@pytest.mark.parametrize("mode", ["browser", "desktop"])
+@pytest.mark.parametrize(("lost", "outcome"), [(1, "timeout"), (2, "error")])
+async def test_kan_699_a_stop_whose_reply_was_lost_is_sent_again(tmp_path, monkeypatch, mode, lost,
+                                                                 outcome) -> None:
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})
+    stops: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/stop"):
+            stops.append(request.url.path)
+            if len(stops) <= lost:
+                raise httpx.ReadTimeout("lost", request=request)
+        return httpx.Response(200, json={"run_id": "run-1", "status": "running", "closed_count": 0})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    task = TASKS[0] if mode == "browser" else DESKTOP_TASKS[-1]
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, task, judge, timeout_s=0, approve_pauses=0, mode=mode)
+
+    assert result.outcome == outcome
+    assert len(stops) == lost + 1  # with both lost, the API error path stops once more
+
+
 def _lost_start_server(start, listing, calls: list[str]):
     """A server whose start goes wrong as ``start`` says; ``listing`` answers the run list, look by look."""
     looks = iter(listing)

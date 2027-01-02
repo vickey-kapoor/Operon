@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from operon.core.text_parts import whole_characters
 from operon.models.usage import ModelUsage
 
 # The action waits on this call, so it gets a short overall deadline (seconds).
@@ -72,12 +73,12 @@ def parse_verdict(raw: str, *, limit: int | None = MAX_REASON_CHARS) -> tuple[bo
         text = fenced.group(1)
     try:
         data = json.loads(text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("fits"), bool):
         return None
     reason = data.get("reason")
-    reason = " ".join(reason.split()) if isinstance(reason, str) else ""
+    reason = " ".join(whole_characters(reason).split()) if isinstance(reason, str) else ""
     if limit is not None and len(reason) > limit:
         reason = reason[: limit - 1] + "\u2026"
     return data["fits"], reason
@@ -132,7 +133,7 @@ async def check_intent(
         # A 200 reply with usage but no usable text is billed before the client raises: keep that cost.
         usage = _latest_usage(client)
         usage = usage if usage is not before else None
-        return IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}", usage=usage, prompt=prompt)
+        return IntentCheckResult("error", error=whole_characters(f"{type(exc).__name__}: {exc}"), usage=usage, prompt=prompt)
     usage = _latest_usage(client)
     # The whole reason: it is cut only after it is masked, where it is saved or shown.
     verdict = parse_verdict(raw, limit=None)

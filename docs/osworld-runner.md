@@ -254,7 +254,7 @@ Nothing uses this yet: the browser benchmarks still run on GitHub's machines unt
 KAN-722).
 
 - **Setup.** `scripts/osworld-vm/setup-bench.sh` installs uv, Operon from `uv.lock`, Chromium and a pinned static ffmpeg
-  under `~/operon-bench`, with no admin rights. It does not touch `~/operon-venv`, which OSWorld and the sanity test use.
+  under `~/operon-bench` (uv's Pythons and the download caches too), with no admin rights. It does not touch `~/operon-venv`, which OSWorld and the sanity test use.
   Later steps of the job find `uv`, `python` and `ffmpeg` on PATH, and `uv run` uses that venv. Call it before any step
   that holds a model key.
 - **Disk.** It refuses to start with less than 10 GB free and says how much there is; a workflow that needs more sets

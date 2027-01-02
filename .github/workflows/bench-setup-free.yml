@@ -53,6 +53,10 @@ jobs:
           cd "$HOME/operon"
           export GITHUB_ENV="$HOME/env" GITHUB_PATH="$HOME/path"
           scripts/osworld-vm/setup-bench.sh
+          # The setup keeps its downloads in ~/operon-bench, not in the default folders of uv and pip.
+          for dir in .cache/uv .local/share/uv .cache/pip; do
+            [ ! -e "$HOME/$dir" ] || { echo "::error::the setup wrote outside operon-bench: $dir"; exit 1; }
+          done
           # What the next step of a workflow would see.
           set -a; . "$GITHUB_ENV"; set +a
           while read -r dir; do PATH="$dir:$PATH"; done < "$GITHUB_PATH"

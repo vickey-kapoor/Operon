@@ -45,8 +45,31 @@ def test_low_disk_space_stops_the_setup_and_says_how_much_is_free(tmp_path: Path
     done = _run(SETUP, tmp_path, str(ROOT), BENCH_MIN_FREE_GB=minimum)
     assert done.returncode != 0
     assert f"only 7 GB free at {tmp_path / 'home'}, and {minimum or 10} GB are needed" in done.stdout
+    assert "Nothing was set up or run." in done.stdout
     assert "installed" not in done.stderr
     assert not (tmp_path / "home" / "operon-bench").exists()
+
+
+@needs_bash
+def test_a_disk_filled_by_the_setup_is_not_reported_as_nothing_set_up(tmp_path: Path) -> None:
+    scripts, bench = tmp_path / "vm", tmp_path / "home" / "operon-bench"
+    _fake(scripts, "setup-app.sh", "exit 0\n")
+    shutil.copy(SETUP, scripts / SETUP.name)
+    for folder in (bench / "uv" / "bin", bench / "ffmpeg-venv" / "bin"):
+        folder.mkdir(parents=True)
+        _fake(folder, "pip", "exit 0\n")
+    _fake(bench / "uv" / "bin", "uv", "exit 0\n")
+    _fake(bench / "ffmpeg-venv" / "bin", "python", f"echo '{tmp_path / 'fake' / 'ffmpeg'}'\n")
+    _fake(tmp_path / "fake", "ffmpeg", "echo ' V....D libx264'\n")
+    _fake(tmp_path / "fake", "docker", "exit 1\n")
+    # Enough room at the first check, not at the one after the setup.
+    flag = tmp_path / "checked"
+    _fake(tmp_path / "fake", "df", f'[ -e "{flag}" ] && kb=1048576 || kb=104857600\ntouch "{flag}"\n'
+                                   'echo header; echo "disk 1 1 $kb 1% /"\n')
+    done = _run(scripts / SETUP.name, tmp_path, str(ROOT))
+    assert done.returncode != 0
+    assert f"The setup is in {bench}, but no task was started." in done.stdout, done.stdout + done.stderr
+    assert "Nothing was set up" not in done.stdout
 
 
 def _docker(tmp_path: Path) -> Path:

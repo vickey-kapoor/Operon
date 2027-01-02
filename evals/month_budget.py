@@ -160,7 +160,7 @@ def run_sums(runs: list[dict], month: str, typed_at: datetime | None,
              now: datetime) -> tuple[Decimal, Decimal, Decimal]:
     """(the month's settled runs, what to add to the Cost tab's total, the limits set aside for the other runs).
 
-    A run counts in full in every month it touched; one not finished on record may have run up to now, for 35 days at
+    A run counts in full in every month it touched; one with no end on record may have run up to now, for 35 days at
     most. A run adds its models and its whole machine to the Cost tab's total when it ended after the bill was typed, or
     on a day the records do not surely cover (complete records then replace a typed amount without holding it). So a bill
     typed right after a run can count it twice for some days: on purpose. An older run adds a machine the records have
@@ -176,9 +176,9 @@ def run_sums(runs: list[dict], month: str, typed_at: datetime | None,
         else:
             raise Unknown(f"run {run['run_id']} has no time on record")
         end = run["finished_at"]
-        if not finished(run):
+        if not finished(run) or end is None:
             end = min(now, (run["set_at"] if run["set_aside"] else run["created_at"]) + LONGEST_RUN)
-        if not of_month <= month <= max(of_month, chicago_month(end) if end else of_month):
+        if not of_month <= month <= max(of_month, chicago_month(end)):
             continue
         if model is None and not run["set_aside"]:
             raise Unknown(f"run {run['run_id']} has no full cost and no limit on record")

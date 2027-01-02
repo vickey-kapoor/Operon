@@ -240,7 +240,7 @@ def test_a_run_not_finished_on_record_may_have_spent_up_to_35_days_after_it_star
     with pytest.raises(mb.Unknown, match="no limit on record"):
         sums(run_row(conclusion=None, created_at=started, finished_at=None))
     assert sums(run_row(created_at=started, finished_at=started)) == (0, 0)
-    assert sums(run_row(created_at=started, finished_at=None)) == (0, 0)  # finished, with no end on record
+    assert sums(run_row(created_at=started, finished_at=None)) == (4, 0)  # finished, with no end on record
 
 
 def test_a_month_ends_at_midnight_in_chicago() -> None:

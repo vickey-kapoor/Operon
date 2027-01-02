@@ -51,6 +51,7 @@ TABS_LOAD_S = 30
 CMD_SPECIAL = '&|<>^%"'
 # Windows downloads the real Clock app the first time it opens, and every run starts from a fresh copy of Windows. One
 # check waits CLOCK_CHECK_S at most (WAA's server stops a command at 120 s) and ends at once when Clock shows its menu.
+# If the update fails, the check presses Clock's own "Try again".
 CLOCK_CHECK_S = 90
 CLOCK_CHECKS = 3
 # No double quotes: the script is one argument of a Windows command line.
@@ -60,11 +61,17 @@ $element = [System.Windows.Automation.AutomationElement]
 $is = [System.Windows.Automation.PropertyCondition]
 $window = New-Object $is($element::NameProperty, 'Clock')
 $menu = New-Object $is($element::AutomationIdProperty, 'TogglePaneButton')
+$retry = New-Object $is($element::AutomationIdProperty, 'RestartButton')
+$press = [System.Windows.Automation.InvokePattern]::Pattern
 $end = (Get-Date).AddSeconds({CLOCK_CHECK_S})
 while ((Get-Date) -lt $end) {{
   $clock = $element::RootElement.FindFirst('Children', $window)
   if (-not $clock) {{ Start-Process 'ms-clock:' }}
   elseif ($clock.FindFirst('Descendants', $menu)) {{ 'Clock is ready'; exit 0 }}
+  else {{
+    $again = $clock.FindFirst('Descendants', $retry)
+    if ($again -and $again.Current.IsEnabled -and -not $again.Current.IsOffscreen) {{ $again.GetCurrentPattern($press).Invoke() }}
+  }}
   Start-Sleep 5
 }}
 'Clock is not ready'; exit 1

@@ -15,6 +15,16 @@ jobs:
         with:
           persist-credentials: false
       - shell: powershell
+        run: |
+          foreach ($k in 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU') {
+            if (Test-Path $k) { Get-ItemProperty $k | Out-String; Remove-Item $k -Recurse -Force }
+          }
+          foreach ($n in 'wuauserv', 'UsoSvc', 'DoSvc', 'BITS', 'InstallService', 'AppXSvc', 'ClipSVC', 'LicenseManager', 'WaaSMedicSvc') {
+            try { Set-Service $n -StartupType Manual -ErrorAction Stop } catch { "$n set: $_" }
+            try { Start-Service $n -ErrorAction Stop } catch { "$n start: $_" }
+            Get-Service $n -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -HideTableHeaders
+          }
+      - shell: powershell
         run: Get-AppxPackage Microsoft.WindowsAlarms | Format-List Name, Version, InstallLocation
       - shell: python
         run: |

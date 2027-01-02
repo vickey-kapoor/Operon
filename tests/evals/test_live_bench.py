@@ -727,6 +727,36 @@ async def test_kan_699_a_resume_not_known_to_have_taken_is_an_error(tmp_path, mo
     assert calls.count("POST /resume") == 1 and calls[-1] == "POST /stop"
 
 
+@pytest.mark.parametrize(("mode", "lost_calls"), [("browser", 1), ("desktop", None)])
+async def test_kan_706_a_run_resumed_just_before_its_time_limit_is_stopped(tmp_path, monkeypatch, mode,
+                                                                            lost_calls) -> None:
+    """The time limit passes while the resume is answered, so no look follows it."""
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.asyncio, "sleep", lambda _s: _noop())
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})
+    clock = [0.0]
+    monkeypatch.setattr(live_bench.time, "monotonic", lambda: clock[0])
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path.removeprefix("/desktop"))
+        if calls[-1] == "/resume":
+            clock[0] = 61.0
+        status = "running" if calls[-1] == "/run-task" else "waiting_for_user"
+        return httpx.Response(200, json={"run_id": "run-1", "status": status, "step_count": 1, "closed_count": 0})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    task = TASKS[0] if mode == "browser" else DESKTOP_TASKS[-1]
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, task, judge, timeout_s=60, approve_pauses=2, mode=mode)
+
+    assert (calls.count("/resume"), calls.count("/stop")) == (1, 1)
+    assert (result.status, result.outcome, result.pauses) == ("running", "timeout", 1)
+    assert result.lost_calls == lost_calls  # the browser's own loop may be in a model call when it is stopped
+
+
 @pytest.mark.parametrize("mode", ["browser", "desktop"])
 @pytest.mark.parametrize(("lost", "outcome"), [(1, "timeout"), (2, "error")])
 async def test_kan_699_a_stop_whose_reply_was_lost_is_sent_again(tmp_path, monkeypatch, mode, lost,

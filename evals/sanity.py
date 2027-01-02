@@ -210,12 +210,17 @@ def final_words(run_dir: Path | None) -> str | None:
 
 
 def start_recording(url: str, *, transport: Any = None) -> bool:
-    """Ask the VM to record its screen; False, with a warning, when it cannot."""
+    """Ask the VM to record its screen; False, with a warning, when it cannot. A lost reply is True, with a warning:
+    the VM may be recording, so the save step asks for the video (KAN-699)."""
     try:
         import httpx
 
         with httpx.Client(timeout=RECORD_TIMEOUT_S, trust_env=False, transport=transport) as client:
-            client.post(f"{url}/start_recording").raise_for_status()
+            try:
+                client.post(f"{url}/start_recording").raise_for_status()
+            except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+                print("::warning::the reply to the screen recording's start was lost; will try to save it anyway: "
+                      f"{error_text(exc, sys.maxsize)}", flush=True)
     except Exception as exc:  # a video is a help only
         print(f"::warning::no screen recording: {error_text(exc, sys.maxsize)}", flush=True)
         return False

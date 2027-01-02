@@ -245,3 +245,25 @@ def test_a_vpi_bench_case_name_stays_whole_and_its_score_is_in_its_own_row_only(
     const a = run("a", "20261201T000000Z", 5, 25, {}, {}, "vpibench");
     process.stdout.write(JSON.stringify(benchmarkStates([a]).filter((s) => s.score).map((s) => [s.id, s.score.hit])));""")
     assert found == [["vpibench/vpibench", 5]]
+
+
+@needs_node
+def test_a_small_windows_agent_arena_run_is_a_sample_and_a_full_one_is_the_score() -> None:
+    small = """
+    const a = run("a", "20261201T000000Z", 3, 5, { flagged: "partial: 5 of 25 tasks" }, {}, "waa");
+    loadRuns({ runs: [a] });
+    state.tasks = [task("a", "clock/91a30be9-0e11-4374-8d43-41d4d097080a-WOS", "failure")];"""
+    assert "Windows Agent Arena|" in _show("resultsView()", small)
+    assert "3 of 5|sample" in _show("resultsView()", small)
+    page = _show('detailView("waa/waa")', small)
+    assert "A sample of 5, too small to count as the benchmark's score." in page and "Task 91a30be9" in page
+    assert "91a30be9-0e11" not in page
+    full = """
+    const a = run("a", "20261201T000000Z", 20, 25, {}, {}, "waa");
+    loadRuns({ runs: [a] });
+    state.tasks = [{ ...task("a", "file_explorer/t1", "failure"), category: "file_explorer" },
+      { ...task("a", "vs_code/t2", "failure"), category: "vs_code" }];
+    state.open.add("failed");"""
+    page = _show('(() => { const v = detailView("waa/waa"); fillPending(); return v; })()', full)
+    assert "Score|20 of 25|80% passed." in page
+    assert "File Explorer" in page and "VS Code" in page and "file_explorer" not in page

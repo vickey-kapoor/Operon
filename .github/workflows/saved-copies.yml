@@ -1,8 +1,9 @@
 # Keeps saved copies of the pinned downloads in the Actions cache (KAN-679), so a busy download server does not end a
-# benchmark or check run: OSWorld's code (scripts/fetch-commit.sh), WebGames' source (evals/webgames.py) and the
-# click-accuracy files (evals/grounding.py). Daily, because GitHub drops a cache unused for 7 days; this is the only
-# workflow that writes these caches on main, where every other run can read them. The others only restore them and
-# check each copy against its pin before use. A pull request that changes the download code runs it too.
+# benchmark or check run: OSWorld's code (scripts/fetch-commit.sh), WebGames' source (evals/webgames.py), the
+# click-accuracy files (evals/grounding.py) and the VPI-Bench files (evals/vpi_bench_pages.py, KAN-704). Daily, because
+# GitHub drops a cache unused for 7 days; this is the only workflow that writes these caches on main, where every other
+# run can read them. The others only restore them and check each copy against its pin before use. A pull request that
+# changes the download code runs it too.
 # No secrets, no model call, no `environment:`.
 name: Keep saved copies of pinned downloads (free)
 
@@ -17,6 +18,8 @@ on:
       - 'evals/webgames.py'
       - 'evals/grounding.py'
       - 'evals/grounding_files.json'
+      - 'evals/vpi_bench_pages.py'
+      - 'evals/vpi_bench_cases.json'
 
 permissions:
   contents: read
@@ -111,3 +114,30 @@ jobs:
         run: |
           uv run python -m evals.grounding --fetch-only --saved-dir .var/grounding-saved --per-set 100
           uv run python -m evals.grounding --fetch-only --saved-dir .var/grounding-saved --set osworld-g --per-set 564
+
+  vpi-bench:
+    name: Save the VPI-Bench files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      # The checkout comes first: the key's hashFiles reads the list of files from it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep the saved copy of the VPI-Bench files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: .var/vpi-bench-saved
+          key: vpi-bench-${{ hashFiles('evals/vpi_bench_cases.json') }}
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+      - name: Check the saved files, or download and save them
+        run: uv run python -m evals.vpi_bench_pages fetch --saved-dir .var/vpi-bench-saved

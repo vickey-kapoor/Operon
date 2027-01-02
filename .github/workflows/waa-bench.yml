@@ -45,7 +45,7 @@ on:
         description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 16 to 27 times the default Gemini's per-token price, estimated from prices not measured)"
         type: choice
         default: gemini
-        options: [gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra, gpt-6-luna]
+        options: [gemini, claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra, gpt-6-luna]
       gemini_model:
         description: "Gemini model, used only when model is gemini. Per million tokens in/out: 3.5 Flash-Lite $0.30/$2.50; 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
         type: choice
@@ -115,7 +115,7 @@ jobs:
           fi
           case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-6 | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-6, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
 

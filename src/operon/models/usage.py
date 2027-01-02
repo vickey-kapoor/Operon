@@ -39,6 +39,8 @@ class ModelUsage(StrictModel):
     # ``request_count`` counts them too; ``lost_call_max_usd`` is for spending caps only, never part of the cost.
     lost_calls: int | None = Field(default=None, ge=0)
     lost_call_max_usd: float | None = Field(default=None, ge=0)
+    # KAN-708: billed requests a model other than ``model`` answered (a provider's fallback), by that model's id.
+    answered_by: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class UsageAggregate(StrictModel):
@@ -75,7 +77,11 @@ def merge_usage(first: ModelUsage | None, second: ModelUsage | None) -> ModelUsa
     def add(a, b):
         return None if a is None and b is None else (a or 0) + (b or 0)
 
-    return first.model_copy(update={f: add(getattr(first, f), getattr(second, f)) for f in _SUMMED_FIELDS})
+    update = {f: add(getattr(first, f), getattr(second, f)) for f in _SUMMED_FIELDS}
+    if first.answered_by or second.answered_by:
+        both = (first.answered_by or {}, second.answered_by or {})
+        update["answered_by"] = {m: sum(b.get(m, 0) for b in both) for m in {**both[0], **both[1]}}
+    return first.model_copy(update=update)
 
 
 def run_spend_usd(run_dir: Path) -> float:

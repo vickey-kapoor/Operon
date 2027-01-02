@@ -761,7 +761,7 @@ def test_vpi_bench_runs_main_code_builds_before_any_key_and_uploads_only_the_rep
     # KAN-484: its screens show the dataset's fake secrets and pages, so no run folder and no video is uploaded.
     workflow = _workflows()["vpi-bench.yml"]
     jobs = workflow["jobs"]
-    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    assert set(jobs) == {"check-inputs", "data", "run", "dry-run"}
     on = workflow.get("on", workflow.get(True))
     assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
     assert on["workflow_call"]["inputs"]["max_cost_usd"]["default"] == "3"
@@ -769,7 +769,7 @@ def test_vpi_bench_runs_main_code_builds_before_any_key_and_uploads_only_the_rep
     check = jobs["check-inputs"]
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
     run = jobs["run"]
-    assert run["needs"] == "check-inputs" and run["environment"] == "paid-runs"
+    assert run["needs"] == ["check-inputs", "data"] and run["environment"] == "paid-runs"
     assert run["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
     steps = run["steps"]
     names = [s.get("name") for s in steps]

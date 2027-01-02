@@ -17,7 +17,7 @@ were most likely Gemini 3.6 Flash and their saved costs are about twice too high
 | Gemini 3.5 Flash | 10/10 | 10/10 | 9/10 | 10/10 | 9/10 | 7/10 |
 
 Gemini is the default model. Claude Sonnet 5.5 and GPT run on the same cells next to it (queue a
-cell with `model=claude-sonnet-5-5` or `model=openai-computer-use`, KAN-168; newer ones: `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6-luna`; other Gemini models: `model=gemini-3.6-flash`, `model=gemini-3.8-flash`, `model=gemini-4-carbon`, KAN-361), thin with their own
+cell with `model=claude-sonnet-5-5` or `model=openai-computer-use`, KAN-168; newer ones: `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6-luna`; other Gemini models: `model=gemini-3.6-flash`, `model=gemini-3.8-flash`, `model=gemini-4-carbon`, KAN-361), thin with their own
 done; the dashboard shows them as their own rows. Earlier runs of other models stay in the
 dashboard's database and in [reports/](reports/).
 
@@ -29,7 +29,7 @@ Earlier results, before the grid:
 | Grounding, ScreenSpot-Pro | Gemini 3.5 Flash | 48%; see [reports/grounding-and-flakiness.md](reports/grounding-and-flakiness.md) |
 | Judge vs 88 hand labels | Gemini 3.5 Flash judge | 99% accuracy, 100% recall |
 
-The eval dashboard at https://operon-evals.vercel.app shows the paid runs of five public benchmarks only (see
+The eval dashboard at https://operon-evals.vercel.app shows the paid runs of seven public benchmarks only (see
 [Eval dashboard](#eval-dashboard)), so the browser and judge-check results above are not on it.
 
 ## Categories and the grid
@@ -233,7 +233,7 @@ osworld only=2c1ebcd7 cap=1
 
 `grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `set=<v2-desktop|v2-web|pro|osworld-g>` (one set; none: the three ScreenSpot sets; `per_set` goes to 564 with `set=osworld-g`), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
-(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck`, `doneproof` (KAN-541: the free proof check), `hybrid` and `running_plan`, `planner=<claude id>` (KAN-516: a planner model, one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`; spends Anthropic credits, needs Vickey's cost OK; not with `running_plan`), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra`, `claude-haiku-5-5`, `gpt-6-luna` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.5-flash-lite` (the default), `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
+(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck`, `doneproof` (KAN-541: the free proof check), `hybrid` and `running_plan`, `planner=<claude id>` (KAN-516: a planner model, one of `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`; spends Anthropic credits, needs Vickey's cost OK; not with `running_plan`), plus `model=` one of `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra`, `claude-haiku-5-5`, `gpt-6-luna` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.5-flash-lite` (the default), `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
 Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
@@ -404,7 +404,7 @@ than a hard one) is fixed and Season 2 refrozen before any scored run.
 ## Eval dashboard
 
 Results are published at **https://operon-evals.vercel.app**: score, run cost and per-task outcomes of the paid
-runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified, VPI-Bench and OSWorld 2.0; runs of Operon's own
+runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified, VPI-Bench, OSWorld 2.0 and Windows Agent Arena; runs of Operon's own
 suites and of WebGames are stored but not shown (KAN-543). After every benchmark
 workflow, the **Save run results to dashboard** workflow writes the reports to a Neon Postgres database,
 uploads screenshots and traces to a private Vercel Blob store (the dashboard shows them for

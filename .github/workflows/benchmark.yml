@@ -14,12 +14,12 @@ run-name: Paid run · started by hand
 #
 # grounding cells take zoom, per_set=<n>, set=<v2-desktop|v2-web|pro|osworld-g>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
-# model=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|gpt-6-luna, or a Gemini
+# model=claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|gpt-6-luna, or a Gemini
 # model gemini-3.5-flash-lite|gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.5-flash-lite; raise cap=, e.g. cap=6, for a
 # 25-task Claude/GPT cell, more for claude-fable-5-2 and gpt-6.3-astra),
 # donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
 # tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273),
-# running_plan (KAN-516: OPERON_RUNNING_PLAN on), planner=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (KAN-516:
+# running_plan (KAN-516: OPERON_RUNNING_PLAN on), planner=claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (KAN-516:
 # a planner model over the screen model; spends Anthropic credits; not with running_plan),
 # doneproof (KAN-541: OPERON_DONE_PROOF on, a free check of the model's done; sent-back dones make extra steps) and
 # cap=<USD>. mind2web cells (KAN-263, Online-Mind2Web, 25 fixed tasks on live sites, graded by its official

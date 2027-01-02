@@ -714,6 +714,11 @@ async def find_lost_run(client: httpx.AsyncClient, intent: str, since: float) ->
     return None
 
 
+def reply_was_lost(exc: httpx.HTTPError) -> bool:
+    """The request may have run and no answer says what it did. A 4xx or 5xx is an answer (KAN-699)."""
+    return request_may_have_run(exc) and not isinstance(exc, httpx.HTTPStatusError)
+
+
 async def run_task(
     client: httpx.AsyncClient,
     task: LiveTask,
@@ -737,6 +742,7 @@ async def run_task(
     mark = started  # when the running phase began
     judge_cost_unknown = False
     cut_off_mid_call = False
+    stepping = False  # a desktop step was sent and has no reply yet
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -786,7 +792,9 @@ async def run_task(
         while time.monotonic() - started < timeout_s:
             if mode in DESKTOP_MODES:
                 # The desktop API has no background loop: each POST advances the run one step.
+                stepping = True
                 response = await client.post(f"{prefix}/step", json={"run_id": run_id})
+                stepping = False
             else:
                 await asyncio.sleep(2)
                 response = await client.get(f"{prefix}/run/{run_id}")
@@ -795,7 +803,18 @@ async def run_task(
             status, steps = reply["status"], reply["step_count"]
             if status == "waiting_for_user" and pauses < approve_pauses:
                 pauses += 1
-                (await client.post(f"{prefix}/resume", json={"run_id": run_id})).raise_for_status()
+                try:
+                    (await client.post(f"{prefix}/resume", json={"run_id": run_id})).raise_for_status()
+                except httpx.HTTPError as exc:
+                    if not reply_was_lost(exc):
+                        raise
+                    # KAN-699: look once, never resume again: a second yes could approve another question.
+                    look = await client.get(f"{prefix}/run/{run_id}")
+                    look.raise_for_status()
+                    seen = read_reply(look, status=str, step_count=int)
+                    if seen["status"] == "waiting_for_user" and seen["step_count"] <= steps:
+                        raise
+                    status, steps = seen["status"], seen["step_count"]  # kept if the time limit is up
                 continue
             if status in TERMINAL or status == "waiting_for_user":
                 break
@@ -803,7 +822,13 @@ async def run_task(
             # KAN-535: the browser's background loop is in a model call, which the stop cancels before its usage is
             # saved. The desktop's time limit is checked between steps, so nothing is in flight there.
             cut_off_mid_call = mode == "browser"
-            await client.post(f"{prefix}/stop", json={"run_id": run_id})
+            try:
+                await client.post(f"{prefix}/stop", json={"run_id": run_id})
+            except httpx.HTTPError as exc:
+                if not reply_was_lost(exc):
+                    raise
+                # KAN-699: a stop is safe to send again, and the task still ends as a timeout.
+                await client.post(f"{prefix}/stop", json={"run_id": run_id})
     except _Skipped:
         status = "error"
     except httpx.HTTPError as exc:
@@ -818,6 +843,9 @@ async def run_task(
             elif on_run:
                 on_run(run_id)
         if run_id:
+            # KAN-691: the browser's loop may be in a model call, which the stop below cuts off. A desktop run is in
+            # one only while a step has no reply.
+            cut_off_mid_call = mode == "browser" or (stepping and request_may_have_run(exc))
             # The run may still be going on the server (a failed poll is not a
             # finished run): stop it so it doesn't keep spending model calls.
             try:

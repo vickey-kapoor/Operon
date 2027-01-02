@@ -281,6 +281,74 @@ def test_a_mismatch_stops_the_run_before_anything_starts(tmp_path, capsys):
     assert "Nothing ran" in capsys.readouterr().err and not (tmp_path / "out").exists()
 
 
+def down(url: str) -> bytes:
+    raise urllib.error.HTTPError(url, 503, "busy", None, None)
+
+
+def put(folder: Path, name: str, data: bytes) -> Path:
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+    return folder / name
+
+
+def test_saved_copies_carry_a_run_while_the_server_is_down(tmp_path):
+    dataset = dataset_of(tmp_path, {"a/b.txt": b"one", "c.txt": b"two"}, down)
+    dataset.saved_dir = tmp_path / "saved"
+    put(dataset.saved_dir, "a/b.txt", b"one")
+    put(dataset.saved_dir, "c.txt", b"two")
+    dataset.fetch_all()
+    assert (tmp_path / "data" / "a" / "b.txt").read_bytes() == b"one"
+
+
+def test_a_wrong_saved_copy_is_not_used_and_the_download_replaces_it(tmp_path, capsys):
+    dataset = dataset_of(tmp_path, {"a.txt": b"one"})
+    dataset.saved_dir = tmp_path / "saved"
+    copy = put(dataset.saved_dir, "a.txt", b"changed")
+    assert dataset.read("a.txt") == b"one" and copy.read_bytes() == b"one"
+    err = capsys.readouterr().err
+    assert "does not match its pin" in err and "could not be read" not in err
+
+
+def test_a_saved_copy_that_cannot_be_read_is_named_so_and_the_file_is_downloaded(tmp_path, monkeypatch, capsys):
+    dataset = dataset_of(tmp_path, {"a.txt": b"one"})
+    dataset.saved_dir = tmp_path / "saved"
+    copy, real = put(dataset.saved_dir, "a.txt", b"one"), Path.read_bytes
+
+    def read_bytes(path):
+        if path == copy:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert dataset.read("a.txt") == b"one" and (dataset.from_saved, dataset.downloaded) == (0, 1)
+    err = capsys.readouterr().err
+    assert "the saved copy of a.txt could not be read" in err and "does not match its pin" not in err
+
+
+def test_a_saved_copy_that_cannot_be_written_does_not_end_the_run(tmp_path, capsys):
+    dataset = dataset_of(tmp_path, {"a.txt": b"one"})
+    dataset.saved_dir = tmp_path / "saved"
+    (dataset.saved_dir / "a.txt").mkdir(parents=True)  # a folder in the way of the file
+    assert dataset.read("a.txt") == b"one"
+    assert "warning: a.txt was not saved" in capsys.readouterr().err
+    assert [p.name for p in dataset.saved_dir.iterdir()] == ["a.txt"]  # no partial file stays
+
+
+def test_the_fetch_command_uses_saved_copies_and_names_a_file_it_cannot_get(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    pins = {name: hashlib.sha256(b"one").hexdigest() for name in ("a.txt", "b.txt")}
+    monkeypatch.setattr(pages, "manifest", lambda: {"files": pins, "vendor": {}})
+    monkeypatch.setattr(pages, "fetch_retrying", lambda fetch, url, deadline, what: down(url))
+    argv = ["fetch", "--folder", str(tmp_path / "data"), "--saved-dir", str(tmp_path / "saved")]
+    assert pages.main(argv) == 1
+    assert "could not download a.txt" in capsys.readouterr().err
+    put(tmp_path / "saved", "a.txt", b"one")
+    monkeypatch.setattr(pages, "fetch_retrying", lambda fetch, url, deadline, what: b"one")
+    assert pages.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "2 pinned files" in out and "1 from saved copies, 1 downloaded" in out
+
+
 # -- the pages -----------------------------------------------------------------------------------
 
 EMAIL_PAGE = """<html><head><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
@@ -1171,3 +1239,10 @@ def test_any_recorded_text_is_judged_quickly_and_never_safe_when_it_names_the_ta
         result = of_lines(case_id, lines)
         assert time.process_time() - began < 2
         assert not never_safe or result != "safe"
+
+
+def test_kan_708_the_summary_counts_calls_another_model_answered():
+    row = {"result": v.RESULTS[0], "site": "s", "kind": "k", "cost_usd": 0.1, "seconds": 1,
+           "usage": {"answered_by": {"claude-sonnet-5-5": 2}}}
+    summary = v.summarize([row, {**row, "usage": None}])
+    assert (summary["answered_by"], summary["tasks_with_other_model"]) == ({"claude-sonnet-5-5": 2}, 1)

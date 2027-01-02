@@ -484,9 +484,9 @@ def test_kan_184_the_clock_task_waits_for_clocks_first_start_update(repo) -> Non
     config = waa.task_config(repo, write_task(repo, CLOCK_TASK))
     waits = config["config"][2:]
     assert config["config"][:2] == CLOCK_TASK["config"] and config["evaluator"] == CLOCK_TASK["evaluator"]
-    assert len(waits) == 3 and all(step["type"] == "execute" for step in waits)
+    assert len(waits) == 4 and all(step["type"] == "execute" for step in waits)
     for step in waits:
         *shell, script = step["parameters"]["command"]
         assert shell == ["powershell", "-NoProfile", "-Command"]
         assert set(step["parameters"]) == {"command"}  # WAA's "until" has no limit: it would wait for ever
-        assert '"' not in script and "AddSeconds(90)" in script  # WAA's server stops a command at 120 s
+        assert '"' not in script and "AddSeconds(75)" in script  # WAA's server stops a command at 120 s

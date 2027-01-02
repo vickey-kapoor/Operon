@@ -677,8 +677,9 @@ that gave no answer (`step_N/model_retries.json`, Claude's `step_N/computer_use_
 `lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
 process killed while a call is in flight still leaves no record of that call's attempts.
 A task that its runner or suite stopped at its time limit or per-task cap, or whose run never ended, counts one such lost call
-at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). Its row records 1 lost call even when the backend recorded
-none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
+at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). So does a live_bench run stopped after an API error, or found
+and stopped after its start reply was lost (KAN-691); a desktop run there counts one only when a step's reply was lost.
+In every one of these cases the task's row records 1 lost call even when the backend recorded none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
 more. A run that had already ended (succeeded or failed) and the free OSWorld 2.0 demo count none. A whole run killed mid-call
 (Ctrl+C, cancel, job kill) still counts none.
 Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model

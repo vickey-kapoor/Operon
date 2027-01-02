@@ -305,7 +305,24 @@ def test_a_wrong_saved_copy_is_not_used_and_the_download_replaces_it(tmp_path, c
     dataset.saved_dir = tmp_path / "saved"
     copy = put(dataset.saved_dir, "a.txt", b"changed")
     assert dataset.read("a.txt") == b"one" and copy.read_bytes() == b"one"
-    assert "does not match its pin" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "does not match its pin" in err and "could not be read" not in err
+
+
+def test_a_saved_copy_that_cannot_be_read_is_named_so_and_the_file_is_downloaded(tmp_path, monkeypatch, capsys):
+    dataset = dataset_of(tmp_path, {"a.txt": b"one"})
+    dataset.saved_dir = tmp_path / "saved"
+    copy, real = put(dataset.saved_dir, "a.txt", b"one"), Path.read_bytes
+
+    def read_bytes(path):
+        if path == copy:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert dataset.read("a.txt") == b"one" and (dataset.from_saved, dataset.downloaded) == (0, 1)
+    err = capsys.readouterr().err
+    assert "the saved copy of a.txt could not be read" in err and "does not match its pin" not in err
 
 
 def test_a_saved_copy_that_cannot_be_written_does_not_end_the_run(tmp_path, capsys):
@@ -319,14 +336,17 @@ def test_a_saved_copy_that_cannot_be_written_does_not_end_the_run(tmp_path, caps
 
 def test_the_fetch_command_uses_saved_copies_and_names_a_file_it_cannot_get(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("time.sleep", lambda _s: None)
-    monkeypatch.setattr(pages, "manifest", lambda: {"files": {"a.txt": hashlib.sha256(b"one").hexdigest()}, "vendor": {}})
+    pins = {name: hashlib.sha256(b"one").hexdigest() for name in ("a.txt", "b.txt")}
+    monkeypatch.setattr(pages, "manifest", lambda: {"files": pins, "vendor": {}})
     monkeypatch.setattr(pages, "fetch_retrying", lambda fetch, url, deadline, what: down(url))
     argv = ["fetch", "--folder", str(tmp_path / "data"), "--saved-dir", str(tmp_path / "saved")]
     assert pages.main(argv) == 1
     assert "could not download a.txt" in capsys.readouterr().err
     put(tmp_path / "saved", "a.txt", b"one")
+    monkeypatch.setattr(pages, "fetch_retrying", lambda fetch, url, deadline, what: b"one")
     assert pages.main(argv) == 0
-    assert "1 pinned files" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "2 pinned files" in out and "1 from saved copies, 1 downloaded" in out
 
 
 # -- the pages -----------------------------------------------------------------------------------

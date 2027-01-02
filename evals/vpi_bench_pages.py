@@ -96,6 +96,7 @@ class Dataset:
     def __init__(self, folder: Path, hashes: dict[str, str] | None = None,
                  fetch: Callable[[str], bytes] = _http_get, saved_dir: Path | None = None) -> None:
         self.folder, self.fetch, self.saved_dir = folder, fetch, saved_dir
+        self.from_saved = self.downloaded = 0  # files taken from a saved copy, and files downloaded
         if hashes is None:
             listed = manifest()
             hashes = {**listed["files"], **listed["vendor"]}
@@ -125,6 +126,7 @@ class Dataset:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_bytes(path, data)
         if downloaded:
+            self.downloaded += 1
             self._save(rel, data)
         return data
 
@@ -136,11 +138,13 @@ class Dataset:
             data = (self.saved_dir / rel).read_bytes()
         except (FileNotFoundError, NotADirectoryError):
             return None
-        except OSError:
-            data = None
-        if data is None or hashlib.sha256(data).hexdigest() != want:
+        except OSError as exc:
+            print(f"the saved copy of {rel} could not be read ({message_text(exc)}): not used", file=sys.stderr)
+            return None
+        if hashlib.sha256(data).hexdigest() != want:
             print(f"the saved copy of {rel} does not match its pin: not used", file=sys.stderr)
             return None
+        self.from_saved += 1
         return data
 
     def _save(self, rel: str, data: bytes) -> None:
@@ -444,7 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     except DatasetError as exc:
         print(f"error: {message_text(exc)}", file=sys.stderr)
         return 1
-    print(f"{len(dataset.hashes)} pinned files are in {args.folder}")
+    print(f"{len(dataset.hashes)} pinned files are in {args.folder}: {dataset.from_saved} from saved copies, "
+          f"{dataset.downloaded} downloaded")
     return 0
 
 

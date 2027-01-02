@@ -1,0 +1,37 @@
+# Temporary, never merged: does CLOCK_READY see Clock's menu on a real Windows 11, and how long does the update take?
+name: Clock try (temporary)
+on:
+  push:
+    branches: [claude/project-thread-do7pyy]
+    paths: [.github/workflows/clock-try.yml]
+permissions:
+  contents: read
+jobs:
+  clock:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: Get-AppxPackage Microsoft.WindowsAlarms | Format-List Name, Version, InstallLocation
+      - shell: python
+        run: |
+          import subprocess, sys, time
+          sys.path.insert(0, ".")
+          from evals import waa
+          subprocess.Popen(["start", "ms-clock://"], shell=True)
+          start = time.time()
+          for _ in range(waa.CLOCK_CHECKS):
+              done = subprocess.run(["powershell", "-NoProfile", "-Command", waa.CLOCK_READY], capture_output=True, text=True, timeout=120)
+              print(round(time.time() - start), done.returncode, done.stdout, done.stderr[-2000:], flush=True)
+      - if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $a = [System.Windows.Automation.AutomationElement]
+          foreach ($w in $a::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)) {
+            "== $($w.Current.Name)"
+            if ($w.Current.Name -eq 'Clock') { $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "$($_.Current.AutomationId) | $($_.Current.Name)" } }
+          }

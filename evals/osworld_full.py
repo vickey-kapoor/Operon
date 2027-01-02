@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from evals import bench_runner, osworld
+from evals.bench_runner import message_text
 from evals.failure_cause import broke_down, judged_cause
 
 LIST_FILE = Path(__file__).with_name("osworld_full.json")
@@ -440,7 +441,8 @@ def merge(paths: list[str]) -> dict[str, Any]:
             # Not "summary" and "results": the dashboard import must not read this file, or the cost counts twice.
             "totals": {"listed": len(listed), "scored": len(scored), "passed": sum(bool(r["passed"]) for r in scored),
                        "cost_usd": round(cost, 4), "complete": len(scored) == len(listed),
-                       **bench_runner.lost_summary(counted), **bench_runner.unpriced_summary(counted)},
+                       **bench_runner.lost_summary(counted), **bench_runner.unpriced_summary(counted),
+                       **bench_runner.answered_summary(counted)},
             "by_domain": tally("domain"), "by_group": tally("group"), "rows": chosen}
 
 
@@ -455,6 +457,9 @@ def merge_command(args: argparse.Namespace) -> int:
     head = (("Chosen tasks" if chosen else "Full score") if totals["complete"]
             else f"PARTIAL: {totals['scored']} of {totals['listed']}{' chosen tasks' if chosen else ''}")
     print(f"{head}: passed {totals['passed']} / {totals['listed']}")
+    asked = bench_runner.MODEL_LABELS.get(merged["model"]) or merged["model_id"] or "Gemini"
+    if said := bench_runner.answered_words(totals, asked):
+        print(f"::warning::{said}")
     print("by domain:", json.dumps(merged["by_domain"]))
     print("by group:", json.dumps(merged["by_group"]))
     lost = f", and {totals['lost_calls']} lost call(s) whose cost is not logged" if totals.get("lost_calls") else ""
@@ -523,7 +528,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             return 0
         return run_command(args, runner, env_factory=env_factory, run=run)
     except Refused as exc:
-        parser.error(f"{exc}. Nothing ran.")
+        parser.error(f"{message_text(exc)}. Nothing ran.")
 
 
 if __name__ == "__main__":

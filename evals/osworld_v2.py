@@ -60,6 +60,7 @@ from evals.bench_runner import (
     BenchSpec,
     add_list_flag,
     add_run_flags,
+    answered_suffix,
     check_model_flags,
     clean_fresh_look,
     clean_lost,
@@ -67,8 +68,10 @@ from evals.bench_runner import (
     clean_usage,
     cost_text,
     desktop_env,
+    error_text,
     kill_until_gone,
     merge_usage,
+    message_text,
     print_saved,
     read_model_id,
     run_cost,
@@ -319,7 +322,7 @@ class TaskEnv:
             try:
                 env.close()
             except Exception as exc:  # private log; a stuck container must not lose the scores
-                print(f"could not close the desktop: {type(exc).__name__}: {exc}")
+                print(f"could not close the desktop: {error_text(exc, sys.maxsize)}")
         volumes = sorted({*volumes, *new_anonymous_volumes(self._volumes_before)})  # asked once the containers went
         if volumes:
             _docker("volume", "rm", *volumes)  # these names only, never a prune
@@ -932,7 +935,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "fresh_look": bench_runner.SHARED_SETTINGS["OPERON_FRESH_LOOK"],
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "password_line": not args.demo and bool(SPEC.client_password),  # a demo asks no model
-        "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
+        "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else "") + answered_suffix(summary),
         "summary": summary, "results": rows,
         "prices": run_prices(rows, started_at),
         "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
@@ -1088,7 +1091,7 @@ def main(argv: list[str] | None = None, *, opener: Any = None, sleep: Callable[[
         else:
             subset = load_subset(Path(args.subset) if args.subset else SUBSET_FILE)
     except tasks_tool.Stopped as exc:
-        parser.error(f"{exc}. Nothing ran.")
+        parser.error(f"{message_text(exc)}. Nothing ran.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         parser.error(f"the task list could not be read: {tasks_tool._error_name(exc)}. Nothing ran.")
     numbers = [t["number"] for t in subset if t["number"].startswith(args.only)]
@@ -1200,7 +1203,7 @@ def run_fetch(args: argparse.Namespace, subset: list[dict[str, str]], numbers: l
             print("The fetch was stopped by a signal.")
             return 130
         except tasks_tool.Stopped as exc:
-            print(f"stopped: {exc}")
+            print(f"stopped: {message_text(exc)}")
             return 1
         except Exception as exc:  # no message and no traceback: either could hold task content
             print(f"stopped: {tasks_tool._error_name(exc)} (stage download)")
@@ -1294,7 +1297,7 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         print(f"The run was stopped by a signal (stage {stage}).")
         return 130
     except tasks_tool.Stopped as exc:
-        print(f"stopped: {exc}")
+        print(f"stopped: {message_text(exc)}")
         return 1
     except Exception as exc:  # no message and no traceback: either could hold task content
         print(f"stopped: {tasks_tool._error_name(exc)} (stage {stage})")

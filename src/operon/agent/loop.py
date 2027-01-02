@@ -149,6 +149,7 @@ from operon.core.addresses import browser_url_refusal
 from operon.core.answer_text import safe_cut
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
+from operon.core.key_names import text_presses_enter
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.run_logging import (
@@ -178,6 +179,7 @@ from operon.core.secret_text import (
     step_folder_scope,
 )
 from operon.core.settings import get_settings
+from operon.core.text_parts import whole_characters, whole_strings
 from operon.core.untrusted import mark
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
@@ -208,7 +210,7 @@ from operon.models.logs import (
     PreStepFailureLog,
     StepLog,
 )
-from operon.models.plan import SubtaskPlannerState, SubtaskReport
+from operon.models.plan import RunningPlan, SubtaskPlannerState, SubtaskReport
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
@@ -430,6 +432,23 @@ def _trace(stage: str, detail: str = "") -> None:
     trace_logger().info("[TRACE] %s%s", stage, suffix)
 
 
+def _whole_words(decision: PolicyDecision) -> PolicyDecision:
+    """``decision`` with no broken character in the model's words (KAN-652). The action is left as it is; an
+    ordinary decision comes back unchanged."""
+    update: dict[str, Any] = {}
+    for name in ("rationale", "active_subgoal", "words_only"):
+        value = getattr(decision, name, None)
+        if isinstance(value, str) and (whole := whole_characters(value)) != value:
+            update[name] = whole
+    intents = getattr(decision, "call_intents", ())
+    if (whole_intents := tuple(map(whole_characters, intents))) != intents:
+        update["call_intents"] = whole_intents
+    plan = getattr(decision, "running_plan", None)
+    if plan is not None and (whole_plan := RunningPlan.model_validate(whole_strings(plan.model_dump()))) != plan:
+        update["running_plan"] = whole_plan
+    return decision.model_copy(update=update) if update else decision
+
+
 def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     """The actions a batch actually runs, nested batches flattened; a plain action is its own leaf."""
     if action.action_type is not ActionType.BATCH:
@@ -550,6 +569,11 @@ _APPROVAL_BOUND = "\x1e"
 # How far, in pixels, the model may move a click it was given a yes for. Less than the gap between two rows or
 # buttons; a layout that moved is caught by the screen check (KAN-538).
 _APPROVED_POINT_SLACK = 12
+# The fields a yes holds exactly as they are, letter case included (KAN-647): each changes what the action does.
+# Left out: places (bound with slack), ids that shift between looks, and how long a wait is.
+_APPROVED_EXACTLY = (
+    "text", "url", "key", "selector", "tool", "clear_before_typing", "press_enter", "scroll_amount", "horizontal"
+)
 
 
 def _masked_or_withheld(text: str) -> str:
@@ -638,9 +662,7 @@ def _has_target_name(action: AgentAction) -> bool:
 
 def _presses_enter(action: AgentAction) -> bool:
     """A TYPE that also presses Enter, by its flag or by a line break in its text (the executors type one as Enter)."""
-    return action.action_type is ActionType.TYPE and bool(
-        action.press_enter or "\n" in (action.text or "") or "\r" in (action.text or "")
-    )
+    return action.action_type is ActionType.TYPE and (action.press_enter or text_presses_enter(action.text))
 
 
 def _approval_text(
@@ -784,7 +806,7 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
     if not full:
         if action.x_end is not None and action.y_end is not None:
             parts.append(f"to ({action.x_end}, {action.y_end})")
-        if action.action_type is ActionType.TYPE and action.press_enter:
+        if _presses_enter(action):
             parts.append("and press Enter")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
@@ -1005,8 +1027,13 @@ def _intent_check_line(
     # The whole text, never a cut: a secret cut in two would not be recognised when the files are masked.
     line = f"- {_one_line(_describe_for_approval(local, full=True))}"
     if local.action_type is ActionType.TYPE:
-        # Filling a field and committing it are different acts; the person's approval text is unchanged.
-        line += " (then presses Enter, which submits)" if local.press_enter else " (without pressing Enter)"
+        # Filling a field and committing it are different acts.
+        if local.press_enter:
+            line += " (then presses Enter, which submits)"
+        elif _presses_enter(local):
+            line += " (each line break in it presses Enter, which can submit)"
+        else:
+            line += " (without pressing Enter)"
         if local.clear_before_typing:
             line += " after clearing the field first"
     if local.x_end is not None and local.y_end is not None:
@@ -3319,7 +3346,6 @@ class AgentLoop:
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
-        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
@@ -3329,7 +3355,7 @@ class AgentLoop:
         """Choose the step's action: the model's decision, passed through."""
         _trace("  3 POLICY", "ThinPolicy -> the backend's decision, unchanged")
         _t0 = time.perf_counter()
-        decision = await self.policy_service.choose_action(ctx.state, ctx.perception)
+        decision = _whole_words(await self.policy_service.choose_action(ctx.state, ctx.perception))
         self._note_stronger_call(ctx)
         # The model's coordinates are monitor-local; the executor needs virtual-desktop ones.
         _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
@@ -3358,6 +3384,9 @@ class AgentLoop:
             if isinstance(words, str):
                 self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={safe_cut(loop_text(decision.rationale), 80)!r}")
+        # Read only now: a step that reused the last look makes its model call in choose_action, and before that
+        # the service still names the earlier step's call, which would be counted twice (KAN-692).
+        ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.perception_service)
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
@@ -4137,9 +4166,11 @@ class AgentLoop:
         if raw is None and result.usage is None:
             # Nothing says what the call cost: a raw file with no usage file is reported as a gap (KAN-177).
             raw = f"(no answer: {result.error})"
-        (step_dir / "lesson_prompt.txt").write_text(saved_text(result.prompt or ""), encoding="utf-8")
+        (step_dir / "lesson_prompt.txt").write_text(
+            saved_text(result.prompt or ""), encoding="utf-8", errors="backslashreplace"
+        )
         if raw is not None:
-            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8")
+            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8", errors="backslashreplace")
         if result.usage is not None:
             (step_dir / lessons.LESSON_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 
@@ -4472,10 +4503,10 @@ class AgentLoop:
             return  # no request was made: nothing for the run's cost accounting to count
         prompt_path = step_dir / "done_check_prompt.txt"
         raw_path = step_dir / "done_check_raw.txt"
-        prompt_path.write_text(saved_text(result.prompt), encoding="utf-8")
+        prompt_path.write_text(saved_text(result.prompt), encoding="utf-8", errors="backslashreplace")
         # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
         raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
-        raw_path.write_text(saved_text(raw), encoding="utf-8")
+        raw_path.write_text(saved_text(raw), encoding="utf-8", errors="backslashreplace")
         # The step log's record holds the same total as the file: the run's usage is counted from the record.
         if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
@@ -5555,34 +5586,36 @@ class AgentLoop:
     def _approval_key(self, run_id: str, action: AgentAction) -> str:
         """What a yes to ``action`` is tied to: its fingerprint, where each part that names no element acts, and
         the risk words the gate just found (KAN-663). Compare keys with ``_same_approved_action``."""
-        points = [
-            [leaf.x, leaf.y, leaf.x_end, leaf.y_end]
-            if (leaf.x is not None or leaf.x_end is not None) and not _has_target_name(leaf)
-            else None
-            for leaf in _leaf_actions(action)
-        ]
+        points: list[list[int | None] | None] = []
+        for leaf in _leaf_actions(action):
+            # A name says where a drag starts, not where it ends (KAN-647).
+            start = (None, None) if _has_target_name(leaf) else (leaf.x, leaf.y)
+            point = [*start, leaf.x_end, leaf.y_end]
+            points.append(point if any(p is not None for p in point) else None)
         bound = json.dumps([points, sorted(self._peek(run_id).risk_words)])
         return f"{self._gate_fingerprint(action)}{_APPROVAL_BOUND}{bound}"
 
     def _gate_fingerprint(self, action: AgentAction) -> str:
-        """What a human approves at a gate pause: the action's type plus the text, URL
-        and target name the trust gate judges — not coordinates, which shift between
-        perceptions of the same screen. ``_approval_key`` adds those, with some slack."""
+        """What a human approves at a gate pause: the action's type plus the exact fields that change what it
+        does and the target name — not coordinates, which shift between perceptions of the same screen.
+        ``_approval_key`` adds those, with some slack. Never built from ``TrustGate.describe``, which lowercases
+        for the rules, so a yes to "Abc" would cover "abc" (KAN-647)."""
         if action.action_type is ActionType.BATCH:
             # Approving one batch must not approve a different one.
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
-        fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        exact = {name: value for name in _APPROVED_EXACTLY if (value := getattr(action, name))}
+        target = getattr(action.target_context, "original_target", None)
+        if name := getattr(target, "primary_name", None):
+            exact["target"] = name
+        fingerprint = f"{action.action_type.value}|" + (json.dumps(exact, sort_keys=True) if exact else "")
         if action.action_type is ActionType.TOOL and action.tool_args:
-            # ``describe`` joins whitespace, lowercases and leaves out a file's content and a control's typed
+            # A tool call's text is a one-line summary that leaves out a file's content and a control's typed
             # value, so a yes is bound to a digest of the exact arguments: another command, content, path case
             # or value is another call (KAN-270, KAN-501). The digest is an unsalted SHA-256, not a secret store.
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()
-        if action.action_type is ActionType.TYPE and action.press_enter:
-            # Typing and sending is more than typing: a separate approval (KAN-663).
-            fingerprint += "|enter"
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
             fingerprint += "|held:" + held_keys_label(action.modifiers)
@@ -5909,13 +5942,19 @@ class AgentLoop:
             encoding="utf-8",
         )
         if result.prompt is not None:
-            (step_dir / "intent_check_prompt.txt").write_text(kept(result.prompt) or "", encoding="utf-8")
+            (step_dir / "intent_check_prompt.txt").write_text(
+                kept(result.prompt) or "", encoding="utf-8", errors="backslashreplace"
+            )
         if result.raw is not None:
-            (step_dir / "intent_check_raw.txt").write_text(kept(result.raw) or "", encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(
+                kept(result.raw) or "", encoding="utf-8", errors="backslashreplace"
+            )
         elif result.prompt is not None and result.usage is None:
             # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
-            (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(
+                f"(no answer: {error})", encoding="utf-8", errors="backslashreplace"
+            )
         if usage is not None and result.usage is not None:
             usage_path.write_text(usage.model_dump_json(indent=2), encoding="utf-8")
 

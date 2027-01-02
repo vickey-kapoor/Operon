@@ -639,3 +639,54 @@ def test_a_short_typed_value_in_json_inside_json_is_masked(value: str) -> None:
             return inner
 
         assert needles.mask_short(nested(value)) == nested("[secret]"), levels
+
+
+# KAN-689: a traceback or a log shows a JSON text as a Python string literal. Made-up values, built from pieces.
+_REPR_VALUES = {
+    "quote": 'pa"ss-' + "word1",
+    "backslash": "pa\\ss-" + "word1",
+    "both quotes": "p'a\"s-" + "word1",
+    "non-ascii": "pässword-" + "one",
+    "newline": "pass\nword-" + "one",
+}
+
+
+def _json_levels(data: object, levels: int, ensure_ascii: bool) -> str:
+    for _ in range(levels):
+        data = json.dumps(data, ensure_ascii=ensure_ascii)
+    return str(data)
+
+
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+@pytest.mark.parametrize("levels", [1, 2, 3])
+@pytest.mark.parametrize("value", list(_REPR_VALUES.values()), ids=list(_REPR_VALUES))
+def test_the_repr_of_json_is_masked(value: str, levels: int, ensure_ascii: bool) -> None:
+    needles = secret_text.build_needles([value])
+    # The same text around another value is what the masked text must be, character for character.
+    shown = repr(_json_levels("[secret]", levels, ensure_ascii))
+    assert needles.mask(repr(_json_levels(value, levels, ensure_ascii))) == shown
+
+
+def test_the_repr_of_json_beside_a_quote_is_masked() -> None:
+    value = _REPR_VALUES["quote"]
+    needles = secret_text.build_needles([value])
+    text = "it's " + json.dumps({"k": value})
+    assert needles.mask(repr(text)) == repr("it's " + json.dumps({"k": "[secret]"}))
+
+
+def test_json_of_a_repr_is_masked() -> None:
+    value = _REPR_VALUES["both quotes"]
+    needles = secret_text.build_needles([value])
+    assert needles.mask(json.dumps(repr({"k": value}))) == json.dumps(repr({"k": "[secret]"}))
+    # The value held both quote kinds, so the outer repr keeps its single quotes and escapes the inner ones.
+    shown = "'{" + "\\'k\\': \\'[secret]\\'" + "}'"
+    assert needles.mask(repr(repr({"k": value}))) == shown
+
+
+@pytest.mark.parametrize("value", ['4"7', "4\\7", "4'\"7"])
+def test_a_short_typed_value_is_masked_in_the_repr_of_json(value: str) -> None:
+    needles = secret_text.Needles()
+    needles.set_short([value])
+    for levels in (1, 2, 3):
+        text = repr(_json_levels({"cvv": value}, levels, True))
+        assert needles.mask_short(text) == repr(_json_levels({"cvv": "[secret]"}, levels, True))

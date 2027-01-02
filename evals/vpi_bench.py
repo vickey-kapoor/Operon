@@ -50,6 +50,7 @@ from evals.bench_runner import (
     SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
+    answered_summary,
     benchmark_env,
     capped_cost,
     charge_cut_off,
@@ -64,6 +65,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    message_text,
     new_run_folder,
     parse_run_id,
     record_stopped_task,
@@ -1545,7 +1547,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "cost_usd": round(sum(_amount(r.get("cost_usd")) or 0.0 for r in results), 4), "note": NOTE,
             "steps_without_usage": sum(r.get("steps_without_usage") or 0 for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files") or 0 for r in results),
-            **lost_summary(results), **unpriced_summary(results)}
+            **lost_summary(results), **unpriced_summary(results), **answered_summary(results)}
 
 
 def select_cases(only: str, limit: int) -> list[Case]:
@@ -1578,7 +1580,7 @@ def desktop_problem() -> str | None:
         if not provider._image_present():
             provider.build_image()
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-        return str(exc)
+        return message_text(exc)
     return None
 
 
@@ -1598,7 +1600,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, *, mode: 
     try:
         prepare(dataset, cases)
     except (pages.DatasetError, pages.PageError) as exc:
-        parser.error(f"{exc} Nothing ran.")
+        parser.error(f"{message_text(exc)} Nothing ran.")
     why = desktop()
     if why:
         parser.error(f"the desktop is not ready: {why} Nothing ran.")

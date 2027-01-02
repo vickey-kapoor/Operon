@@ -12,6 +12,7 @@ from operon.agent.ask_user import ASK_USER
 from operon.agent.structure import ACT_ON_CONTROLS
 from operon.agent.tools import HTTP_GET, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.held_keys import held_keys_label
+from operon.core.key_names import presses_enter, text_presses_enter
 from operon.core.secret_text import WITHHELD, saved_text
 from operon.core.urls import site_of
 from operon.core.vault import action_uses_secret, has_placeholder
@@ -75,9 +76,10 @@ def pause_words(leaves: list[AgentAction], controls: list[AgentAction], clean: C
         do = _SECRET if secret else "type text"
         if name:
             do += f" into “{name}”"
-        if action.press_enter:
+        enter = action.press_enter or text_presses_enter(action.text)
+        if enter:
             do += " and press Enter"
-        return PauseAction(do=do, yes="type it" if secret else None, named=not action.press_enter)
+        return PauseAction(do=do, yes="type it" if secret else None, named=not enter)
     if kind in _POINTED:
         verb, unnamed, yes = _POINTED[kind]
         held = _holding(action, clean)
@@ -125,14 +127,12 @@ def _holding(action: AgentAction, clean: Clean) -> str:
 
 
 def _key_words(action: AgentAction, clean: Clean) -> PauseAction | None:
-    key = _shown(action.key, clean)
+    key = _shown(re.sub(r"[\r\n]", "Enter", action.key or ""), clean)  # a line-break key reads as Enter
     if not key:
         return None
-    enter = any(part.strip().lower() in {"enter", "return", "numpadenter", "kp_enter"}
-                for part in (action.key or "").split("+"))
     if action.x is not None and action.y is not None:  # a point is clicked before the key is pressed
         return PauseAction(do=f"click on the page and press {key}", named=False)
-    return PauseAction(do=f"press {key}", named=not enter)
+    return PauseAction(do=f"press {key}", named=not presses_enter(action.key))
 
 
 def _shown_host(url: object, clean: Clean) -> str:

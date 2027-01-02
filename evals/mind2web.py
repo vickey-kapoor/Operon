@@ -51,6 +51,7 @@ from evals.bench_runner import (
     SHARED_SETTINGS,
     _amount,
     add_task_cap_flag,
+    answered_summary,
     benchmark_env,
     capped_cost,
     charge_cut_off,
@@ -65,6 +66,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    message_text,
     new_run_folder,
     parse_run_id,
     print_saved,
@@ -356,25 +358,31 @@ def final_answer(row: dict[str, Any]) -> str | None:
 def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> dict[str, Any]:
     """Write ``<dest>/result.json`` (schema v2) and ``<dest>/trajectory/<n>.png`` from a run's saved steps.
 
-    One entry per step that took a screenshot (``after.png``, else ``before.png``); a step that ran no action gets
-    the action ``(no action)`` so the screenshot keeps its place in the order. Returns counts for the report."""
+    One entry per step, with its screenshot (``after.png``, else ``before.png``) or, when it has neither, a plain grey
+    one; a step that ran no action gets the action ``(no action)``. A run with no picture at all and no private step
+    gets no entries, so it is not graded. Returns counts for the report; ``screenshots`` counts real pictures only."""
     (dest / "trajectory").mkdir(parents=True, exist_ok=True)
     history: list[dict[str, str]] = []
     answer = None
     steps = read_steps(run_dir) if run_dir else []
+    shots: list[Path | None] = []
     for row in steps:
         answer = final_answer(row) or answer
-        index = row.get("step_index")
-        shot = None
-        for name in ("after.png", "before.png"):
-            candidate = (run_dir / f"step_{index}" / name) if run_dir else None
-            if candidate and candidate.is_file():
-                shot = candidate
-                break
-        if shot is None:
-            continue
+        folder = run_dir / f"step_{row.get('step_index')}"
+        shots.append(next((folder / n for n in ("after.png", "before.png") if (folder / n).is_file()), None))
+    keep = any(shots)
+    if not keep and run_dir:
+        from operon.store.private_screens import secret_step_indexes
+
+        keep = bool(secret_step_indexes(run_dir))
+    # KAN-598: a private step's pictures are deleted when the run ends, but its action was still taken, so the grader
+    # must see it. The grader opens one file per step, hence the grey stand-in.
+    for row, shot in zip(steps, shots) if keep else ():
         name = f"{len(history) + 1}.png"
-        shutil.copyfile(shot, dest / "trajectory" / name)
+        if shot:
+            shutil.copyfile(shot, dest / "trajectory" / name)
+        else:
+            (dest / "trajectory" / name).write_bytes(tiny_png())
         actions = step_actions(row)
         history.append({"action": "; ".join(actions) if actions else "(no action)", "screenshot": name})
     # Upstream: start from the task's website, not a search engine. The first screenshot already shows it.
@@ -382,7 +390,7 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
               "website": task["website"], "level": task.get("level"), "reference_length": task.get("reference_length"),
               "action_history": history, "agent_final_answer": answer}
     (dest / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
-    return {"steps": len(steps), "screenshots": len(history)}
+    return {"steps": len(steps), "screenshots": sum(shot is not None for shot in shots)}
 
 
 def stderr_tail(text: str, limit: int = 300, hide: Callable[[str], str] | None = None) -> str:
@@ -493,7 +501,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, vide
                 continue
             why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
         except Exception as exc:
-            why = str(exc)
+            why = message_text(exc)
         try:
             target.unlink(missing_ok=True)  # never leave a truncated MP4 to be uploaded
         except OSError:
@@ -518,7 +526,7 @@ def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, 
         "mean_seconds": round(sum(_num(r.get("seconds")) for r in finished) / n, 2) if n else None if results else 0.0,
         "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
         "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results), **lost_summary(results),
-        **unpriced_summary(results)}
+        **unpriced_summary(results), **answered_summary(results)}
     if graded:
         passed = sum(bool(r.get("passed")) for r in finished)
         by_level = {lv: {"tasks": sum(r.get("level") == lv for r in finished),
@@ -663,7 +671,7 @@ def fetch_retrying(fetch: Callable[[str], bytes], url: str, deadline: float, wha
         except (OSError, http.client.IncompleteRead, http.client.BadStatusLine) as error:  # URLError is an OSError
             if wait is None or not _worth_retrying(error) or time.monotonic() + wait >= deadline:
                 raise
-            print(f"{what} failed ({error}); retrying in {wait}s", file=sys.stderr)
+            print(f"{what} failed ({message_text(error)}); retrying in {wait}s", file=sys.stderr)
             time.sleep(wait)
     raise AssertionError("unreachable")
 
@@ -726,7 +734,7 @@ def save_grader(grader_dir: Path, saved_dir: Path) -> None:
             finally:
                 Path(temp).unlink(missing_ok=True)
     except OSError as error:
-        print(f"warning: the grader files were not saved to {saved_dir} ({error})", file=sys.stderr)
+        print(f"warning: the grader files were not saved to {saved_dir} ({message_text(error)})", file=sys.stderr)
 
 
 def prepare_grader(grader_dir: Path, fetch: bool, saved_dir: Path | None = None) -> None:
@@ -1167,7 +1175,7 @@ def save_graded(report_path: Path, report: dict[str, Any], lost: str, keep: dict
     except OSError as exc:
         print(lost)
         print(json.dumps(keep, separators=(",", ":")))
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {message_text(exc)}", file=sys.stderr)
         return False
 
 
@@ -1192,7 +1200,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             raise
     except Exception as exc:
         report_path.unlink(missing_ok=True)
-        print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
+        print(f"error: the run's report cannot be graded ({message_text(exc)}); it was removed so none of it passes as graded",
               file=sys.stderr)
         return 2
     if no_score(report["results"]):  # nothing to grade: the grader is not fetched or called
@@ -1206,7 +1214,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     try:
         prepare_grader(grader_dir, args.fetch, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {message_text(exc)}", file=sys.stderr)
         return 2
     results = report.get("results", [])
     todo = []
@@ -1244,11 +1252,11 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                                     timeout=min(GRADER_TIMEOUT_S, deadline - time.monotonic()))
             except GraderError as exc:  # keep what it labelled before it failed, and ask the rest again below
                 first_error = exc
-                print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                print(f"warning: {cut_text(str(exc).replace(api_key, '***'), sys.maxsize)}", file=sys.stderr)
                 labels = read_labels(stage / "out", args.grader_model)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:  # the same, e.g. a full disk (KAN-685)
                 first_error = exc
-                print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                print(f"warning: {cut_text(str(exc).replace(api_key, '***'), sys.maxsize)}", file=sys.stderr)
                 if not isinstance(exc, OSError):  # an OSError may mean the grader never started
                     gaps.append(GRADER_BROKE_GAP)
                 try:
@@ -1274,9 +1282,9 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                                                  base_url=args.grader_base_url, gaps=gaps,
                                                  timeout=min(GRADER_TIMEOUT_S, left)))
                     except GraderError as exc:  # this task stays without a label; the others still get asked
-                        print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                        print(f"warning: {cut_text(str(exc).replace(api_key, '***'), sys.maxsize)}", file=sys.stderr)
                     except (OSError, ValueError, subprocess.SubprocessError) as exc:  # the same, e.g. a full disk
-                        print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                        print(f"warning: {cut_text(str(exc).replace(api_key, '***'), sys.maxsize)}", file=sys.stderr)
                         first_error = first_error or exc  # with no label at all, the grading still fails (KAN-673)
                         if staged and not isinstance(exc, OSError):
                             gaps.append(GRADER_BROKE_GAP)
@@ -1286,7 +1294,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             if not spend["grader_usage"]["calls"]:  # the grader was asked, so no line is not no call
                 spend.update(grader_cost_usd=None, grader_cost_note=GRADER_COST_NOTE)
         except (GraderError, OSError, ValueError, subprocess.SubprocessError) as exc:
-            print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            print(f"error: {cut_text(str(exc).replace(api_key, '***'), sys.maxsize)}", file=sys.stderr)
             spend = grader_spend(grader_usage_path(stage / "out"), gaps)
             if spend["grader_usage"]["calls"]:  # a failed grading still spent money
                 report.update(spend)
@@ -1336,7 +1344,7 @@ def cmd_fetch_grader(args: argparse.Namespace) -> int:
     try:
         prepare_grader(Path(args.grader_dir), True, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {message_text(exc)}", file=sys.stderr)
         return 2
     print(f"grader files ok: {len(GRADER_SHA256)} files in {args.grader_dir} match their pins")
     return 0
@@ -1353,7 +1361,7 @@ def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
     try:
         prepare_grader(grader_dir, args.fetch, Path(args.saved_dir) if args.saved_dir else None)
     except (GraderError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {message_text(exc)}", file=sys.stderr)
         return 2
     stage = Path(tempfile.mkdtemp(prefix="mind2web-check-"))
     try:
@@ -1371,7 +1379,7 @@ def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
                                 python=args.grader_python, api_key=api_key, run=run, notes=notes,
                                 base_url=args.grader_base_url)
         except (GraderError, OSError, subprocess.SubprocessError) as exc:
-            print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            print(f"error: {cut_text(str(exc).replace(api_key, '***'), sys.maxsize)}", file=sys.stderr)
             return 3
     finally:
         shutil.rmtree(stage, ignore_errors=True)

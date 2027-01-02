@@ -13,6 +13,7 @@ from evals import demo_gif, run_video
 from evals.dashboard import attach_traces, prepare, trace_files
 from operon.api.run_export import MANIFEST_NAME
 from operon.core import vault
+from operon.store.private_screens import delete_private_screens
 
 SECRET_ACTION = {"action_type": "type", "text": "{{secret:bank}}"}
 KEY = "sk-" + "a1b2c3d4e5f6g7h8i9j0k1l2"
@@ -51,6 +52,22 @@ def test_final_after_of_a_secret_last_step_is_left_out(tmp_path) -> None:
     rows[3]["executed_action"]["action"] = SECRET_ACTION
     (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
     assert all(p.name != "after.png" for p in demo_gif.frames_of(run))
+
+
+@pytest.mark.parametrize("later_step", [False, True])
+def test_kan_598_no_older_screen_is_the_final_frame_after_a_deleted_private_one(tmp_path, later_step) -> None:
+    run = _fake_run(tmp_path)
+    for name in ("step_3/after.png", "step_4/after.png"):
+        Image.new("RGB", (64, 48)).save(run / name)
+    (run / "step_4" / "private_screen").write_text("")
+    if later_step:  # it saved a before.png only, which shows the private step's screen
+        (run / "step_5").mkdir()
+        shutil.copyfile(run / "step_1" / "before.png", run / "step_5" / "before.png")
+        with (run / "run.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"step_index": 5, "executed_action": {"action": {"action_type": "wait"}}}) + "\n")
+    delete_private_screens(run, tmp_path / "browser", tmp_path / "desktop")
+    assert not (run / "step_4" / "after.png").exists() and (run / "step_3" / "after.png").is_file()
+    assert [(p.parent.name, p.name) for p in demo_gif.frames_of(run)] == [("step_1", "before.png")]
 
 
 def test_make_gif_and_video_use_only_the_kept_frames(tmp_path, monkeypatch) -> None:

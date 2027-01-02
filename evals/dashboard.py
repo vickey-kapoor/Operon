@@ -44,13 +44,13 @@ each failed task of a run review (table ``run_reviews``), uploads before.png and
 went wrong and links them in that task's stored result (``step_screenshots``). Pictures that may show a secret are
 left out.
 
-For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and VPI-Bench the tokens and calls each task saved (``usage``, KAN-521) go into the
+For OSWorld, OSWorld full, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames and VPI-Bench the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
 (the sanity test and the live Run room tasks too: stored as mode ``sanity`` or ``runroom``, flagged, for their cost only; a row holds its machine time and the model cost of the reports imported from it).
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -76,6 +76,7 @@ from evals import scorecard as free_scorecard
 from evals.bench_runner import (
     _amount,
     _secret_text,
+    answered_summary,
     clean_lost,
     clean_prices,
     clean_timing,
@@ -85,6 +86,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_words,
     merge_usage,
+    message_text,
     run_prices,
     total_cost_text,
 )
@@ -102,6 +104,7 @@ from evals.osworld_full import SPEC as OSWORLD_FULL_SPEC
 from evals.osworld_full import is_score as is_osworld_full_score
 from evals.osworld_full import load_list
 from evals.run_costs import run_cost_record
+from evals.waa import load_subset as load_waa_subset
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
@@ -198,6 +201,14 @@ def is_osworld_report(data: object) -> bool:
     )
 
 
+def is_waa_report(data: object) -> bool:
+    """A report from ``evals.waa`` (KAN-184): Windows Agent Arena tasks, scored by WAA's own evaluator."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "windows-agent-arena-subset"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_osworld_v2_report(data: object) -> bool:
     """A report from ``evals.osworld_v2`` (KAN-497): OSWorld 2.0 tasks, numbers and fixed words only."""
     return (
@@ -265,7 +276,7 @@ def is_run_room_report(data: object) -> bool:
 def is_report(data: object) -> bool:
     if (is_run_room_report(data) or is_sanity_report(data) or is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
             or is_osworld_full_report(data) or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)
-            or is_vpi_bench_report(data)):
+            or is_vpi_bench_report(data) or is_waa_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -297,6 +308,7 @@ BENCHMARK_REPORTS: dict[str, Callable[[object], bool]] = {
     "grounding": is_grounding_report, "osworld": is_osworld_report, "osworld2": is_osworld_v2_report,
     "osworldfull": is_osworld_full_report, "mind2web": is_mind2web_report, "webarena": is_webarena_report,
     "webgames": is_webgames_report, "vpibench": is_vpi_bench_report, "sanity": is_sanity_report, "runroom": is_run_room_report,
+    "waa": is_waa_report,
 }
 PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no benchmark's check knows
 # The one kind of report each artifact that the dashboard-data workflow downloads may give, by the start of its name; the
@@ -304,7 +316,7 @@ PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no b
 ARTIFACT_GIVES = {
     "bench-": PLAIN, "grounding-": "grounding", "osworld-report": "osworld", "osworld-report-v2": "osworld2",
     "osworld-report-full": "osworldfull", "mind2web-": "mind2web", "webarena-report": "webarena", "webgames-": "webgames",
-    "vpi-bench": "vpibench",
+    "vpi-bench": "vpibench", "waa-report": "waa",
     "sanity-": "sanity", "runroom-": "runroom",
 }
 
@@ -456,7 +468,7 @@ def _drop_score(report: dict, config: dict, summary: dict) -> None:
 
 
 def result_outcome(result: dict) -> str:
-    """The dashboard outcome of an OSWorld, Mind2Web, WebArena or WebGames result: success, timeout, error or failure."""
+    """The dashboard outcome of an OSWorld, Windows Agent Arena, Mind2Web, WebArena or WebGames result: success, timeout, error or failure."""
     if result.get("passed"):
         return "success"
     status = result.get("status")
@@ -566,6 +578,19 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
             "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
+
+
+def waa_as_run(report: dict, stamp: str | None = None) -> dict:
+    """A Windows Agent Arena report as a run of its own (mode and suite ``waa``, KAN-184), never mixed with OSWorld.
+
+    The report has the OSWorld report's shape (both runners are ``evals.bench_runner``). A report with no
+    ``suite_size`` is held to WAA's own task list, not OSWorld's."""
+    try:
+        run = osworld_as_run({**report, "suite_size": report.get("suite_size") or len(load_waa_subset())}, stamp)
+    except UnusableReport:
+        raise UnusableReport(
+            "a Windows Agent Arena report needs a started_at, or a file name like waa-<YYYYmmddTHHMMSS>.json") from None
+    return {**run, "suite": "waa", "mode": "waa"}
 
 
 OSWORLD_V2_LIMITS = (150, 2.0)  # evals.osworld_v2's own --max-steps and --max-task-cost-usd
@@ -918,7 +943,8 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
 # KAN-543: a row keeps these only as ``clean_lost`` rebuilds them.
 LOST_ROW_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
-USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "vpibench", "sanity", "runroom")
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "vpibench", "waa",
+               "sanity", "runroom")
 MAX_INTEGER_COLUMN = 2**31 - 1
 
 
@@ -945,6 +971,7 @@ def _usage_summary(total: dict | None, prices: object) -> dict:
                                    "calls_without_count")},
         "calls": row.get("requests"),
         **({"lost_calls": row["lost_calls"]} if "lost_calls" in row else {}),
+        **({"answered_by": total["answered_by"]} if total and "answered_by" in total else {}),
         "unpriced_models": sorted(m for m, b in total["by_model"].items() if b["unpriced_calls"]) if total else None,
         **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
            for group in ("by_model", "by_kind")},
@@ -956,6 +983,9 @@ def add_usage(report: dict, prices: object) -> None:
     """Sum the tasks' cleaned ``usage`` into the run's summary, with the report's prices. A report from before
     KAN-521, with no ``usage`` on any task, is left exactly as it was."""
     results = report["results"]
+    # KAN-708: recounted from the rows' cleaned usage below, never the report's own total.
+    report["summary"] = {k: v for k, v in report["summary"].items()
+                         if k not in ("answered_by", "tasks_with_other_model")}
     if not any("usage" in r for r in results):
         return
     report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
@@ -967,6 +997,7 @@ def add_usage(report: dict, prices: object) -> None:
     report["summary"] = {
         **{k: v for k, v in report["summary"].items() if k != "lost_calls"},
         **usage,
+        **answered_summary(results),
         "tasks_without_usage": sum(r["usage"] is None for r in results),
     }
 
@@ -1015,8 +1046,6 @@ def _drop_unknown_bucket_costs(report: dict) -> None:
 
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
-    if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
-        raise UnusableReport("no dashboard import for Windows Agent Arena yet")
     if isinstance(report, dict) and report.get("benchmark") == "osworld-v2.1-demo":
         raise UnusableReport("the OSWorld 2.0 demo is a made-up task, not a benchmark result")
     if isinstance(report, dict) and (report.get("benchmark") == "operon-practice-desktop"
@@ -1027,6 +1056,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         report = grounding_as_run(report)
     elif is_osworld_report(report):
         report = osworld_as_run(report, stamp)
+    elif is_waa_report(report):
+        report = waa_as_run(report, stamp)
     elif is_osworld_v2_report(report):
         report = osworld_v2_as_run(report, stamp)
     elif is_osworld_full_report(report):
@@ -1399,7 +1430,7 @@ def shrink_screen(path: Path, dest_stem: Path, max_width: int | None, quality: i
             image = image.resize((max_width, round(image.height * max_width / image.width)), Image.Resampling.LANCZOS)
         image.save(dest, "JPEG", quality=quality, optimize=True)
     except Exception as exc:  # a screen that will not convert is still worth uploading
-        print(f"::warning::Could not convert {path.name} to JPEG, uploading the PNG: {exc}", file=sys.stderr)
+        print(f"::warning::Could not convert {path.name} to JPEG, uploading the PNG: {message_text(exc)}", file=sys.stderr)
         return path
     return dest
 
@@ -1881,7 +1912,7 @@ def clean_up_after_import(conn, store: BlobStore, mode: str, imported: Collectio
             clean_up_blobs(conn, store, spare_runs=imported)
     except Exception as exc:  # the import is saved; a cleanup that fails waits for the next one
         conn.rollback()
-        print(f"::warning::Could not clean up the blob store: {exc}", file=sys.stderr)
+        print(f"::warning::Could not clean up the blob store: {message_text(exc)}", file=sys.stderr)
 
 
 # ---------- alerts ----------
@@ -1933,7 +1964,7 @@ def _spent_text(report: dict, spent: float) -> str:
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
     """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld full, OSWorld 2.0,
-    Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
+    Windows Agent Arena, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
     ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
     Other score and cost changes are not critical, so they are not sent.
@@ -2033,7 +2064,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
-    the last unflagged run over the same samples. An OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run
+    the last unflagged run over the same samples. An OSWorld, OSWorld full, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run
     that fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
     alert reads (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
     summary = report["summary"] = dict(report["summary"])
@@ -2064,7 +2095,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench and grounding reports are flagged, whatever --drop-points says
+    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames, VPI-Bench and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
     if mode == "osworld2" and threshold:  # the list may be short: one task's luck is never a drop
@@ -2342,9 +2373,9 @@ def import_reports(
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-")
                                  .removeprefix("webarena-").removeprefix("webgames-")
-                                 .removeprefix("vpi-bench-"))
-            except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena, WebGames or VPI-Bench report with no usable start time, or a WAA, demo or practice report: skip it (any other error fails the import)
-                print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
+                                 .removeprefix("vpi-bench-").removeprefix("waa-"))
+            except UnusableReport as exc:  # an OSWorld, WAA, Mind2Web, WebArena, WebGames or VPI-Bench report with no usable start time, or a demo or practice report: skip it (any other error fails the import)
+                print(f"::warning::Skipping {path.name}: {message_text(exc)}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():
@@ -2352,11 +2383,11 @@ def import_reports(
                     count = attach_traces(report, screens, uploader, Path(work_dir))
                     print(f"uploaded {count} screenshot and trace files for {path.name}")
                 except Exception as exc:  # the results matter more than their screenshots
-                    print(f"::warning::Could not upload the screenshots for {path.name}: {exc}", file=sys.stderr)
+                    print(f"::warning::Could not upload the screenshots for {path.name}: {message_text(exc)}", file=sys.stderr)
             try:
                 add_change(conn, report, drop_threshold)
             except Exception as exc:  # the results matter more than the comparison
-                print(f"::warning::Could not compare {path.name} with the previous run: {exc}", file=sys.stderr)
+                print(f"::warning::Could not compare {path.name} with the previous run: {message_text(exc)}", file=sys.stderr)
             # End the read-only transaction the comparison opened, so write_report's own
             # transaction commits the report rather than nesting as a savepoint.
             conn.rollback()
@@ -2365,7 +2396,7 @@ def import_reports(
                 try:
                     check_alerts(conn, report, notify)
                 except Exception as exc:  # an alert failing must not lose the import
-                    print(f"::warning::Could not check or send the alert for {path.name}: {exc}", file=sys.stderr)
+                    print(f"::warning::Could not check or send the alert for {path.name}: {message_text(exc)}", file=sys.stderr)
     conn.commit()  # the imported reports stay whatever happens to the backfill below
     try:
         filled = fill_changes(conn)
@@ -2373,14 +2404,14 @@ def import_reports(
             print(f"added score ranges and changes to {filled} earlier runs")
     except Exception as exc:
         conn.rollback()
-        print(f"::warning::Could not fill changes for earlier runs: {exc}", file=sys.stderr)
+        print(f"::warning::Could not fill changes for earlier runs: {message_text(exc)}", file=sys.stderr)
     try:
         corrected = apply_cost_corrections(conn)
         if corrected:
             print(f"corrected the cost of {corrected} earlier runs")
     except Exception as exc:
         conn.rollback()
-        print(f"::warning::Could not correct the cost of earlier runs: {exc}", file=sys.stderr)
+        print(f"::warning::Could not correct the cost of earlier runs: {message_text(exc)}", file=sys.stderr)
     return keys
 
 
@@ -2418,7 +2449,7 @@ def find_scorecards(paths: list[Path]) -> list[Path]:
             try:
                 free_scorecard.load(candidate)
             except free_scorecard.ScorecardError as exc:
-                print(f"::warning::Skipping {candidate.name}: {exc}", file=sys.stderr)
+                print(f"::warning::Skipping {candidate.name}: {message_text(exc)}", file=sys.stderr)
                 continue
             found.append(candidate)
     return found
@@ -2680,8 +2711,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "delete removes them without a list approval, so it is only for after the first approved cleanup")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
-                     help="flag an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell this many points or more against its last good run "
-                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames and VPI-Bench and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
+                     help="flag an OSWorld, OSWorld full, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames, VPI-Bench or grounding run that fell this many points or more against its last good run "
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Windows Agent Arena, Mind2Web, WebArena, WebGames and VPI-Bench and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")
     clean.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
@@ -2747,7 +2778,7 @@ def main(argv: list[str]) -> int:
             try:
                 link_wrong_steps(conn, args.run_id, args.folder, blob_uploader(token), Path(work))
             except RuntimeError as exc:
-                print(f"::error::{exc}", file=sys.stderr)
+                print(f"::error::{message_text(exc)}", file=sys.stderr)
                 return 1
         return 0
     if args.command == "cleanup-blobs":
@@ -2763,7 +2794,7 @@ def main(argv: list[str]) -> int:
                 clean_up_blobs(conn, blob_store(token), delete=args.delete, expect_sha=args.expect_sha,
                                list_file=args.list_file)
             except RuntimeError as exc:
-                print(f"::error::{exc}", file=sys.stderr)
+                print(f"::error::{message_text(exc)}", file=sys.stderr)
                 return 1
         return 0
     overrides = {

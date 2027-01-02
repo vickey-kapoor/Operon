@@ -168,7 +168,9 @@ def test_capture_from_an_unreachable_guest_raises(tmp_path, monkeypatch):
 def test_run_hooks_reach_the_guest(remote, guest):
     async def scenario():
         remote.set_current_run_id("run-1")
-        await asyncio.sleep(0.05)  # the guest is told in the background
+        async with asyncio.timeout(5):  # the guest is told in the background
+            while ("set_current_run_id", "run-1") not in guest.calls:
+                await asyncio.sleep(0.02)
         await remote.reset_desktop()
         await remote.context_reset()  # absent on the guest: a no-op, not an error
         closed = await remote.aclose_run("run-1")

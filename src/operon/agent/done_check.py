@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from operon.clients.errors import shown_text
 from operon.core.secret_text import mask_then_cut
+from operon.core.text_parts import whole_characters
 from operon.models.usage import ModelUsage
 
 MAX_DONE_CHECKS = 2
@@ -69,12 +70,12 @@ def parse_verdict(raw: str) -> tuple[bool, str] | None:
         text = fenced.group(1)
     try:
         data = json.loads(text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("done"), bool):
         return None
     reason = data.get("reason")
-    reason = mask_then_cut(" ".join(reason.split()), MAX_REASON_CHARS) if isinstance(reason, str) else ""
+    reason = mask_then_cut(" ".join(whole_characters(reason).split()), MAX_REASON_CHARS) if isinstance(reason, str) else ""
     return data["done"], reason
 
 
@@ -112,7 +113,7 @@ async def check_done(client: Any, intent: str, closing_message: str, screenshot_
         usage = latest_usage_of(client)
         return DoneCheckResult(
             "error",
-            error=shown_text(f"{type(exc).__name__}: {exc}"),
+            error=shown_text(whole_characters(f"{type(exc).__name__}: {exc}")),
             usage=usage if usage is not before else None,
             prompt=prompt,
         )

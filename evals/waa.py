@@ -45,6 +45,32 @@ DEFAULT_EMULATOR_IP = "20.20.20.21"
 SERVER_PORT = 5000
 # WAA's own runner evaluates at once, but evaluate reads files the apps may still be writing, so wait first.
 EVALUATE_SETTLE_S = 5.0
+# How long the pages get to load after Chrome is launched with them (WAA's chrome_open_tabs step waited for them).
+TABS_LOAD_S = 30
+# Characters cmd.exe, which runs WAA's launch steps, does not pass through as text.
+CMD_SPECIAL = '&|<>^%"'
+# Windows downloads the real Clock app the first time it opens, and every run starts from a fresh copy of Windows. One
+# check waits CLOCK_CHECK_S at most (WAA's server stops a command at 120 s, and PowerShell took 25 s to start) and ends at once when Clock shows its menu.
+CLOCK_CHECK_S = 75
+CLOCK_CHECKS = 4
+# No double quotes: the script is one argument of a Windows command line.
+CLOCK_READY = f"""
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$element = [System.Windows.Automation.AutomationElement]
+$is = [System.Windows.Automation.PropertyCondition]
+$window = New-Object $is($element::NameProperty, 'Clock')
+$button = New-Object $is($element::AutomationIdProperty, 'TogglePaneButton')
+$page = New-Object $is($element::NameProperty, 'World clock', 'IgnoreCase')
+$menu = New-Object System.Windows.Automation.OrCondition($button, $page)
+$end = (Get-Date).AddSeconds({CLOCK_CHECK_S})
+while ((Get-Date) -lt $end) {{
+  $clock = $element::RootElement.FindFirst('Children', $window)
+  if (-not $clock) {{ Start-Process 'ms-clock:' }}
+  elseif ($clock.FindFirst('Descendants', $menu)) {{ 'Clock is ready'; exit 0 }}
+  Start-Sleep 5
+}}
+'Clock is not ready'; exit 1
+"""
 # Smallest PNG that counts as a drawn Windows desktop. NOT measured on WAA: a conservative guess (a blank
 # first frame is tiny, a drawn 1920x1200 desktop is far larger); measure it on the first real run.
 DESKTOP_MIN_BYTES = 30_000
@@ -63,7 +89,61 @@ def client_dir(repo: Path) -> Path:
 
 def task_config(repo: Path, task: dict[str, str]) -> dict[str, Any]:
     path = client_dir(repo) / "evaluation_examples_windows" / "examples" / task["domain"] / f"{task['id']}.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    config = json.loads(path.read_text(encoding="utf-8"))
+    _open_tabs_at_launch(config)
+    _close_chrome_before_scoring(config)
+    _wait_for_clock(config)
+    return config
+
+
+def _open_tabs_at_launch(config: dict[str, Any]) -> None:
+    """Chrome 136+ refuses the debug port on the default profile, so WAA's ``chrome_open_tabs`` step always fails:
+    give its URLs to the Chrome launch instead. If that cannot be done safely, leave the steps so the error shows."""
+    steps: list[dict[str, Any]] = []
+    launch: list[str] | None = None
+    opened: list[tuple[list[str], list[str]]] = []
+    for step in config.get("config", []):
+        if step["type"] == "launch" and step["parameters"]["command"][:1] == ["google-chrome"]:
+            launch = step["parameters"]["command"]
+        if step["type"] == "chrome_open_tabs":
+            urls = step["parameters"]["urls_to_open"]
+            if launch is None or any(c.isspace() or c in CMD_SPECIAL for url in urls for c in url):
+                return
+            opened.append((launch, urls))
+            step = {"type": "sleep", "parameters": {"seconds": TABS_LOAD_S}}
+        steps.append(step)
+    if not opened:
+        return
+    for command, urls in opened:
+        if "--no-first-run" not in command:  # the first-start sign-in page would cover the tabs
+            command.append("--no-first-run")
+        command.extend(urls)
+    config["config"] = steps
+
+
+def _close_chrome_before_scoring(config: dict[str, Any]) -> None:
+    """The cookie scorer reads Chrome's cookie file, which is locked while Chrome runs and gets changes up to 30 s
+    late: ask Chrome to close (it saves its cookies), then force whatever is left."""
+    evaluator = config.get("evaluator", {})
+    result = evaluator.get("result", {})
+    results = result if isinstance(result, list) else [result]
+    if not any(isinstance(r, dict) and r.get("type") == "cookie_data" for r in results):
+        return
+    evaluator.setdefault("postconfig", []).extend([
+        {"type": "execute", "parameters": {"command": ["taskkill", "/IM", "chrome.exe"]}},
+        {"type": "sleep", "parameters": {"seconds": 10}},
+        {"type": "execute", "parameters": {"command": ["taskkill", "/IM", "chrome.exe", "/F"]}},
+        {"type": "sleep", "parameters": {"seconds": 2}},
+    ])
+
+
+def _wait_for_clock(config: dict[str, Any]) -> None:
+    """A task that opens Clock starts after Clock's first-start update, or after the limit."""
+    steps = config.get("config", [])
+    if any(step["type"] == "launch" and any(part.startswith("ms-clock:") for part in step["parameters"]["command"])
+           for step in steps):
+        check = {"type": "execute", "parameters": {"command": ["powershell", "-NoProfile", "-Command", CLOCK_READY]}}
+        steps.extend([check] * CLOCK_CHECKS)
 
 
 def server_url(emulator_ip: str) -> str:

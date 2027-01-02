@@ -105,10 +105,14 @@ class ScriptedClient:
         }
 
 
-async def run_script(provider, tmp_path: Path, intent: str, script: list[dict], grade=None):
+async def run_script(
+    provider, tmp_path: Path, intent: str, script: list[dict], grade=None,
+    *, permission_mode: str | None = None, answer: str | None = None, pauses: list[str] | None = None,
+):
     """Run ``intent`` through the real thin-harness loop on the container's desktop.
     ``grade`` runs against the machine as the run leaves it, before the executor closes
-    (which closes the apps the run opened); its result is returned last."""
+    (which closes the apps the run opened); its result is returned last. ``answer``: "approve" or
+    "decline" answers each pause, as the person would, and each pause's words go into ``pauses``."""
     executor = provider.build_executor()
     client = ScriptedClient(script)
     backend = DesktopComputerUseBackend(
@@ -130,11 +134,17 @@ async def run_script(provider, tmp_path: Path, intent: str, script: list[dict], 
         environment=Environment.DESKTOP,
     )
     try:
-        run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=MAX_STEPS))
+        run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=MAX_STEPS, permission_mode=permission_mode))
         status, steps = run.status, 0
         while steps < MAX_STEPS and status not in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}:
             response = await loop.step_run(StepRequest(run_id=run.run_id))
             status, steps = response.status, response.step_count
+            if status is RunStatus.WAITING_FOR_USER and answer is not None:
+                paused = await run_store.get_run(run.run_id)
+                if pauses is not None:
+                    pauses.append(getattr(paused, "pause_reason", None) or "")
+                response = await loop.resume_run(run.run_id, approve_gated_action=answer == "approve")
+                status = response.status
         await bg_writer.flush()
         return status, steps, client, (grade() if grade is not None else None)
     finally:

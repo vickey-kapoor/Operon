@@ -23,7 +23,10 @@ from typing import Any
 from evals.bench_runner import (
     STOPPED_NOTE,
     _run_folders,
+    add_answered,
+    answered_summary,
     cost_text,
+    error_text,
     is_unpriced,
     print_saved,
     run_prices,
@@ -43,6 +46,9 @@ def add_to_summary(summary: dict[str, Any], results: list[dict[str, Any]], row: 
         summary[gap] = (summary.get(gap) or 0) + row[gap]
     if "lost_calls" in row:
         summary["lost_calls"] = (summary.get("lost_calls") or 0) + row["lost_calls"]
+    if found := answered_summary([row]):
+        summary["answered_by"] = add_answered(dict(summary.get("answered_by") or {}), found["answered_by"])
+        summary["tasks_with_other_model"] = (summary.get("tasks_with_other_model") or 0) + 1
     if is_unpriced(row):
         summary["tasks_without_cost"] = (summary.get("tasks_without_cost") or 0) + 1
     if all(r.get("cut_off") for r in results):
@@ -83,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             line = keep_cost(note)
         except Exception as exc:  # this must never fail the job: the report is uploaded next
-            print(f"::warning::The cost of a task that was cut off could not be added: {type(exc).__name__}: {exc}")
+            print(f"::warning::The cost of a task that was cut off could not be added: {error_text(exc, sys.maxsize)}")
             continue
         if line:
             print(line)

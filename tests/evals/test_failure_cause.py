@@ -19,6 +19,8 @@ from evals.failure_cause import (
 )
 from evals.harness import run_scenario
 from evals.live_tasks import TASKS
+from operon.store import private_screens
+from operon.store.private_screens import delete_private_screens
 
 
 def _touch(path, mtime=None):
@@ -44,6 +46,49 @@ def test_final_screenshot_falls_back_to_a_lower_step_and_none(tmp_path):
     (tmp_path / "step_3").mkdir()
     low = _touch(tmp_path / "step_1" / "before.png")
     assert final_screenshot(tmp_path) == low
+
+
+def _ended_private_run(run_dir, frames, private=2, mark=("private_screen", "")):
+    """A run with these pictures and one private step, after an ended run's private screens were deleted."""
+    for frame in frames:
+        _touch(run_dir / frame)
+    _touch(run_dir / f"step_{private}" / mark[0]).write_text(mark[1])
+    delete_private_screens(run_dir, run_dir.parent / "browser", run_dir.parent / "desktop")
+    return run_dir
+
+
+@pytest.mark.parametrize("frames", [
+    ["step_1/after.png", "step_2/before.png", "step_2/after.png"],  # the last step is private
+    ["step_1/after.png", "step_2/after.png", "step_3/before.png"],  # the last step lost its before.png
+])
+def test_kan_598_no_older_screen_stands_in_for_a_deleted_private_one(tmp_path, frames):
+    run = _ended_private_run(tmp_path / "run", frames)
+    assert (run / "step_1" / "after.png").is_file()
+    assert final_screenshot(run) is None
+
+
+def test_kan_598_the_screen_after_a_private_step_is_still_the_final_one(tmp_path):
+    run = _ended_private_run(tmp_path / "run", ["step_2/after.png", "step_3/before.png", "step_3/after.png"])
+    assert final_screenshot(run) == run / "step_3" / "after.png"
+
+
+def test_kan_598_a_crashed_private_step_with_no_log_row_hides_older_screens(tmp_path):
+    decision = json.dumps({"action": {"action_type": "type", "text": "{{secret:pw}}"}})
+    run = _ended_private_run(tmp_path / "run", ["step_1/after.png", "step_2/before.png"],
+                             mark=("model_parsed.json", decision))
+    assert not (run / "step_2" / "before.png").exists()
+    assert final_screenshot(run) is None
+
+
+def test_kan_598_an_unreadable_log_matters_only_where_a_picture_is_missing(tmp_path, monkeypatch):
+    def broken(run_dir):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(private_screens, "secret_step_indexes", broken)
+    low = _touch(tmp_path / "step_1" / "after.png")
+    assert final_screenshot(tmp_path) == low
+    (tmp_path / "step_2").mkdir()
+    assert final_screenshot(tmp_path) is None
 
 
 def test_bench_cause_precedence():

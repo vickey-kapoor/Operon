@@ -33,7 +33,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 
 ``osworld`` words: ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
-``model=<name>`` (a registry profile through the model adapter, KAN-168: ``claude-sonnet-5-5``,
+``model=<name>`` (a registry profile through the model adapter, KAN-168: ``claude-sonnet-5-6``, ``claude-sonnet-5-5``,
 ``claude-opus-5-5``, ``claude-fable-5-2``, ``claude-haiku-5-5``, ``openai-computer-use`` (gpt-6.1-sol),
 ``gpt-6.2-sol``, ``gpt-6.3-astra`` or ``gpt-6-luna``; or a Gemini model, KAN-361: ``gemini-3.5-flash-lite`` (the
 default), ``gemini-3.6-flash``, ``gemini-3.8-flash`` or ``gemini-4-carbon``; no ``model=`` is Gemini's default), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
@@ -97,6 +97,7 @@ from evals.bench_runner import (
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
     PLANNER_MODELS,  # the planner= allow-list (KAN-516)
     current_gemini_model,
+    message_text,
     usd,
 )
 
@@ -507,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise BatchError("pr= cells need --repository (or $GITHUB_REPOSITORY).")
             resolve_refs(cells, lambda pr: gh_pr_head(pr, args.repository))
     except (BatchError, subprocess.CalledProcessError) as exc:
-        print(f"::error::{exc}")
+        print(f"::error::{message_text(exc)}")
         return 1
     table = summary_markdown(cells, args.max_total_usd)
     print(table)

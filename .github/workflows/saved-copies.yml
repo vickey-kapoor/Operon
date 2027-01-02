@@ -1,0 +1,143 @@
+# Keeps saved copies of the pinned downloads in the Actions cache (KAN-679), so a busy download server does not end a
+# benchmark or check run: OSWorld's code (scripts/fetch-commit.sh), WebGames' source (evals/webgames.py), the
+# click-accuracy files (evals/grounding.py) and the VPI-Bench files (evals/vpi_bench_pages.py, KAN-704). Daily, because
+# GitHub drops a cache unused for 7 days; this is the only workflow that writes these caches on main, where every other
+# run can read them. The others only restore them and check each copy against its pin before use. A pull request that
+# changes the download code runs it too.
+# No secrets, no model call, no `environment:`.
+name: Keep saved copies of pinned downloads (free)
+
+on:
+  schedule:
+    - cron: "23 6 * * *"  # daily 06:23 UTC; GitHub may start it hours late
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/saved-copies.yml'
+      - 'scripts/fetch-commit.sh'
+      - 'evals/webgames.py'
+      - 'evals/grounding.py'
+      - 'evals/grounding_files.json'
+      - 'evals/vpi_bench_pages.py'
+      - 'evals/vpi_bench_cases.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: saved-copies-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  osworld:
+    name: Save OSWorld's code
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # osworld-free.yml's OSWORLD_COMMIT and evals/osworld_full.json's osworld_commit; a test keeps them equal.
+        commit:
+          - 824274da89357f35f0be3d2dcb5c1f568c0ebf80
+          - 61d031b59b60e8fa350181fbcb522d116552a789
+    steps:
+      - name: Keep the saved copy of OSWorld's code
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/osworld-source/osworld.pack
+          key: osworld-source-${{ matrix.commit }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the saved copy, or download and save it
+        env:
+          COMMIT: ${{ matrix.commit }}
+        run: |
+          scripts/fetch-commit.sh https://github.com/xlang-ai/OSWorld "$COMMIT" "$RUNNER_TEMP/osworld-checkout" \
+            "$RUNNER_TEMP/osworld-source/osworld.pack"
+
+  webgames:
+    name: Save the WebGames source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      - name: Keep the saved copy of the puzzle source
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/webgames-source/webgames.pack
+          key: webgames-source-309866f64642b864414ca2c7ff956e59e01d3317
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+      - name: Check the saved copy, or download and save it
+        run: uv run python -m evals.webgames fetch --source-only --saved-file "$RUNNER_TEMP/webgames-source/webgames.pack"
+
+  grounding:
+    name: Save the click-accuracy files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      # The checkout comes first: the key's hashFiles reads the list of files from it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep the saved copy of the click-accuracy files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: .var/grounding-saved
+          key: grounding-${{ hashFiles('evals/grounding_files.json') }}
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+      - name: Check the saved files, or download and save them
+        run: |
+          uv run python -m evals.grounding --fetch-only --saved-dir .var/grounding-saved --per-set 100
+          uv run python -m evals.grounding --fetch-only --saved-dir .var/grounding-saved --set osworld-g --per-set 564
+
+  vpi-bench:
+    name: Save the VPI-Bench files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      # The checkout comes first: the key's hashFiles reads the list of files from it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep the saved copy of the VPI-Bench files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: .var/vpi-bench-saved
+          key: vpi-bench-${{ hashFiles('evals/vpi_bench_cases.json') }}
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+      - name: Check the saved files, or download and save them
+        run: uv run python -m evals.vpi_bench_pages fetch --saved-dir .var/vpi-bench-saved

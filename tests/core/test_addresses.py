@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 from types import SimpleNamespace
 
@@ -102,6 +103,30 @@ async def test_cloud_metadata_is_refused_even_with_the_setting_on(url, monkeypat
 @pytest.mark.parametrize("url", ["https://public.example/", "http://unknown.example/"])
 async def test_public_and_unresolved_urls_are_not_refused_here(url) -> None:
     assert await browser_url_refusal(url) is None
+
+
+async def test_a_lookup_that_hangs_does_not_hold_the_url_check(monkeypatch) -> None:
+    async def never(host: str, port: int) -> list[str]:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    monkeypatch.setattr(addresses, "resolve", never)
+    monkeypatch.setattr(addresses, "LOOKUP_LIMIT_S", 0.05, raising=False)
+    async with asyncio.timeout(5):
+        assert await browser_url_refusal("http://slow.example/") is None  # as a name that does not resolve
+
+
+async def test_the_guard_proxys_own_lookup_is_not_cut_short(monkeypatch) -> None:
+    """A name that fails to resolve goes to the machine's proxy, so giving up sooner there would loosen the check."""
+
+    async def slow(host: str, port: int) -> list[str]:
+        await asyncio.sleep(0.2)
+        return ["10.0.0.5"]
+
+    monkeypatch.setattr(addresses, "resolve", slow)
+    monkeypatch.setattr(addresses, "LOOKUP_LIMIT_S", 0.01, raising=False)
+    with pytest.raises(addresses.AddressRefused):
+        await addresses.checked_addresses("slow.example", 80)
 
 
 def test_browser_benchmarks_ask_for_their_local_sites() -> None:

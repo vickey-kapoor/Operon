@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable
@@ -31,6 +32,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
+from evals.bench_runner import error_text
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.efficiency import run_efficiency
@@ -529,7 +531,7 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
             try:
                 response = await loop.step_run(StepRequest(run_id=run_id))
             except Exception as exc:  # the API marks such runs failed; here it is its own outcome
-                error = f"{type(exc).__name__}: {exc}"
+                error = error_text(exc, sys.maxsize)
                 break
             steps = response.step_count
             status = response.status

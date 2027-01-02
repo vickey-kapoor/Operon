@@ -1,7 +1,7 @@
 """KAN-175: shared failure-cause helpers for the benchmarks (labelling and grading input only).
 
 Dependency-free on purpose: the OSWorld runner's venv (osw-venv) has no Operon install, so this
-module must not import ``operon``. ``state_cause_value`` mirrors
+module must not import ``operon`` at import time (``final_screenshot``, which only live_bench calls, does so inside). ``state_cause_value`` mirrors
 ``operon.agent.failure_cause.cause_from_state``; tests/evals/test_failure_cause.py checks the two
 agree for every run status and stop reason."""
 
@@ -115,7 +115,10 @@ def by_cause(causes: Iterable[str | None]) -> dict[str, int]:
 
 
 def final_screenshot(run_dir: Path) -> Path | None:
-    """The run's last screenshot by step index: ``after.png``, else ``before.png``, of the highest step that has one."""
+    """The run's last screenshot by step index: ``after.png``, else ``before.png``, of the highest step that has one.
+
+    None when a higher step's pictures are missing because they are private (deleted when the run ended), so that an
+    older screen is never taken for the final one; also when that cannot be read (KAN-598)."""
     steps: list[tuple[int, Path]] = []
     try:
         for entry in run_dir.iterdir():
@@ -124,10 +127,24 @@ def final_screenshot(run_dir: Path) -> Path | None:
                 steps.append((int(match.group(1)), entry))
     except OSError:
         return None
-    for _, directory in sorted(steps, reverse=True):
+    private: set[int] | None = None
+    for index, directory in sorted(steps, reverse=True):
         for name in ("after.png", "before.png"):
             if (directory / name).is_file():
                 return directory / name
+        # imported here: this module must load without Operon (see the top)
+        from operon.store import private_screens as screens
+
+        if private is None:
+            try:
+                # the same steps delete_private_screens deletes for, a crashed step with no log row included
+                private = screens.secret_step_indexes(run_dir) | {
+                    n for n in screens.step_folders(run_dir)
+                    if screens.saved_decision_typed_secret(run_dir / f"step_{n}", proven=True)}
+            except OSError:
+                return None
+        if screens.screenshot_is_secret(index, True, private):
+            return None
     return None
 
 

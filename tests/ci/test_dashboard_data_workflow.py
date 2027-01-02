@@ -269,3 +269,11 @@ def test_one_run_that_fails_does_not_stop_the_other_pictures(tmp_path: Path) -> 
     for run_id in ("7", "8", "9"):
         assert f"Run {run_id} is not" in done.stdout or f"pictures of run {run_id}" in done.stdout
     assert list((tmp_path / "rt" / "wrong-step").iterdir()) == []
+
+
+def test_both_imports_download_the_windows_agent_arena_report() -> None:
+    """KAN-184: a requested run and a followed run both fetch ``waa-report``."""
+    downloads = [line for line in WF.read_text(encoding="utf-8").splitlines()
+                 if "gh run download" in line and "'bench-*'" in line]
+    assert len(downloads) == 2
+    assert all("--pattern 'waa-report*'" in line for line in downloads)

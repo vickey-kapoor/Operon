@@ -31,6 +31,10 @@ _METADATA_NAMES = frozenset({"metadata.google.internal", "metadata"})
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")  # RFC 8215
 
+# KAN-690: how long browser_url_refusal waits for a name. Only that early check: the guard proxy hands a name
+# that fails to resolve to the machine's own proxy, so a limit in checked_addresses or resolve would loosen it.
+LOOKUP_LIMIT_S = 5.0
+
 
 class AddressRefused(ValueError):
     """A host Operon's browser must not open. The message is written for the model and the person."""
@@ -133,13 +137,14 @@ async def checked_addresses(host: str, port: int) -> list[str]:
 
 
 async def browser_url_refusal(url: str, what: str = "navigate") -> str | None:
-    """Why the browser must not open this web URL, or None. A name that does not resolve here is left to
-    the browser's proxy, which checks every connection again."""
+    """Why the browser must not open this web URL, or None. A name that does not resolve here (in time) is
+    left to the browser's proxy, which checks every connection again."""
     web = parse_web_url(url)
     if web.network_host is None:
         return None
     try:
-        await checked_addresses(web.network_host, 443 if web.scheme == "https" else 80)
+        async with asyncio.timeout(LOOKUP_LIMIT_S):  # its TimeoutError is an OSError
+            await checked_addresses(web.network_host, 443 if web.scheme == "https" else 80)
     except AddressRefused as exc:
         return f"{what} blocked: {exc}"
     except OSError:

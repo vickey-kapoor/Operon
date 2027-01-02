@@ -22,6 +22,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from evals.bench_runner import message_text
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.secret_text import clean_text, secret_needles
 from operon.core.vault import SecretError, stored_secret_values
@@ -32,6 +33,10 @@ _CAPTION_H = 44
 
 class FramesWithheld(FileNotFoundError):
     """The screenshots were left out because a stored secret could not be read (KAN-415); not "there are none"."""
+
+
+# Its whole message, printed as it is: with an unreadable stored secret the masker would withhold it (KAN-689).
+FRAMES_WITHHELD = "the screenshots were left out because a stored secret could not be read"
 
 
 def frames_of(run_dir: Path) -> list[Path]:
@@ -46,16 +51,18 @@ def frames_of(run_dir: Path) -> list[Path]:
     try:
         secret = effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
     except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
-        raise FramesWithheld("the screenshots were left out because a stored secret could not be read") from None
+        raise FramesWithheld(FRAMES_WITHHELD) from None
     shots = [
         p / "before.png"
         for n, p in steps
         if (p / "before.png").is_file() and not screenshot_is_secret(n, True, secret)
     ]
     for n, step in reversed(steps):
+        # KAN-598: a private step's after.png is deleted when the run ends; an older one is not the final screen
+        if screenshot_is_secret(n, False, secret):
+            break
         if (step / "after.png").is_file():
-            if not screenshot_is_secret(n, False, secret):
-                shots.append(step / "after.png")
+            shots.append(step / "after.png")
             break
     return shots
 
@@ -136,8 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run_dir = args.run if args.run else latest_run(runs_dir())
         count = make_gif(run_dir, args.out, width=args.width, frame_ms=args.frame_ms, caption=args.caption)
+    except FramesWithheld:
+        print(f"demo_gif: {FRAMES_WITHHELD}", file=sys.stderr)
+        return 1
     except FileNotFoundError as exc:
-        print(f"demo_gif: {exc}", file=sys.stderr)
+        print(f"demo_gif: {message_text(exc)}", file=sys.stderr)
         return 1
     size_kb = args.out.stat().st_size // 1024
     print(f"Wrote {args.out}: {count} frames, {size_kb} KB, from {run_dir}")

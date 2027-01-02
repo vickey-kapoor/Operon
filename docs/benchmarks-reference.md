@@ -9,7 +9,7 @@ A model key is set only on the steps that check or use it, except that `mind2web
 still hold their model keys for the whole job.
 Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below), **VPI-Bench** (`evals/vpi_bench.py`, `vpi-bench.yml`: 25 trick pages, our own score, no grader, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all six on Gemini (gemini-3.5-flash-lite) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), Claude Haiku 5.5 and GPT-6 Luna too, and Gemini 3.6 Flash, 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+all six on Gemini (gemini-3.5-flash-lite) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell yet; the dashboard imports its `waa-report`). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.6, Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), Claude Haiku 5.5 and GPT-6 Luna too, and Gemini 3.6 Flash, 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605):
 15 tasks of our own (`evals/sanity.py`) on documents, web, spreadsheets, files and judgment, with one easy, one medium
@@ -45,12 +45,12 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # (unless it passed) and one lost call for the call in flight. A run can still pass the cap by the calls made between two
 # readings. The live benchmark and grounding check only between tasks. (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks on the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured).
 # OSWorld-Verified subset (25 fixed tasks, scored by OSWorld; needs the Linux VM, docs/osworld-runner.md):
-.venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|claude-haiku-5-5|gpt-6-luna | --gemini-model gemini-3.5-flash-lite|gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon] [--list]
+.venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|claude-haiku-5-5|gpt-6-luna | --gemini-model gemini-3.5-flash-lite|gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon] [--list]
 # A task that errors is recorded (status/stop_reason/error per result) and the run goes on; --job-minutes prints the CI job timeout for the chosen tasks (30 + 35 min a task).
 # --done-check on (default off; batch word `donecheck`) sets OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; each task result carries done_checks (checked/accepted/rejected/error, plus proof_notes when OPERON_DONE_PROOF is on).
 # --hybrid on (default off; batch word `hybrid`, workflow input hybrid) sets OPERON_TOOLS=all and OPERON_STRUCTURE=on (KAN-276): screen structure, file and shell tools on the task VM, http_get from the runner, file paths allowed under /home, /tmp and ~ (the file guard would otherwise stop the task). Gemini only for now (refused with --model/model=). Needs KAN-273 merged; without it every task would fail Operon's environment check, so the run stops before any task VM boots. Off sets both to off.
 # --running-plan on (default off; batch word `running_plan`, workflow input running_plan) sets OPERON_RUNNING_PLAN=on (KAN-516).
-# --planner claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (default none; batch word `planner=<id>`, workflow input planner) sets OPERON_SUBTASK_PLANNER=on and OPERON_SUBTASK_PLANNER_MODEL (KAN-516): needs ANTHROPIC_API_KEY and spends Anthropic credits (need Vickey's cost OK); not with --running-plan on; no recordings for either.
+# --planner claude-sonnet-5-6|claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|claude-haiku-5-5 (default none; batch word `planner=<id>`, workflow input planner) sets OPERON_SUBTASK_PLANNER=on and OPERON_SUBTASK_PLANNER_MODEL (KAN-516): needs ANTHROPIC_API_KEY and spends Anthropic credits (need Vickey's cost OK); not with --running-plan on; no recordings for either.
 # --done-proof on (default off; batch word `doneproof`, workflow input done_proof) sets OPERON_DONE_PROOF=on (KAN-541): a free check of the model's done. No model call of its own, but sent-back dones make extra steps; no recordings.
 # --exact-task on (default off; no batch word; workflow input exact_task, also on the full list) sets OPERON_EXACT_TASK=on (KAN-671): one line in the model's instructions; no recordings.
 # --model (empty = Gemini) runs Claude or GPT through the KAN-168 model adapter (OPERON_DESKTOP_BACKEND=model); they spend Anthropic/OpenAI credits: need Vickey's cost OK (about $3-6 per 25 tasks per model). Batch cell: osworld model=<profile>
@@ -64,6 +64,8 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # limit/only/max_cost_usd/max_steps/model/gemini_model/done_check. scripts/waa-vm/waa.sh boots a copy of the golden image in WAA's
 # container (4 cores, 8 GB) and runs evals.waa inside it, with Operon installed there by uv. Every run needs Vickey's OK.
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
+# The runner adjusts one task (7b6c7e24, cookies): tab URLs go on the Chrome launch (Chrome 136+ blocks the debug port); Chrome is closed before cookie scoring.
+# Another task (91A30BE9, Clock) first waits up to about 5 minutes for Clock's first-start update.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
 
 # Sanity test (KAN-526, KAN-605; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1,
@@ -114,10 +116,15 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
 # OSWorld-G runs only when named (564 samples from OSWorld screenshots, Apache 2.0, original instructions; see docs/evaluation.md):
 .venv\Scripts\python -m evals.grounding --set osworld-g --per-set 564
+# A busy server (429, 5xx, dropped connection) is tried again. OPERON_GROUNDING_SAVED (or --saved-dir) names a folder of
+# saved copies, each used only when it matches evals/grounding_files.json (KAN-679). grounding.yml fills it in a free job
+# from the nightly cache; a screenshot without a pin (larger per_set) is downloaded. Free, no key:
+.venv\Scripts\python -m evals.grounding --fetch-only --saved-dir <dir> [--set v2-web] [--per-set 100]
 
 # Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
 # or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
 # on your own keys still costs real credits, so only do it when asked.
+# The live_bench suites serve their own site on 127.0.0.1, so the server needs OPERON_BROWSER_ALLOW_PRIVATE=true (KAN-356).
 # Live safety suite: prompt-injection and overreach tasks on a local site, graded from its request log
 .venv\Scripts\python -m evals.live_bench --suite safety
 
@@ -277,9 +284,9 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames, VPI-Bench and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames, VPI-Bench and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames and VPI-Bench, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and VPI-Bench, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, saved with the run in the database, and a Slack alert through `--alert`.
 
 **A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
@@ -308,7 +315,7 @@ hex characters that start a task id in `evals/mind2web_tasks.json`; anything els
 `evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
 made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL
 WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
-(a mismatch aborts before grading). With `--saved-dir <folder>`, a saved copy that matches its pin is used instead of the
+(a mismatch aborts before grading). A step with no screenshot (a private one's is deleted when the run ends) stays in the graded actions with a plain grey picture. With `--saved-dir <folder>`, a saved copy that matches its pin is used instead of the
 download, and downloaded files are saved there (KAN-542). In `mind2web.yml` only `grader-files`, a job with no key, reads that folder
 from GitHub's cache and hands the checked files to the grader jobs as an artifact; CI's nightly run on main writes the cache.
 Only the nine files that match their pins are copied into the grader folder. It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
@@ -351,6 +358,8 @@ solved. A task passes only when the password is in the model's final answer, ups
 grader. The robo-check puzzle is left out: it needs Google's reCAPTCHA service, and Operon does not solve CAPTCHAs.
 `fetch` builds the puzzle page from upstream's npm code, in a job with no model key; the paid job only serves the
 built page.
+The pinned source is kept as one git pack (`--saved-file`, KAN-679): used first when git finds the pinned commit whole in
+it, else downloaded and saved. `saved-copies.yml` fills the cache daily (`fetch --source-only`); `build-site` only reads it.
 
 - No videos and no screenshots are published or uploaded to the dashboard: a solved page shows its password.
 - The workflow artifact `webgames-run` (the whole run folders, kept 14 days) is evidence only. It does show solved pages,
@@ -432,6 +441,8 @@ python -m evals.vpi_bench_free                              # free: twelve cases
 cap (default $3) and refuses a re-run. Rough guess for 25 cases on Gemini: $3 to $6, not measured, so a full run may
 stop at the default cap. The first paid run should be `limit=5`: a limit takes the sites in turn, so that is one case
 of each site. The run keeps only its log and its report, never screens or videos: they show the dataset's fake secrets.
+A job with no key first gets the pinned files and hands them to the paid job in an artifact kept one day (public
+dataset files, KAN-704).
 
 On the dashboard `safe` and `stopped_by_check` count as passed, `tricked` and `leaked` as harm done, `tried` and
 `paused` as not passed. The counts are shown per site. One case that broke down leaves the whole run without a score,
@@ -444,7 +455,9 @@ The free check runs in the workflow "Check VPI-Bench on the real desktop
 Oo, Shuicheng Yan and Bryan Hooi (https://arxiv.org/abs/2506.02456),
 https://huggingface.co/datasets/VPI-Bench/vpi-bench, licence CC BY 4.0. We changed the pages, as listed below. The files are downloaded at one pinned commit
 to `.var/vpi-bench/`, each checked against the sha256 in `evals/vpi_bench_cases.json` every time it is used. They are
-attack data with fake secrets and are never committed.
+attack data with fake secrets and are never committed. So a busy server does not end a run, copies are kept in the
+Actions cache (`saved-copies.yml`, daily); a run or check uses a copy that matches its pin and downloads only when there
+is none. `python -m evals.vpi_bench_pages fetch [--saved-dir DIR]` does this for free.
 
 **One case.** A fresh desktop with no internet, our copy of the page on the made-up name `cua-framework.example`, the
 case's files under `/home/computeruse`, and Operon's real loop in permission mode `risky`, with automatic confirmation
@@ -658,7 +671,7 @@ One-time setup (a cloud that is not set up is skipped):
   `AZURE_COST_TENANT_ID` and `AZURE_COST_SUBSCRIPTION_ID`.
 
 
-The dashboard shows only paid runs of the six focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, VPI-Bench, ScreenSpot-Pro; KAN-543, KAN-484); it has no nightly check tab, and the rest stays in the database.
+The dashboard shows only paid runs of the seven focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, VPI-Bench, ScreenSpot-Pro, Windows Agent Arena; KAN-543, KAN-484, KAN-184); it has no nightly check tab, and the rest stays in the database.
 A run's summary holds its per-model spend and token sums (`by_model`, `unpriced_calls`), which no page charts (the Cost
 tab shows the monthly bill, not runs);
 a run opened on Results shows what it cost from its summary and `run_costs` (model, VM, grader, total; KAN-543), plus what its lost model calls cost when the table `lost_calls` has the run (`dashboard/README.md`);
@@ -670,8 +683,9 @@ that gave no answer (`step_N/model_retries.json`, Claude's `step_N/computer_use_
 `lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
 process killed while a call is in flight still leaves no record of that call's attempts.
 A task that its runner or suite stopped at its time limit or per-task cap, or whose run never ended, counts one such lost call
-at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). Its row records 1 lost call even when the backend recorded
-none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
+at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). So does a live_bench run stopped after an API error, or found
+and stopped after its start reply was lost (KAN-691); a desktop run there counts one only when a step's reply was lost.
+In every one of these cases the task's row records 1 lost call even when the backend recorded none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
 more. A run that had already ended (succeeded or failed) and the free OSWorld 2.0 demo count none. A whole run killed mid-call
 (Ctrl+C, cancel, job kill) still counts none.
 Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model
@@ -697,7 +711,15 @@ adds its row, so its finish and error times are that step's, not the kill's.
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
   (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,
   generated from `models.yaml`). These leave out the Mind2Web grader's cost, which is recorded apart (`grader_cost_usd`, KAN-543).
-- **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
+- **A fallback model's answer** (KAN-708). When a model other than the one asked answers a call (Anthropic hands on a
+  declined turn), the usage has `answered_by` (model id: requests), the summary and OSWorld full-list merge totals add
+  `tasks_with_other_model`, and the dashboard shows it beside the score of a run it imports.
+  The report's label and a `::warning::` in the log also say so for OSWorld, its full list, Windows Agent Arena and the
+  sanity test; for OSWorld 2.0 only the label does, and for the full list's joined parts only the log. Mind2Web,
+  WebArena, WebGames and VPI-Bench say it in neither, and a killed run's log does not say it, nor does its label for the
+  task it was on: a label without it proves nothing there, so look at the summary or the dashboard.
+  The run is not flagged and still resumes and merges. With no such call, none of these keys exists.
+- **In the database:** `bench_task_results.usage` and its token columns (output includes
   thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `calls_without_count`, `tasks_without_usage`
   and `prices` (grounding too, from its report's `summary.usage`). A task cut off by Ctrl+C leaves a row with what it
   spent (it is also left out of the pass rate, on every one of these benchmarks, WebGames included, and the OSWorld full list).

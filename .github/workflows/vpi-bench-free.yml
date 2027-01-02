@@ -48,6 +48,20 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev
 
+      # Only read: saved-copies.yml's nightly run on main writes it (KAN-704).
+      - name: Restore the saved pages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: .var/vpi-bench-saved
+          key: vpi-bench-${{ hashFiles('evals/vpi_bench_cases.json') }}
+
+      - name: Get the pinned pages and check them
+        run: uv run python -m evals.vpi_bench_pages fetch --saved-dir .var/vpi-bench-saved
+
       - name: Work out the desktop image tag (the hash the provider itself uses)
         id: image
         run: |

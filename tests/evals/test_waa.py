@@ -381,3 +381,112 @@ def test_kan_507_each_task_is_given_its_cost_cap(repo, tmp_path, monkeypatch) ->
     monkeypatch.setattr(bench_runner, "task_runner", lambda run, root, cap, hit: caps.append(cap) or run)
     go(["--limit", "1", "--max-task-cost-usd", "0.5"], repo, tmp_path)
     assert caps == [0.5]
+
+
+# WAA's chrome task 7b6c7e24 (the parts task_config reads).
+COOKIES_TASK = {
+    "config": [
+        {"type": "launch", "parameters": {"command": [
+            "google-chrome", "--remote-debugging-port=1337", "--force-renderer-accessibility",
+            "--disable-features=LockProfileCookieDatabase"]}},
+        {"type": "launch", "parameters": {"command": ["socat", "tcp-listen:9222,fork", "tcp:localhost:1337"]}},
+        {"type": "chrome_open_tabs", "parameters": {"urls_to_open": [
+            "https://www.amazon.com", "https://www.amazon.com/s?k=huggingface+transformers+book"]}},
+        {"type": "sleep", "parameters": {"seconds": 2}},
+    ],
+    "evaluator": {"func": "is_cookie_deleted", "result": {"type": "cookie_data", "dest": "Cookies"},
+                  "expected": {"type": "rule", "rules": {"type": "domains", "domains": [".amazon.com"]}}},
+}
+CLOSE_CHROME = [
+    {"type": "execute", "parameters": {"command": ["taskkill", "/IM", "chrome.exe"]}},
+    {"type": "sleep", "parameters": {"seconds": 10}},
+    {"type": "execute", "parameters": {"command": ["taskkill", "/IM", "chrome.exe", "/F"]}},
+    {"type": "sleep", "parameters": {"seconds": 2}},
+]
+
+
+def write_task(repo: Path, config: dict, task: dict = SUBSET[0]) -> dict:
+    folder = waa.client_dir(repo) / "evaluation_examples_windows" / "examples" / task["domain"]
+    (folder / f"{task['id']}.json").write_text(json.dumps(config), encoding="utf-8")
+    return task
+
+
+def check_adjusted_cookies_task(config: dict) -> None:
+    chrome, socat, load, settle = config["config"]
+    assert chrome["parameters"]["command"] == COOKIES_TASK["config"][0]["parameters"]["command"] + [
+        "--no-first-run", "https://www.amazon.com", "https://www.amazon.com/s?k=huggingface+transformers+book"]
+    assert socat == COOKIES_TASK["config"][1] and settle == COOKIES_TASK["config"][3]
+    assert load == {"type": "sleep", "parameters": {"seconds": 30}}
+    assert config["evaluator"] == {**COOKIES_TASK["evaluator"], "postconfig": CLOSE_CHROME}
+
+
+def test_kan_184_the_cookies_task_opens_its_tabs_at_launch_and_closes_chrome_to_score(repo) -> None:
+    task = write_task(repo, COOKIES_TASK)
+    path = next(waa.client_dir(repo).rglob(f"{task['id']}.json"))
+    before = path.read_text(encoding="utf-8")
+    check_adjusted_cookies_task(waa.task_config(repo, task))
+    assert path.read_text(encoding="utf-8") == before  # WAA's file is not edited
+
+
+def test_kan_184_a_list_result_keeps_the_postconfig_it_had(repo) -> None:
+    kept = {"type": "sleep", "parameters": {"seconds": 1}}
+    task = write_task(repo, {"evaluator": {"result": [{"type": "other"}, {"type": "cookie_data"}],
+                                           "postconfig": [kept]}})
+    assert waa.task_config(repo, task)["evaluator"]["postconfig"] == [kept, *CLOSE_CHROME]
+
+
+@pytest.mark.parametrize("url", ["https://a.example/?x=1&y=2", "https://a.example/a b", "https://a.example/%20"])
+def test_kan_184_a_url_cmd_would_change_leaves_the_steps(repo, url) -> None:
+    config = {"config": [
+        {"type": "launch", "parameters": {"command": ["google-chrome"]}},
+        {"type": "chrome_open_tabs", "parameters": {"urls_to_open": ["https://a.example", url]}},
+    ]}
+    assert waa.task_config(repo, write_task(repo, config)) == config
+
+
+@pytest.mark.parametrize("config", [
+    {"config": [{"type": "chrome_open_tabs", "parameters": {"urls_to_open": ["https://a.example"]}},
+                {"type": "launch", "parameters": {"command": ["google-chrome"]}}]},  # no launch before it
+    {"config": [{"type": "launch", "parameters": {"command": ["msedge"]}},
+                {"type": "sleep", "parameters": {"seconds": 2}}],
+     "evaluator": {"result": {"type": "cookie_data_for_edge"}, "postconfig": [
+         {"type": "sleep", "parameters": {"seconds": 1}}]}},
+])
+def test_kan_184_other_tasks_are_returned_as_they_are(repo, config) -> None:
+    assert waa.task_config(repo, write_task(repo, config)) == config
+
+
+def test_kan_184_env_reset_is_given_the_adjusted_config(repo, tmp_path) -> None:
+    write_task(repo, COOKIES_TASK)
+    given = []
+
+    class Env(FakeEnv):
+        def reset(self, task_config):
+            given.append(task_config)
+            return super().reset(task_config)
+
+    code, _, _ = go(["--limit", "1"], repo, tmp_path, env=Env())
+    assert code == 0 and len(given) == 1
+    check_adjusted_cookies_task(given[0])
+
+
+# WAA's Clock task 91A30BE9 (the parts task_config reads).
+CLOCK_TASK = {
+    "config": [
+        {"type": "launch", "parameters": {"command": ["start", "ms-clock://"]}},
+        {"type": "sleep", "parameters": {"seconds": 1}},
+    ],
+    "evaluator": {"result": {"type": "check_if_world_clock_exists", "city": "Munich", "country": "Germany"}},
+}
+
+
+def test_kan_184_the_clock_task_waits_for_clocks_first_start_update(repo) -> None:
+    config = waa.task_config(repo, write_task(repo, CLOCK_TASK))
+    waits = config["config"][2:]
+    assert config["config"][:2] == CLOCK_TASK["config"] and config["evaluator"] == CLOCK_TASK["evaluator"]
+    assert len(waits) == 4 and all(step["type"] == "execute" for step in waits)
+    for step in waits:
+        *shell, script = step["parameters"]["command"]
+        assert shell == ["powershell", "-NoProfile", "-Command"]
+        assert set(step["parameters"]) == {"command"}  # WAA's "until" has no limit: it would wait for ever
+        assert '"' not in script and "AddSeconds(75)" in script  # WAA's server stops a command at 120 s

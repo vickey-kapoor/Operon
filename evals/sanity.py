@@ -49,6 +49,8 @@ from evals.bench_runner import (
     cost_text,
     cut_text,
     desktop_env,
+    error_text,
+    message_text,
     pick_tasks,
     planning_settings,
     read_model_id,
@@ -193,14 +195,24 @@ def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
             "server": bool(state["server"]), "windows": [str(title) for title in state["windows"]]}
 
 
+def _sent_back(row: dict[str, Any]) -> bool:
+    """``done_proof.sent_back`` on a saved row, without Operon. Ask only about a stop."""
+    check = row.get("verification_result")
+    return isinstance(check, dict) and check.get("status") == "uncertain" and check.get("stop_condition_met") is False
+
+
 def final_words(run_dir: Path | None) -> str | None:
     """The run's answer. A model that answers in words before any action gets no stop row (the run ends as
     model_only_talked), so then its last words are taken, as in ``evals.webarena.final_words``."""
     rows = bench_runner.read_steps(run_dir) if run_dir else []
     answer = None
+    stopped_back = False  # the last row is a stop that a check sent back
     for row in rows:
-        answer = bench_runner.final_answer(row) or answer
-    if answer is None and rows:
+        found = bench_runner.final_answer(row)
+        stopped_back = found is not None and _sent_back(row)
+        if not stopped_back:
+            answer = found or answer
+    if answer is None and rows and not stopped_back:
         decision = rows[-1].get("policy_decision") or {}
         if isinstance(decision.get("words_only"), str):
             answer = decision["words_only"] or decision.get("rationale")
@@ -208,14 +220,19 @@ def final_words(run_dir: Path | None) -> str | None:
 
 
 def start_recording(url: str, *, transport: Any = None) -> bool:
-    """Ask the VM to record its screen; False, with a warning, when it cannot."""
+    """Ask the VM to record its screen; False, with a warning, when it cannot. A lost reply is True, with a warning:
+    the VM may be recording, so the save step asks for the video (KAN-699)."""
     try:
         import httpx
 
         with httpx.Client(timeout=RECORD_TIMEOUT_S, trust_env=False, transport=transport) as client:
-            client.post(f"{url}/start_recording").raise_for_status()
+            try:
+                client.post(f"{url}/start_recording").raise_for_status()
+            except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+                print("::warning::the reply to the screen recording's start was lost; will try to save it anyway: "
+                      f"{error_text(exc, sys.maxsize)}", flush=True)
     except Exception as exc:  # a video is a help only
-        print(f"::warning::no screen recording: {type(exc).__name__}: {exc}", flush=True)
+        print(f"::warning::no screen recording: {error_text(exc, sys.maxsize)}", flush=True)
         return False
     return True
 
@@ -241,7 +258,7 @@ def save_recording(url: str, dest: Path, *, transport: Any = None,
             raise ValueError("the recording is empty")
         os.replace(partial, dest)
     except Exception as exc:
-        print(f"::warning::the screen recording was not saved: {type(exc).__name__}: {exc}", flush=True)
+        print(f"::warning::the screen recording was not saved: {error_text(exc, sys.maxsize)}", flush=True)
         try:
             partial.unlink(missing_ok=True)
         except OSError:
@@ -264,7 +281,7 @@ def step_video(run_dir: Path, target: Path, task_id: str, verdict: str, python: 
             return True
         why = cut_text((done.stderr or done.stdout or "").strip(), 200, tail=True)
     except Exception as exc:
-        why = f"{type(exc).__name__}: {exc}"
+        why = error_text(exc, sys.maxsize)
     print(f"::warning::no step video for {task_id}: {why}", flush=True)
     try:
         target.unlink(missing_ok=True)  # never a cut-short file
@@ -291,7 +308,7 @@ def keep_evidence(env: SanityEnv | AppEnv, out: Path, task_id: str, row: dict[st
             if save_recording(env.url, out / name):
                 video = name
         except Exception as exc:  # no address: the recording is lost, the task is not
-            print(f"::warning::the screen recording was not saved: {type(exc).__name__}: {exc}", flush=True)
+            print(f"::warning::the screen recording was not saved: {error_text(exc, sys.maxsize)}", flush=True)
     steps = 0
     if row.get("run_id"):
         run_dir = Path(runs_root) / str(row["run_id"])
@@ -309,7 +326,7 @@ def reason_for(task_id: str, state: dict[str, Any], answer: str | None, word: st
     try:
         return why_not(task_id, state, answer=answer, word=word)
     except Exception as exc:
-        print(f"::warning::no reason for {task_id}: {type(exc).__name__}: {exc}", flush=True)
+        print(f"::warning::no reason for {task_id}: {error_text(exc, sys.maxsize)}", flush=True)
         return ""
 
 
@@ -674,7 +691,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     try:
         spent = spent_before(folder)
     except ValueError as exc:
-        parser.error(f"{exc}; the shared cap cannot be worked out. Nothing ran.")
+        parser.error(f"{message_text(exc)}; the shared cap cannot be worked out. Nothing ran.")
     arm = arm_folder(name, args.planner)
     args.out = str(folder / arm)
     print(f"model: {name}, planner: {args.planner or 'none'}", flush=True)
@@ -770,7 +787,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         try:
             scrub(Path(args.out))  # this process holds the keys, so their exact values go too
         except OSError as exc:  # the "scrub" step before the upload fails on it, and then nothing is uploaded
-            print(f"::warning::the keys could not be taken out: {type(exc).__name__}: {exc}", flush=True)
+            print(f"::warning::the keys could not be taken out: {error_text(exc, sys.maxsize)}", flush=True)
 
 
 # -- the table ------------------------------------------------------------------------------------
@@ -1115,7 +1132,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             Path(args.folder).mkdir(parents=True, exist_ok=True)
             (Path(args.folder) / "summary.md").write_text(text, encoding="utf-8")
         except OSError as exc:
-            print(f"::warning::summary.md was not written: {exc}", file=sys.stderr)
+            print(f"::warning::summary.md was not written: {message_text(exc)}", file=sys.stderr)
         return 0 if ok else 1
     if args.command == "scrub":
         print(f"keys taken out of {scrub(Path(args.folder))} files")

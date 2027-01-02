@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import io
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -231,6 +232,24 @@ def test_a_practice_answer_is_never_a_give_up_line(tmp_path, monkeypatch, rows, 
     assert live_bench._run_answer("x") == answer
 
 
+_SENT_BACK = {"status": "uncertain", "stop_condition_met": False}
+
+
+@pytest.mark.parametrize(
+    ("rows", "answer"),
+    [
+        ([_stop_row("Done.", "3") | {"verification_result": _SENT_BACK}, _words_row(None, "waiting")], None),
+        ([_stop_row("Done.", "3") | {"verification_result": _SENT_BACK}, _stop_row("Done.", "4")], "4"),
+        ([_stop_row("Done.", "4") | {"verification_result": {"status": "success", "stop_condition_met": True}}], "4"),
+    ],
+    ids=["sent back", "then accepted", "accepted"],
+)
+def test_a_practice_answer_was_not_sent_back(tmp_path, monkeypatch, rows, answer) -> None:
+    monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path)
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert live_bench._run_answer("x") == answer
+
+
 async def test_the_words_only_answer_survives_the_run_end_row(tmp_path, monkeypatch) -> None:
     store = FileBackedRunStore(tmp_path)
     run_id = store.create_run("How many are pending?").run_id
@@ -372,6 +391,31 @@ async def test_a_killed_screens_run_keeps_its_spend_and_its_model_calls(tmp_path
     assert len(report["samples"]) == 2 and report["summary"]["cost_usd"] == pytest.approx(0.2)
     [folder] = (tmp_path / "runs").iterdir()
     assert scopes == [folder] * 3  # model_calls.jsonl goes into the log scope's folder
+
+
+@pytest.mark.parametrize(("flags", "effort"), [([], "low"), (["--effort", "high"], "high")])
+async def test_kan_638_the_screens_run_takes_no_effort_from_the_shell(tmp_path, monkeypatch, flags, effort) -> None:
+    def generate(folder):
+        return [{"id": t.id, "instruction": t.instruction, "image": "code.png", "bbox": [0, 0, 1, 1],
+                 "data_type": t.data_type, "screen": t.screen} for t in practice_screens.TARGETS]
+
+    async def run_samples(picked, dataset, make_backend, work_dir, **kwargs):
+        return [], None
+
+    asked: list = []
+    monkeypatch.setenv("OPERON_BROWSER_THINKING", "minimal")
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    monkeypatch.setattr(practice_screens, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(practice_screens, "generate", generate)
+    monkeypatch.setattr(grounding, "run_samples", run_samples)
+    monkeypatch.setattr(grounding, "BackendFactory", lambda model, level: asked.append(level))
+    args = practice_screens.build_parser().parse_args(["run", "--out-dir", str(tmp_path / "out"), *flags])
+
+    await practice_screens.run(args)
+
+    [path] = (tmp_path / "out").glob("practice-screens-*.json")
+    assert asked == [effort] and json.loads(path.read_text(encoding="utf-8"))["effort"] == effort
+    assert os.environ["OPERON_BROWSER_THINKING"] == "low"  # what anything else in this process reads
 
 
 def test_kan_513_the_screens_run_refuses_a_model_with_no_price(tmp_path, monkeypatch) -> None:

@@ -28,7 +28,7 @@ from operon.agent.actions.translation import (
 )
 from operon.environments.osworld import OSWorldExecutor
 
-from .helpers import sh
+from .helpers import WHEN_SHOWN_SOURCE, sh
 from .test_dialog_ok_capture import DockerExecTransport
 
 pytestmark = pytest.mark.desktop_container
@@ -38,7 +38,7 @@ SELECTION_FILE = "/tmp/kan292_selection.txt"
 APP_PATTERN = "python3 /tmp/kan292_ap[p].py"  # the [p] keeps pkill from matching itself
 SCREEN_W, SCREEN_H = 1280, 800  # OPERON_SCREEN in the guest
 
-APP_SOURCE = '''\
+APP_SOURCE = WHEN_SHOWN_SOURCE + '''\
 import json
 import os
 import tkinter as tk
@@ -73,7 +73,7 @@ def ready():
 
 
 root.update()
-root.after(1500, ready)  # after the window manager has placed the window
+when_shown(root, ready)
 root.mainloop()
 '''
 

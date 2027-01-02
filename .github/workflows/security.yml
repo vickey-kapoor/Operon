@@ -37,6 +37,18 @@ jobs:
       GITLEAKS_VERSION: "8.28.0"
       GITLEAKS_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
     steps:
+      # A saved copy of the download, for when GitHub is too busy to send it (KAN-679). Before the checkout, so a bad
+      # cache cannot overwrite checked-out files. This job holds no key. A failed restore is only a warning; a slow
+      # download gives up after a minute and counts as a miss.
+      - name: Restore the saved copy of gitleaks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ${{ runner.temp }}/gitleaks-saved
+          key: gitleaks-${{ env.GITLEAKS_VERSION }}-${{ env.GITLEAKS_SHA256 }}
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -44,12 +56,19 @@ jobs:
 
       - name: Install gitleaks
         run: |
+          saved="$RUNNER_TEMP/gitleaks-saved/gitleaks.tar.gz"
+          if [ "$(sha256sum "$saved" 2>/dev/null | cut -d' ' -f1)" = "$GITLEAKS_SHA256" ]; then
+            cp "$saved" "$RUNNER_TEMP/gitleaks.tar.gz"
+          else
           # A stalled try ends after 60 s, and no retry starts after 180 s: at most about 4 of the job's 10 minutes.
           curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 60 --retry-max-time 180 \
             -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          fi
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          mkdir -p "$RUNNER_TEMP/gitleaks-saved" && cp "$RUNNER_TEMP/gitleaks.tar.gz" "$saved" \
+            || echo "::warning::gitleaks was not saved for the next run"
 
       - name: Scan
         env:
@@ -62,14 +81,22 @@ jobs:
           # A PR scans only its own commits; push scans the history reachable from HEAD;
           # the weekly run and a manual run with empty inputs scan every ref. .gitleaks.toml is loaded from the root.
           # A dispatch that passes both commits scans the same pull range as a pull_request run.
+          # A typed commit that is not a full id fails the run before git or gitleaks sees it.
           case "$EVENT" in
             pull_request) opts="--no-merges $BASE..$HEAD_SHA";;
             schedule|workflow_dispatch) opts="--all";;
             *) opts="HEAD";;
           esac
-          if [ "$EVENT" = workflow_dispatch ] \
-            && printf '%s' "$INPUT_BASE" | grep -Eq '^[0-9a-f]{40}$' \
-            && printf '%s' "$INPUT_HEAD" | grep -Eq '^[0-9a-f]{40}$'; then
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+            for id in "$INPUT_BASE" "$INPUT_HEAD"; do
+              if [ -n "$id" ] && ! [[ "$id" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::base and head must each be one full commit id"
+                exit 1
+              fi
+            done
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ -n "$INPUT_BASE" ] && [ -n "$INPUT_HEAD" ]; then
             if ! git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${INPUT_HEAD}^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$INPUT_BASE" "$INPUT_HEAD" || exit 1
             fi

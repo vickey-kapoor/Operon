@@ -51,6 +51,7 @@ from pathlib import Path, PurePath
 from types import FunctionType, ModuleType
 from typing import Any
 
+from evals.bench_runner import message_text
 from evals.leaderboard.suite import SuiteMismatchError, hash_bytes
 
 EVALS_DIR = Path(__file__).resolve().parents[1]
@@ -609,7 +610,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         try:
             run = check(manifest, suite, working_only=args.working_only)
         except (SeasonError, SuiteMismatchError) as exc:
-            print(f"{suite}: {exc}")
+            print(f"{suite}: {message_text(exc)}")
             failed = True
             continue
         held = "skipped" if run.held_out_skipped else str(len(run.held_out))
@@ -643,7 +644,7 @@ def main(argv: list[str]) -> int:
     try:
         return {"freeze": _cmd_freeze, "check": _cmd_check, "retire": _cmd_retire}[args.command](args)
     except (SeasonError, SuiteMismatchError) as exc:
-        print(exc, file=sys.stderr)
+        print(message_text(exc), file=sys.stderr)
         return 2
 
 

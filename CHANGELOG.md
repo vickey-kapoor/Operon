@@ -21,6 +21,10 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `OPERON_BROWSER_ALLOW_PRIVATE` is on; cloud-metadata addresses are always refused (KAN-356).
 
 ### Added
+- Windows Agent Arena runs are now imported and shown on the dashboard's Results page, and its cookies task can be set up
+  and scored with today's Chrome (KAN-184).
+- A Windows Agent Arena task that opens the Clock app now waits, up to about 5 minutes, for Clock's first-start update
+  (KAN-184).
 - VPI-Bench can now be run as a paid benchmark: its own workflow and `vpibench` batch cells (default cap $3), and its
   runs on the dashboard with results by site. It is our own scoring of 25 VPI-Bench cases, not the official score
   (KAN-484).
@@ -44,6 +48,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   chosen Claude model is never swapped for another (KAN-626).
 
 ### Fixed
+- Claude Sonnet 5.5 cache reads are priced at $0.10 per million tokens, Anthropic's price since 2026-10-07; they were
+  counted at $0.20 (KAN-651).
 - A stored secret no longer stays half readable in the text of a failed check of the model's action, and is now
   masked in JSON written inside JSON when it holds a quote, a backslash, a line break or non-English letters.
   `operon runs` masks the task text it prints (KAN-504).

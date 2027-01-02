@@ -844,6 +844,32 @@ def test_a_recording_that_fails_is_only_a_warning(tmp_path: Path, capsys, reply:
     assert list(tmp_path.iterdir()) == [] and "::warning::" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lost", [httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError])
+def test_kan_699_a_recording_whose_start_reply_was_lost_is_still_saved(tmp_path: Path, capsys, lost) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start_recording":
+            raise lost("lost", request=request)
+        return httpx.Response(200, content=b"mp4 bytes")
+
+    transport = httpx.MockTransport(handler)
+    assert s.start_recording("http://vm:5000", transport=transport)
+    out = capsys.readouterr().out
+    assert "::warning::" in out and "lost" in out and "save it anyway" in out
+    assert s.save_recording("http://vm:5000", tmp_path / "v.mp4", transport=transport)
+    assert (tmp_path / "v.mp4").read_bytes() == b"mp4 bytes"
+
+
+@pytest.mark.parametrize("reply", [httpx.ConnectError, httpx.ConnectTimeout, 400, 500])
+def test_a_recording_that_surely_did_not_start_is_false(capsys, reply) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(reply, int):
+            return httpx.Response(reply)
+        raise reply("refused", request=request)
+
+    assert not s.start_recording("http://vm:5000", transport=httpx.MockTransport(handler))
+    assert "::warning::no screen recording" in capsys.readouterr().out
+
+
 def test_a_download_that_takes_too_long_is_given_up(tmp_path: Path) -> None:
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"x"))
     now = iter([0.0, 10_000.0])

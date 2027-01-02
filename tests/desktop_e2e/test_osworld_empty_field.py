@@ -31,7 +31,7 @@ from operon.environments.osworld import (
 )
 from operon.models.policy import ActionType, AgentAction
 
-from .helpers import sh
+from .helpers import WHEN_SHOWN_SOURCE, sh
 from .test_dialog_ok_capture import DockerExecTransport, docker_exec
 
 pytestmark = pytest.mark.desktop_container
@@ -40,7 +40,7 @@ READY_FILE = "/tmp/kan293_ready.json"
 TYPED_FILE = "/tmp/kan293_typed.txt"
 APP_PATTERN = "python3 /tmp/kan293_ap[p].py"  # the [p] keeps pkill from matching itself
 
-APP_SOURCE = '''\
+APP_SOURCE = WHEN_SHOWN_SOURCE + '''\
 import json
 import os
 import tkinter as tk
@@ -72,7 +72,7 @@ def ready():
 
 
 root.update()
-root.after(1500, ready)  # after the window manager has placed the window
+when_shown(root, ready)
 root.mainloop()
 '''
 

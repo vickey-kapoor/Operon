@@ -378,7 +378,7 @@ class Needles(list[str]):
         self.short = frozenset(values)
         if not self.short:
             return
-        forms = {form for value in self.short for form in (value, *_json_forms(value))}
+        forms = {form for value in self.short for form in _quoted_forms(value)}
         alternation = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
         # The closing quote may be escaped (a JSON string inside a JSON string). Bounded, so linear.
         self.short_quoted = re.compile(r"""(?<=["'])(?:""" + alternation + r""")(?=\\{0,8}["'])""")
@@ -467,6 +467,20 @@ def _json_forms(value: str) -> set[str]:
     return forms
 
 
+def _quoted_forms(value: str) -> set[str]:
+    """``value`` as JSON and Python reprs write it, also one inside the other (KAN-689): its JSON forms, the reprs of
+    it and of those (a traceback can show a JSON text as a string literal), and the reprs and JSON forms of its
+    reprs."""
+    plain = {value, *_json_forms(value)}
+    reprs = {repr(value)[1:-1], *_repr_forms(value)}
+    forms = plain | reprs
+    for form in plain | reprs:
+        forms |= {repr(form)[1:-1], *_repr_forms(form)}
+    for form in reprs:
+        forms |= _json_forms(form)
+    return forms
+
+
 def _pattern_chunks(value: str) -> list[str]:
     """The pieces of ``value`` that each get a pattern for their encoded forms. One pattern for a 20 KB value would
     cost text length times 20 KB per scan, so a long value is cut into pieces (KAN-464). The last piece is its LAST
@@ -499,16 +513,13 @@ def build_needles(values: Iterable[str]) -> Needles:
         # base64 of a very short value would mask ordinary text by chance
         b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()
         forms = (
-            value,
-            *_json_forms(value),
+            *_quoted_forms(value),  # the value itself too
             urllib.parse.quote(value, safe=""),
             urllib.parse.quote_plus(value),
             _lower_hex(urllib.parse.quote(value, safe="")),
             _lower_hex(urllib.parse.quote_plus(value)),
             html.escape(value),
             html.escape(value).replace("&#x27;", "&#39;"),  # the other common HTML form of an apostrophe
-            repr(value)[1:-1],  # a Python repr(); a value with both quote kinds escapes one of them
-            *_repr_forms(value),
             *b64,
             *(item.rstrip("=") for item in b64),
         )

@@ -23,6 +23,7 @@ from evals import (
     osworld,
     osworld_free,
     practice_desktop,
+    replay,
     run_room_live,
     run_room_person,
     sanity,
@@ -473,3 +474,109 @@ def test_a_runner_without_operon_masks_before_the_cut_or_withholds() -> None:
     assert out["invalid"] == out["list"] == "sent [secret] to the site"  # the raw value, as before
     assert out["number"] == "sent [secret] to the site"
     assert out["missing"] == out["broken"] == "ValueError: " + secret_text.WITHHELD
+
+
+# KAN-689: the text an exception carries is masked before any benchmark prints it.
+
+SAID = f"request with {VALUE} failed"
+SHOWN = "request with [secret] failed"
+
+
+@pytest.mark.parametrize(
+    ("save", "folder", "short"),
+    [(osworld.save_task_videos, "osworld-runs", "abcdefgh"), (mind2web.save_task_videos, "runs", "t1")],
+)
+def test_a_video_warning_masks_an_exception(
+        save: Callable[..., int], folder: str, short: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    save(_results(tmp_path, folder), tmp_path, "python", run=_raises(RuntimeError(SAID)))
+    out = capsys.readouterr().out
+    assert f"::warning::no video for {short}: {SHOWN}\n" in out
+    _clean(out)
+
+
+def test_a_grader_fetch_retry_masks_the_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(mind2web.time, "sleep", lambda seconds: None)
+    replies: list[Any] = [ConnectionError(SAID), b"file"]
+
+    def fetch(url: str) -> bytes:
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    assert mind2web.fetch_retrying(fetch, "https://g.test/f", mind2web.time.monotonic() + 999, "a file") == b"file"
+    err = capsys.readouterr().err
+    assert f"a file failed ({SHOWN}); retrying in " in err
+    _clean(err)
+
+
+def test_the_source_fetch_retry_masks_the_error(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(webgames.time, "sleep", lambda seconds: None)
+
+    def call(cmd: list[str], *_args: Any) -> None:
+        if cmd[1] == "fetch" and not list(tmp_path.glob("try2")):
+            raise webgames.WebGamesError(f"connection reset: {VALUE}")
+
+    monkeypatch.setattr(webgames, "_call", call)
+    webgames._fetch_source(tmp_path, subprocess.run)
+    err = capsys.readouterr().err
+    assert "connection reset: [secret]; trying again in " in err
+    _clean(err)
+
+
+def test_a_sanity_step_video_warning_masks_an_exception(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "step_1").mkdir()
+    (tmp_path / "step_1" / "before.png").write_bytes(b"x")
+    run = _raises(RuntimeError(SAID))
+    assert sanity.step_video(tmp_path, tmp_path / "v.webm", "t1", "fail", "python", run) is False
+    out = capsys.readouterr().out
+    assert f"::warning::no step video for t1: RuntimeError: {SHOWN}\n" in out
+    _clean(out)
+
+
+def test_a_sanity_recording_warning_masks_an_exception(capsys: pytest.CaptureFixture[str]) -> None:
+    transport = httpx.MockTransport(_raises(httpx.ConnectError(SAID)))
+    assert sanity.start_recording("http://vm", transport=transport) is False
+    out = capsys.readouterr().out
+    assert f"::warning::no screen recording: ConnectError: {SHOWN}\n" in out
+    _clean(out)
+
+
+async def test_the_live_bench_prints_no_api_error_value(capsys: pytest.CaptureFixture[str]) -> None:
+    await _live(live_bench.TASKS[0], _raises(httpx.ConnectError(SAID)))
+    err = capsys.readouterr().err
+    assert f"API error: {SHOWN}\n" in err
+    _clean(err)
+
+
+def test_a_live_bench_video_problem_masks_an_exception(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(live_bench, "save_task_videos", _raises(OSError(SAID)))
+    assert live_bench.write_videos([], None, tmp_path) == 0
+    err = capsys.readouterr().err
+    assert err == f"videos skipped: {SHOWN}\n"
+
+
+def test_the_whole_message_is_masked_and_an_unreadable_one_withheld() -> None:
+    class Unreadable(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError(VALUE)
+
+    long = "x" * 5000 + " " + VALUE
+    assert br.message_text(ValueError(long)) == "x" * 5000 + " [secret]"
+    assert br.message_text(Unreadable()) == secret_text.WITHHELD
+
+
+def test_the_replay_command_masks_an_exception(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(replay, "record_run", _raises(replay.RecordingError(SAID)))
+    assert replay.main(["record", str(tmp_path), "--task", "t"]) != 0
+    err = capsys.readouterr().err
+    assert f"cannot record: {SHOWN}\n" in err
+    _clean(err)
+
+
+def test_a_replay_error_is_withheld_when_the_store_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(secret_text, "saved_text", _raises(ValueError(VALUE)))
+    assert replay.message_text(ValueError(SAID)) == secret_text.WITHHELD

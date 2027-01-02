@@ -105,7 +105,7 @@ and with hybrid and the done check.
   screen model keeps its own plan. Cell and label: `· running plan`.
 - `--planner <Claude model>` (workflow input `planner`, batch word `planner=<id>`) sets `OPERON_SUBTASK_PLANNER=on`
   and `OPERON_SUBTASK_PLANNER_MODEL`: a planner model gives the screen model one subtask at a time. The ids are
-  `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
+  `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
 
 The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
 `ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic
@@ -248,6 +248,23 @@ A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`
 a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs one Approve click per OSWorld cell,
 and its cells run one after another.
 
+## Browser benchmarks on the same VM (KAN-717)
+
+Nothing uses this yet: the browser benchmarks still run on GitHub's machines until their workflows move (KAN-719 to
+KAN-722).
+
+- **Setup.** `scripts/osworld-vm/setup-bench.sh` installs uv, Operon from `uv.lock`, Chromium and a pinned static ffmpeg
+  under `~/operon-bench` (uv's Pythons and the download caches too), with no admin rights. It does not touch `~/operon-venv`, which OSWorld and the sanity test use.
+  Later steps of the job find `uv`, `python` and `ffmpeg` on PATH, and `uv run` uses that venv. Call it before any step
+  that holds a model key.
+- **Disk.** It refuses to start with less than 10 GB free and says how much there is; a workflow that needs more sets
+  `BENCH_MIN_FREE_GB`.
+- **Cleanup.** `scripts/osworld-vm/cleanup-bench.sh <benchmark>` removes that benchmark's containers, networks and images
+  by name, in an `if: always()` step. It cannot be given an image name, so it never removes OSWorld's or Windows Agent
+  Arena's, and it never prunes. For VPI-Bench it also removes the Buildx builder and its layers.
+- **Free check.** `bench-setup-free.yml` runs the setup on Debian 12 with the VM's packages and a user without root, then
+  the scripted browser tasks, and checks their videos are H.264.
+
 ## One part of OSWorld's full list on the same VM (KAN-524)
 
 Start it by hand only: Actions > **Run OSWorld full list, one part (own VM)** (`osworld-full-bench.yml`) > Run workflow.
@@ -278,8 +295,11 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
   the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
   `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
+  The VM's disk keeps the checkout; a first download is retried (`scripts/fetch-commit.sh`, KAN-679).
 - **Several machines (KAN-579).** `machines` 2, 4 or 8 splits the whole list between that many free GitHub runners
-  (`ubuntu-latest`, set up by `scripts/osworld-vm/setup-runner.sh`, then `setup-full.sh`). No VM is started, so there is no
+  (`ubuntu-latest`, set up by `scripts/osworld-vm/setup-runner.sh`, then `setup-full.sh`). The free `osworld-source` job
+  hands them OSWorld's code from the saved copy (KAN-679; on these fresh runners it fills `~/OSWorld` too), so they need
+  no download from GitHub for it. No VM is started, so there is no
   VM cost; leave `part` at 1/4. `limit` and `max_cost_usd` are for the whole run: the free `check` job shares them out,
   and each part may pass its share by the task in progress, so N machines can pass the cap by up to N tasks. One Approve
   covers the parts. Each part starts no task that might not end within 290 minutes (a hosted job ends at 360). A failed
@@ -355,6 +375,9 @@ on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld
   it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
   step cap and model inputs. The report is the `waa-report` artifact. Vision only: there is no hybrid.
+- `evals.waa` changes two tasks. For 7b6c7e24 (cookies), tab URLs go on the Chrome launch (Chrome 136+ blocks the debug
+  port), and Chrome is closed before cookie scoring (it locks the cookie file while open). For 91A30BE9 (Clock), setup
+  waits up to about 5 minutes for Clock's first-start update. WAA's files are not edited.
 - The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
   starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
   rebuild with `task=build-image` before then (not checked how WAA's tasks behave near the end of the trial).

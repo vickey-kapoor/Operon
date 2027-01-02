@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from operon.agent.done_proof import sent_back
 from operon.agent.legacy_rationale import legacy_rationales, shown_rationale
 from operon.agent.running_plan import MAX_ANSWER_CHARS, saved_words, with_plan_answer
 from operon.core.paths import safe_run_dir
@@ -160,14 +161,17 @@ def _action_lines(earlier: AgentState, rows: list[StepLog]) -> list[str]:
 
 def _final_words(earlier: AgentState, rows: list[StepLog]) -> tuple[str, str | None]:
     """What the model said as it stopped (its stop's text, else, for a model that stops in plain words, its reason)
-    and the ANSWER line of its plan, which the loop strips from those words (KAN-388)."""
+    and the ANSWER line of its plan, which the loop strips from those words (KAN-388). A stop that a check sent back
+    gives neither."""
     if rows:
         action = rows[-1].executed_action.action
-        if action.action_type is not ActionType.STOP:
+        if action.action_type is not ActionType.STOP or sent_back(rows[-1].verification_result):
             return "", None
         said = action.text or shown_rationale(saved_words(rows[-1].policy_decision.rationale))
         return said, rows[-1].plan_answer
     if earlier.action_history and earlier.action_history[-1].action.action_type is ActionType.STOP:
+        if earlier.verification_history and sent_back(earlier.verification_history[-1]):
+            return "", None
         plan = earlier.running_plan  # no readable log: the plan as the run last held it
         return earlier.action_history[-1].action.text or "", plan.answer if plan else None
     return "", None

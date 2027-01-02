@@ -18,6 +18,8 @@ from evals import bench_runner
 from evals import sanity as s
 from evals import sanity_server as pages
 from evals import sanity_tasks as t
+from operon.agent.done_proof import sent_back
+from operon.models.verification import VerificationStatus
 
 MEDIUM_AND_HARD = [task["id"] for task in t.TASKS if task["level"] != "easy"]
 
@@ -472,6 +474,38 @@ def test_a_run_that_gives_up_or_only_talks_still_has_its_answer_scored(tmp_path:
     env.task_id, env.runs_root, env.since = "contact", str(tmp_path), 0.0
     assert env.evaluate() == 1.0
     assert s.final_words(run) in (said, f"Model gave up: {said}")
+
+
+SENT_BACK = {"status": "uncertain", "stop_condition_met": False}
+
+
+def stop_row(text: str, check: dict | None) -> dict:
+    return {"executed_action": {"action": {"action_type": "stop", "text": text}}, "verification_result": check}
+
+
+@pytest.mark.parametrize(
+    ("rows", "answer"),
+    [
+        ([stop_row("3", SENT_BACK)], None),
+        ([stop_row("3", SENT_BACK), row_of("waiting") | {"policy_decision": {}}], None),
+        ([stop_row("3", SENT_BACK), stop_row("4", None)], "4"),
+        ([stop_row("4", {"status": "success", "stop_condition_met": True})], "4"),
+        ([row_of("4") | {"verification_result": SENT_BACK}], "4"),  # a words-only wait is no stop
+    ],
+    ids=["sent back", "then a wait", "then accepted", "accepted", "uncertain wait"],
+)
+def test_the_sanity_answer_was_not_sent_back(tmp_path: Path, rows: list[dict], answer: str | None) -> None:
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert s.final_words(tmp_path) == answer
+
+
+def test_the_sanity_sent_back_rule_matches_done_proof() -> None:
+    checks: list[dict | None] = [None]
+    checks += [{"status": status.value, "stop_condition_met": met}
+               for status in VerificationStatus for met in (True, False, None)]
+    for check in checks:
+        assert s._sent_back({"verification_result": check}) == sent_back(check), check
+    assert s._sent_back({}) is False
 
 
 def test_each_task_runs_with_its_own_limits_and_a_flag_overrides_them(tmp_path: Path,

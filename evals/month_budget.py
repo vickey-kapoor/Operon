@@ -38,7 +38,7 @@ GOOGLE_VM_USD = Decimal("3.50")  # set aside for a run's VM while its real cost 
 CHICAGO = "America/Chicago"  # a month is a Chicago month (dashboard/README.md)
 GEMINI = frozenset({"Gemini API", "Generative Language API"})  # as in dashboard/server/bill.js
 LAG_DAYS = 3  # as in dashboard/server/bill.js
-STILL_RUNNING = timedelta(days=35)  # GitHub ends a workflow run by then
+LONGEST_RUN = timedelta(days=35)  # GitHub ends a workflow run by then
 LOOK_BACK = timedelta(days=75)
 WAITS = (5.0, 15.0)  # between the three tries
 DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})")
@@ -92,6 +92,11 @@ def cents_up(usd: Decimal) -> Decimal:
 
 def chicago_month(when: datetime) -> str:
     return when.astimezone(ZoneInfo(CHICAGO)).strftime("%Y-%m")
+
+
+def unsure_from(now: datetime) -> date:
+    """The first UTC day the clouds' records do not surely cover."""
+    return (now.astimezone(timezone.utc) - timedelta(LAG_DAYS)).date()
 
 
 # ---------- the runs ----------
@@ -155,9 +160,11 @@ def run_sums(runs: list[dict], month: str, typed_at: datetime | None,
              now: datetime) -> tuple[Decimal, Decimal, Decimal]:
     """(the month's settled runs, what to add to the Cost tab's total, the limits set aside for the other runs).
 
-    A run counts in full in every month it touched. The Cost tab may show a typed amount in place of the records, so a
-    run that ended after it was typed adds its machine in full, even one the records hold, and an older run adds a
-    machine the records have not given: counted twice rather than not at all."""
+    A run counts in full in every month it touched; one not finished on record may have run up to now, for 35 days at
+    most. A run adds its models and its whole machine to the Cost tab's total when it ended after the bill was typed, or
+    on a day the records do not surely cover (complete records then replace a typed amount without holding it). So a bill
+    typed right after a run can count it twice for some days: on purpose. An older run adds a machine the records have
+    not given."""
     settled = since_bill = others = Decimal(0)
     for run in runs:
         lost = lost_cost(run)
@@ -168,29 +175,30 @@ def run_sums(runs: list[dict], month: str, typed_at: datetime | None,
             of_month = chicago_month(run["created_at"])
         else:
             raise Unknown(f"run {run['run_id']} has no time on record")
-        ended = chicago_month(run["finished_at"]) if run["finished_at"] else of_month
-        # A run of an earlier month that may still be going may spend now.
-        running = (run["set_aside"] and of_month < month and model is None and not finished(run)
-                   and now - run["set_at"] < STILL_RUNNING)
-        if not (of_month <= month <= max(of_month, ended) or running):
+        end = run["finished_at"]
+        if not finished(run):
+            end = min(now, (run["set_at"] if run["set_aside"] else run["created_at"]) + LONGEST_RUN)
+        if not of_month <= month <= max(of_month, chicago_month(end) if end else of_month):
             continue
         if model is None and not run["set_aside"]:
             raise Unknown(f"run {run['run_id']} has no full cost and no limit on record")
         unbilled = unbilled_machine_cost(run)
-        after_bill = typed_at is None or run["finished_at"] is None or run["finished_at"] > typed_at
+        ended = run["finished_at"]
+        beside_bill = (typed_at is None or ended is None or ended > typed_at
+                       or ended.astimezone(timezone.utc).date() >= unsure_from(now))
         if model is None:
             others += max(cost(run["limit_usd"]), known_spend(run, lost)) + unbilled
-            if after_bill:
+            if beside_bill:
                 since_bill += machine_cost(run) - unbilled  # what ``others`` leaves out
         else:
             settled += model + unbilled
-            since_bill += model + machine_cost(run) if after_bill else unbilled
+            since_bill += model + machine_cost(run) if beside_bill else unbilled
     return settled, since_bill, others
 
 
 # ---------- the bill ----------
 
-def typed_items(value: object, month: str) -> tuple[list[dict], datetime]:
+def typed_items(value: object, month: str, now: datetime) -> tuple[list[dict], datetime]:
     """The typed bill's items and when it was typed."""
     broken = Unknown(f"the typed bill of {month} cannot be read")
     if not isinstance(value, dict) or value.get("month") != month:
@@ -204,9 +212,12 @@ def typed_items(value: object, month: str) -> tuple[list[dict], datetime]:
                 and isinstance(item.get("counted"), bool)):
             raise broken
     try:
-        return items, datetime.fromisoformat(at.replace("Z", "+00:00"))
+        typed_at = datetime.fromisoformat(at.replace("Z", "+00:00"))
     except ValueError:
         raise broken from None
+    if typed_at > now:
+        raise Unknown(f"the typed bill of {month} says it was typed later than now")
+    return items, typed_at
 
 
 def tab_part(items: list[dict], rows: list[dict], month: str, now: datetime) -> Decimal:
@@ -216,14 +227,14 @@ def tab_part(items: list[dict], rows: list[dict], month: str, now: datetime) -> 
         return sum((money(i["usd"]) for i in picked if i["counted"] and i["usd"] is not None), Decimal(0))
 
     def all_known(picked: list[dict]) -> list[dict]:
-        """``picked``, for a total no record stands in for: a cost not known could be any amount."""
+        """``picked``, for a total no record replaces: a cost not known could be any amount."""
         if any(i["counted"] and i["usd"] is None for i in picked):
             raise Unknown(f"the typed bill of {month} has a cost that is not known")
         return picked
 
     year, number = map(int, month.split("-"))
     first = date(year, number, 1)
-    last = min(date(year, number, monthrange(year, number)[1]), (now.astimezone(timezone.utc) - timedelta(LAG_DAYS)).date())
+    last = min(date(year, number, monthrange(year, number)[1]), unsure_from(now))
     rest, found = list(items), Decimal(0)
     for provider, gemini, group, name in (("google", False, "Cloud", "Google Cloud"), ("azure", False, "Cloud", "Azure"),
                                           ("google", True, "Model APIs", "Gemini")):
@@ -237,7 +248,7 @@ def tab_part(items: list[dict], rows: list[dict], month: str, now: datetime) -> 
         records = cents_up(sum((money(r["usd"]) for r in mine), Decimal(0)))
         days = {r["day"] for r in of_provider}
         complete = first <= last and all(first + timedelta(n) in days for n in range((last - first).days + 1))
-        found += records if complete or not typed else max(records, total(typed))
+        found += records if complete or not typed else max(records, total(all_known(typed)))
     return cents_up(found + total(all_known(rest)))
 
 
@@ -245,7 +256,7 @@ def tab_part(items: list[dict], rows: list[dict], month: str, now: datetime) -> 
 
 def cloud_ahead(rows: list[dict], month: str, now: datetime) -> Decimal:
     """The clouds' fixed daily costs (disks, images and the like) that the month's records do not hold yet."""
-    old = (now.astimezone(timezone.utc) - timedelta(LAG_DAYS)).date()
+    old = unsure_from(now)
     recent = (now.astimezone(timezone.utc) - timedelta(45)).date()
     year, number = map(int, month.split("-"))
     ahead = Decimal(0)
@@ -298,12 +309,15 @@ def _decide(conn: Any, month: str, run_id: int | None, limit: Decimal, google_vm
     if own:
         limit = max(limit, known_spend(own, lost_cost(own)))
     sums["cap"] = cap = MONTH_CAPS_USD.get(month, MONTH_CAP_USD)
-    sums["this_run"] = this_run = limit + (GOOGLE_VM_USD if google_vm else 0)
+    machine = GOOGLE_VM_USD if google_vm else Decimal(0)
+    if own and own["vm_cost_usd"] is not None:
+        machine = max(machine, cost(own["vm_cost_usd"]))
+    sums["this_run"] = this_run = limit + machine
 
     rows = _rows(conn, CLOUD, params)
     of_month = [r for r in rows if r["month"] == month]
     stored = conn.execute("SELECT value FROM typed_bill WHERE month = %s", (month,)).fetchone()
-    items, typed_at = typed_items(stored[0], month) if stored else ([], None)
+    items, typed_at = typed_items(stored[0], month, now) if stored else ([], None)
     settled, since_bill, others = run_sums([r for r in runs if r is not own], month, typed_at, now)
     sums["others"] = others
     records = sum((money(r["usd"]) for r in of_month), Decimal(0))

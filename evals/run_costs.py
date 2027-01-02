@@ -71,11 +71,10 @@ def _job(raw: dict) -> dict:
     steps = [s for s in raw.get("steps") or [] if isinstance(s, dict)]
     conclusion = _text(raw.get("conclusion"), 40)
     started, completed = _time(raw.get("started_at")), _time(raw.get("completed_at"))
-    # A skipped job, and one cancelled or refused while it waited for Approve, has no steps: it never ran.
-    # A split part (KAN-579) that lost its runner lists no steps but was given one, and may have paid: the workflow's
-    # `earlier` job counts it as started too.
-    lost = str(raw.get("name")).split(" / ")[-1].startswith(SPLIT_JOB) and bool(raw.get("runner_name"))
-    ran = conclusion != "skipped" and (bool(steps) or lost or conclusion == "success" or raw.get("status") == "in_progress")
+    # A skipped job, and one cancelled or refused while it waited for Approve, has no steps and no runner: it never ran.
+    # A job that lost its runner lists no steps but was given one, and may have paid (KAN-579, KAN-713).
+    ran = conclusion != "skipped" and (bool(steps) or bool(raw.get("runner_name")) or conclusion == "success"
+                                       or raw.get("status") == "in_progress")
     # Waiting for Approve is not running: count from the first step when it starts later than the job's own stamp.
     first = _time(steps[0].get("started_at")) if steps else None
     begin = max(started, first) if started and first else started
@@ -191,7 +190,7 @@ def older_vm(jobs: list[dict]) -> tuple[str, int | None, float | None, str | Non
     other = next((m.group(1) for j in ran if (m := _OTHER_VM_START.match(_leaf(j)))), None)
     if azure and not google and not other:
         # The start step names no machine: only the runner of the task jobs says it was the Linux one.
-        # A job whose runner was lost has no steps (not "ran"), and still names the runner it was given to.
+        # A job whose runner was lost has no steps, and still names the runner it was given to.
         labels = [j["labels"] for j in jobs if j["conclusion"] != "skipped" and j["labels"]
                   and not any(x.startswith(_HOSTED_LABELS) for x in j["labels"])]
         if not labels or not all(any(x == _LINUX_RUNNER or x.startswith(f"{_LINUX_RUNNER}-") for x in found) for found in labels):
@@ -209,7 +208,7 @@ def older_vm(jobs: list[dict]) -> tuple[str, int | None, float | None, str | Non
 
 
 def _reports_owed(job: dict) -> int:
-    if _leaf(job) == SANITY_JOB:
+    if _leaf(job) == SANITY_JOB and job["steps"]:  # with no steps listed (a lost runner), it owes one at least
         return sum(s.get("name") in SANITY_MODEL_STEPS and s.get("conclusion") != "skipped" for s in job["steps"])
     return int(_leaf(job) in PAID_JOBS or _leaf(job).startswith(f"{SPLIT_JOB} ("))
 

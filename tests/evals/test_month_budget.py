@@ -11,13 +11,14 @@ from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import pytest
 
 from evals import cloud_bill
 from evals import month_budget as mb
-from evals.dashboard import RUN_COSTS_SCHEMA
+from evals.dashboard import RUN_COSTS_SCHEMA, SCHEMA, import_run_cost
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "dashboard" / "tests" / "fixtures" / "month-total.json").read_text(encoding="utf-8"))["cases"]
@@ -200,6 +201,7 @@ def test_what_is_added_to_the_cost_tab_takes_a_machine_the_records_hold() -> Non
     vm = {"vm": "operon-osworld (n2-standard-4)", "vm_cost_usd": Decimal(2)}
     gap = {"model_cost_gaps": ["cells_without_report"]}
     before = NOW - timedelta(days=10)  # the bill was typed before the run ended
+    after = NOW - timedelta(days=4)  # after it ended, and the run is over long enough for the records to hold it
 
     def all_three(run: dict, typed_at: datetime | None = before) -> tuple[Decimal, Decimal, Decimal]:
         return mb.run_sums([run], "2026-12", typed_at, NOW)
@@ -211,23 +213,34 @@ def test_what_is_added_to_the_cost_tab_takes_a_machine_the_records_hold() -> Non
     assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True)) == (0, 2, 30)
     assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True), None) == (0, 2, 30)
     assert all_three(run_row(**aside(), **vm, **gap)) == (0, 0, 32)
-    assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True), NOW) == (0, 0, 30)  # over before it was typed
+    assert all_three(run_row(**aside(), **vm, **gap, in_cloud=True), after) == (0, 0, 30)  # over before it was typed
     # Over before the bill was typed: a machine the records have not given may be missing from it.
-    assert all_three(run_row(**vm), NOW) == (6, 2, 0)
-    assert all_three(run_row(**vm, in_cloud=True), NOW) == (4, 0, 0)
+    assert all_three(run_row(**vm), after) == (6, 2, 0)
+    assert all_three(run_row(**vm, in_cloud=True), after) == (4, 0, 0)
+    # Over on a day the records do not surely cover: beside the bill, typed before it ended or after.
+    recent = run_row(**vm, in_cloud=True, finished_at=datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc))
+    assert all_three(recent, NOW) == (4, 6, 0)
+    sure = run_row(**vm, in_cloud=True, finished_at=datetime(2026, 12, 22, 23, 59, tzinfo=timezone.utc))
+    assert all_three(sure, NOW) == (4, 0, 0)
     # An earlier month's run that may still be going.
     assert all_three(run_row(**aside(month="2026-11"), **vm, conclusion=None, finished_at=None, in_cloud=True)) == (0, 2, 30)
 
 
-def test_an_earlier_months_run_that_may_still_be_going_counts() -> None:
+def test_a_run_not_finished_on_record_may_have_spent_up_to_35_days_after_it_started() -> None:
     open_run = {"recorded": False, "conclusion": None, "created_at": None, "finished_at": None}
     old = aside(month="2026-11")
     assert sums(run_row(**open_run, **old)) == (0, 30)
-    assert sums(run_row(**open_run, **{**old, "set_at": NOW - timedelta(days=35)})) == (0, 0)
+    assert sums(run_row(**open_run, **{**old, "set_at": datetime(2026, 10, 20, tzinfo=timezone.utc)})) == (0, 0)
     over = run_row(model_cost_gaps=["no_report"], finished_at=datetime(2026, 11, 30, tzinfo=timezone.utc), **old)
     assert sums(over) == (0, 0)
-    assert sums(run_row(**open_run, **old, real_usd=Decimal(3))) == (0, 0)  # settled in its own month
+    assert sums(run_row(**open_run, **old, real_usd=Decimal(3))) == (3, 0)  # typed, with no record: both months
     assert sums(run_row(**open_run, **aside(month="2027-01"))) == (0, 0)
+    # One of the month before with no limit on record refuses too.
+    started = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    with pytest.raises(mb.Unknown, match="no limit on record"):
+        sums(run_row(conclusion=None, created_at=started, finished_at=None))
+    assert sums(run_row(created_at=started, finished_at=started)) == (0, 0)
+    assert sums(run_row(created_at=started, finished_at=None)) == (0, 0)  # finished, with no end on record
 
 
 def test_a_month_ends_at_midnight_in_chicago() -> None:
@@ -249,9 +262,37 @@ def test_a_run_counts_in_full_in_every_month_it_touched() -> None:
     assert mb.run_sums([run_row(**ends)], "2027-02", None, NOW) == (0, 0, 0)
 
 
+def test_a_run_added_or_an_amount_raised_never_lowers_what_counts() -> None:
+    random = Random(713)
+    ago = lambda: NOW - timedelta(days=random.randrange(40))  # noqa: E731
+    amounts = ("limit_usd", "model_cost_usd", "vm_cost_usd", "real_usd")
+
+    def one() -> dict:
+        over = random.random() < 0.7
+        return run_row(**aside(random.randrange(50), random.choice(["2026-11", "2026-12"]), set_at=ago()),
+                       conclusion="success" if over else None, created_at=ago(), vm="operon-osworld",
+                       finished_at=ago() if over else None, model_cost_usd=Decimal(random.randrange(40)),
+                       vm_cost_usd=random.choice([None, Decimal(random.randrange(5))]), in_cloud=random.random() < 0.5,
+                       model_cost_gaps=random.choice([[], ["no_report"]]),
+                       real_usd=random.choice([None, None, Decimal(random.randrange(40))]))
+
+    for _ in range(300):
+        runs, typed_at = [one() for _ in range(random.randrange(4))], random.choice([None, ago()])
+        tab, records = Decimal(random.randrange(90)), Decimal(random.randrange(90))
+
+        def counts(picked: list[dict]) -> Decimal:
+            settled, since_bill, others = mb.run_sums(picked, "2026-12", typed_at, NOW)
+            return max(tab + since_bill, records + settled) + others
+
+        assert counts([*runs, one()]) >= counts(runs)
+        for run in runs:
+            raised = {k: run[k] + 1 for k in amounts if run[k] is not None}
+            assert counts([{**r, **raised} if r is run else r for r in runs]) >= counts(runs)
+
+
 def test_only_runs_over_after_the_bill_was_typed_are_added_to_it() -> None:
-    runs = [run_row(1), run_row(2, finished_at=NOW - timedelta(days=1)), run_row(3, finished_at=None, real_usd=Decimal(2))]
-    assert mb.run_sums(runs, "2026-12", NOW - timedelta(days=2), NOW)[:2] == (10, 6)
+    runs = [run_row(1), run_row(2, finished_at=NOW - timedelta(days=2)), run_row(3, finished_at=None, real_usd=Decimal(2))]
+    assert mb.run_sums(runs, "2026-12", NOW - timedelta(days=4), NOW)[:2] == (10, 6)
     assert mb.run_sums(runs, "2026-12", None, NOW)[:2] == (10, 10)
 
 
@@ -298,10 +339,11 @@ class Db:
              f"ON CONFLICT (run_id) DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in row if c != 'run_id')}",
              list(row.values()))
 
-    def cloud(self, day: date, usd: float, sku: str = "SSD backed PD Capacity", grain: str = "day") -> None:
+    def cloud(self, day: date, usd: float, sku: str = "SSD backed PD Capacity", grain: str = "day",
+              service: str = "Compute Engine") -> None:
         self("INSERT INTO cloud_costs (provider, usage_month, usage_day, usage_start, grain, project, service, sku, "
-             "resource, usd, credit_usd, fetched_at) VALUES ('google', %s, %s, %s, %s, 'p', 'Compute Engine', %s, 'r', "
-             "%s, 0, now())", (f"{day:%Y-%m}", day, datetime(*day.timetuple()[:3], tzinfo=timezone.utc), grain, sku, usd))
+             "resource, usd, credit_usd, fetched_at) VALUES ('google', %s, %s, %s, %s, 'p', %s, %s, 'r', %s, 0, now())",
+             (f"{day:%Y-%m}", day, datetime(*day.timetuple()[:3], tzinfo=timezone.utc), grain, service, sku, usd))
 
     def typed(self, usd: float, month: str = "2026-12", **more: Any) -> None:
         value = {"month": month, "updated_at": "2026-12-25T00:00:00Z", "cap_usd": 100,
@@ -541,6 +583,70 @@ def test_a_run_that_ended_in_the_new_month_counts_in_it(capsys, db: Db) -> None:
            finished_at=datetime(2027, 1, 1, 7, tzinfo=timezone.utc))
     assert not db.ask(capsys, "50.01", now=january)
     assert db.ask(capsys, "50", now=january)
+
+
+TYPED_TODAY = "2026-12-26T12:00:00Z"
+
+
+def test_a_run_of_the_last_days_counts_beside_a_bill_typed_after_it(capsys, db: Db) -> None:
+    for day in days("2026-12-01", "2026-12-23"):  # complete, as far as the Cost tab asks
+        db.cloud(day, 58 if day.day == 1 else 0, sku="Tokens", service="Gemini API")
+    db.typed(0, updated_at=TYPED_TODAY, items=[{"group": "Model APIs", "item": "Gemini", "usd": 80, "counted": True},
+                                               {"group": "Other", "item": "Example tool", "usd": 10, "counted": True}])
+    db.run(7, model_cost_usd=18, finished_at=NOW - timedelta(days=1))
+    assert db.ask(capsys, "14")
+    assert Decimal(db.last()[3]["used"]) == 86
+    assert not db.ask(capsys, "14.01")
+
+
+def test_the_machine_of_a_run_of_the_last_days_counts_the_same_way(capsys, db: Db) -> None:
+    for day in days("2026-12-01", "2026-12-23"):
+        db.cloud(day, 0)
+    db.typed(87, updated_at=TYPED_TODAY)
+    db.run(7, model_cost_usd=0, vm="operon-osworld (n2-standard-4)", vm_cost_usd=3, finished_at=NOW - timedelta(days=1))
+    assert db.ask(capsys, "10")
+    assert Decimal(db.last()[3]["used"]) == 90
+    assert not db.ask(capsys, "10.01")
+
+
+def test_a_typed_cost_not_known_refuses_while_its_records_have_days_missing(capsys, db: Db) -> None:
+    db.typed(0, items=[{"group": "Cloud", "item": "Google Cloud", "usd": None, "counted": True}])
+    assert not db.ask(capsys, "1")  # only Dec 20 is billed: the typed item stays on the Cost tab
+    assert db.last()[2] == "the typed bill of 2026-12 has a cost that is not known"
+    for day in days("2026-12-01", "2026-12-23"):
+        db.cloud(day, 0)
+    assert db.ask(capsys, "1")  # complete records replace it
+
+
+def test_a_bill_dated_later_than_now_refuses(capsys, db: Db) -> None:
+    db.typed(1, updated_at="2027-12-25T00:00:00Z")
+    assert not db.ask(capsys, "1")
+    assert db.last()[2] == "the typed bill of 2026-12 says it was typed later than now"
+
+
+def test_the_checked_runs_own_machine_counts_when_it_is_above_the_usual(capsys, db: Db) -> None:
+    db.run(7, conclusion=None, finished_at=None, model_cost_usd=0, vm="operon-osworld (n2-standard-4)", vm_cost_usd=9)
+    assert not db.ask(capsys, "91.01", 7, "--google-vm")
+    assert db.ask(capsys, "91", 7)
+    assert Decimal(db.last()[3]["this_run"]) == 100
+
+
+def test_a_paid_job_that_lost_its_runner_keeps_the_runs_limit(capsys, db: Db, tmp_path) -> None:
+    assert db.ask(capsys, "60", 7)
+    db(SCHEMA)  # the importer's report tables
+    at = {"started_at": "2026-12-21T10:00:00Z", "completed_at": "2026-12-21T10:30:00Z", "run_attempt": 1}
+    run = {"id": 7, "status": "completed", "conclusion": "failure", "run_attempt": 1, "name": "Web tasks",
+           "created_at": "2026-12-21T09:59:00Z", "html_url": "https://example.invalid/runs/7"}
+    job = {"name": "Run the web tasks", "conclusion": "failure", "steps": [], "runner_name": "GitHub Actions 2",
+           "labels": ["ubuntu-latest"], **at}
+    (tmp_path / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    (tmp_path / "jobs.json").write_text(json.dumps(job), encoding="utf-8")
+    with db.psycopg.connect(db.url) as conn:
+        assert import_run_cost(tmp_path / "run.json", tmp_path / "jobs.json", conn) == 7
+    assert db("SELECT model_cost_gaps FROM run_costs") == [(["no_report"],)]
+    assert not db.ask(capsys, "40.01", 8)
+    assert db.last()[3]["others"] == "60"
+    assert db.ask(capsys, "40", 8)
 
 
 def test_december_26_has_room_for_10_and_not_for_29(capsys, db: Db) -> None:

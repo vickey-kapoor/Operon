@@ -205,17 +205,19 @@ It reads `DATABASE_URL` and prints only `fits` (exit 0) or `does not fit` (exit 
 month):
 
 - used: the larger of the Cost tab's total (with the billed records where they are larger than a typed amount) plus the
-  runs that ended after the bill was typed, and the billed cloud records plus every run with a known cost;
+  runs that ended after the bill was typed (and the VM of an older run until Google's records give its share), and the
+  billed cloud records plus every run with a known cost;
 - cloud cost still to come: disks, images and other daily costs for each day of the month not billed yet;
 - the limits of the other runs whose cost is not known yet;
 - this run's limit.
 
+A run that crosses midnight at month end counts in both months.
 A run's Gemini calls can be counted twice, by the run and in Google's bill, and so can its machine time: this is on
 purpose.
 
 It does not fit, too, when it cannot tell: no database after three tries, a missing table, no recent Google bill, a
-typed bill that cannot be read, a run of the month with no full cost and no limit on record, or a bad `lost_calls`
-entry. A run that is over is not asked again. To see why, and how much room is left, run in the Neon SQL editor:
+typed bill that cannot be read or has a counted cost marked unknown, a run of the month with no full cost and no limit
+on record, or a bad `lost_calls` entry. A run that is over is not asked again. To see why, and how much room is left, run in the Neon SQL editor:
 
 ```sql
 SELECT * FROM month_budget_checks ORDER BY id DESC LIMIT 1;

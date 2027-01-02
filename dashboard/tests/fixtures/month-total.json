@@ -1,5 +1,5 @@
 {
-  "about": "One month's total two ways: the Cost tab (dashboard/tests/month-total.test.js) and evals/month_budget.py (tests/evals/test_month_budget.py). All figures are made up. python_usd is given where the program counts more on purpose.",
+  "about": "One month's total two ways: the Cost tab (dashboard/tests/month-total.test.js) and evals/month_budget.py (tests/evals/test_month_budget.py). All figures are made up. python_usd is given where the program counts more on purpose, python_refuses where it will not give a total.",
   "cases": [
     {
       "name": "complete records replace a larger typed amount",
@@ -55,6 +55,19 @@
       "items": [
         {"group": "Other", "item": "Shown only", "usd": 50, "basis": "from you", "counted": false},
         {"group": "Other", "item": "Not known", "usd": null, "basis": "unknown", "counted": true},
+        {"group": "Other", "item": "Refund", "usd": -1.25, "basis": "billed", "counted": true},
+        {"group": "Other", "item": "Example tool", "usd": 3, "basis": "billed", "counted": true}
+      ],
+      "rows": [{"provider": "azure", "service": "Storage", "usd": 1, "from": "2026-11-01", "to": "2026-11-30", "month": "2026-11"}],
+      "tab_usd": 1.75,
+      "python_refuses": true
+    },
+    {
+      "name": "not counted and a refund",
+      "today": "2026-12-27T12:00:00Z",
+      "items": [
+        {"group": "Other", "item": "Shown only", "usd": 50, "basis": "from you", "counted": false},
+        {"group": "Other", "item": "Not known", "usd": null, "basis": "unknown", "counted": false},
         {"group": "Other", "item": "Refund", "usd": -1.25, "basis": "billed", "counted": true},
         {"group": "Other", "item": "Example tool", "usd": 3, "basis": "billed", "counted": true}
       ],

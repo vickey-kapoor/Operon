@@ -45,7 +45,7 @@ DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d
 SCHEMA_SQL = Path(__file__).resolve().parents[1] / "dashboard" / "schema" / "month_budget.sql"
 
 RUNS = """
-SELECT k.run_id, r.run_id IS NOT NULL AS recorded, r.conclusion, r.created_at, r.first_job_at, r.finished_at, r.vm,
+SELECT k.run_id, r.run_id IS NOT NULL AS recorded, r.conclusion, r.created_at, r.finished_at, r.vm,
        r.vm_cost_usd::numeric AS vm_cost_usd, r.model_cost_usd::numeric AS model_cost_usd, r.model_cost_gaps,
        l.run_id IS NOT NULL AS has_lost, l.entry AS lost, c.run_id IS NOT NULL AS in_cloud,
        b.run_id IS NOT NULL AS set_aside, b.month, b.limit_usd, b.google_vm, b.checked_at AS set_at, b.real_usd
@@ -130,20 +130,6 @@ def model_cost(run: Mapping[str, Any], lost: Decimal | None) -> Decimal | None:
     return None
 
 
-def billed(run: Mapping[str, Any], days: Mapping[str, set[date]]) -> bool:
-    """Whether the clouds' records already hold the run's machine."""
-    if run["in_cloud"]:
-        return True
-    vm = run["vm"] or ""
-    provider = "azure" if vm.startswith("Azure") else "google" if vm.startswith("operon-osworld") else ""
-    have, begin, end = days.get(provider), run["first_job_at"], run["finished_at"]
-    if not (have and begin and end) or begin > end:
-        return False
-    first, last = begin.astimezone(timezone.utc).date(), end.astimezone(timezone.utc).date()
-    return max(have) >= last + timedelta(days=2) and all(
-        first + timedelta(days=n) in have for n in range((last - first).days + 1))
-
-
 def machine_cost(run: Mapping[str, Any]) -> Decimal:
     """What the run's machine cost in full."""
     if not run["recorded"]:
@@ -154,17 +140,24 @@ def machine_cost(run: Mapping[str, Any]) -> Decimal:
     return GOOGLE_VM_USD if usd is None else usd
 
 
-def unbilled_machine_cost(run: Mapping[str, Any], days: Mapping[str, set[date]]) -> Decimal:
-    """What to add next to the clouds' records: 0 once they hold the run's machine."""
-    return Decimal(0) if run["recorded"] and billed(run, days) else machine_cost(run)
+def unbilled_machine_cost(run: Mapping[str, Any]) -> Decimal:
+    """What to add next to the clouds' records: 0 once they have given this run's own share (cloud_run_costs). Days of
+    records are no proof of it: disks are billed on days whose machine hours are missing."""
+    return Decimal(0) if run["recorded"] and run["in_cloud"] else machine_cost(run)
 
 
-def run_sums(runs: list[dict], month: str, days: Mapping[str, set[date]], typed_at: datetime | None,
+def known_spend(run: Mapping[str, Any], lost: Decimal | None) -> Decimal:
+    """What the run's models are known to have spent so far."""
+    return cost(run["model_cost_usd"] or 0) + (lost or 0)
+
+
+def run_sums(runs: list[dict], month: str, typed_at: datetime | None,
              now: datetime) -> tuple[Decimal, Decimal, Decimal]:
     """(the month's settled runs, what to add to the Cost tab's total, the limits set aside for the other runs).
 
-    The Cost tab may show a typed amount in place of the records, so what is added to it takes a machine in full, even
-    one the records hold: counted twice rather than not at all."""
+    A run counts in full in every month it touched. The Cost tab may show a typed amount in place of the records, so a
+    run that ended after it was typed adds its machine in full, even one the records hold, and an older run adds a
+    machine the records have not given: counted twice rather than not at all."""
     settled = since_bill = others = Decimal(0)
     for run in runs:
         lost = lost_cost(run)
@@ -175,24 +168,23 @@ def run_sums(runs: list[dict], month: str, days: Mapping[str, set[date]], typed_
             of_month = chicago_month(run["created_at"])
         else:
             raise Unknown(f"run {run['run_id']} has no time on record")
+        ended = chicago_month(run["finished_at"]) if run["finished_at"] else of_month
         # A run of an earlier month that may still be going may spend now.
         running = (run["set_aside"] and of_month < month and model is None and not finished(run)
                    and now - run["set_at"] < STILL_RUNNING)
-        if of_month != month and not running:
+        if not (of_month <= month <= max(of_month, ended) or running):
             continue
         if model is None and not run["set_aside"]:
             raise Unknown(f"run {run['run_id']} has no full cost and no limit on record")
-        unbilled = unbilled_machine_cost(run, days)
+        unbilled = unbilled_machine_cost(run)
         after_bill = typed_at is None or run["finished_at"] is None or run["finished_at"] > typed_at
         if model is None:
-            known = cost(run["model_cost_usd"] or 0) + (lost or 0)
-            others += max(cost(run["limit_usd"]), known) + unbilled
-            if after_bill and of_month == month:
+            others += max(cost(run["limit_usd"]), known_spend(run, lost)) + unbilled
+            if after_bill:
                 since_bill += machine_cost(run) - unbilled  # what ``others`` leaves out
         else:
             settled += model + unbilled
-            if after_bill:
-                since_bill += model + machine_cost(run)
+            since_bill += model + machine_cost(run) if after_bill else unbilled
     return settled, since_bill, others
 
 
@@ -223,6 +215,12 @@ def tab_part(items: list[dict], rows: list[dict], month: str, now: datetime) -> 
     def total(picked: list[dict]) -> Decimal:
         return sum((money(i["usd"]) for i in picked if i["counted"] and i["usd"] is not None), Decimal(0))
 
+    def all_known(picked: list[dict]) -> list[dict]:
+        """``picked``, for a total no record stands in for: a cost not known could be any amount."""
+        if any(i["counted"] and i["usd"] is None for i in picked):
+            raise Unknown(f"the typed bill of {month} has a cost that is not known")
+        return picked
+
     year, number = map(int, month.split("-"))
     first = date(year, number, 1)
     last = min(date(year, number, monthrange(year, number)[1]), (now.astimezone(timezone.utc) - timedelta(LAG_DAYS)).date())
@@ -234,13 +232,13 @@ def tab_part(items: list[dict], rows: list[dict], month: str, now: datetime) -> 
         of_provider = [r for r in rows if r["provider"] == provider]
         mine = [r for r in of_provider if (provider == "google" and r["service"] in GEMINI) == gemini]
         if not mine:
-            found += total(typed)
+            found += total(all_known(typed))
             continue
         records = cents_up(sum((money(r["usd"]) for r in mine), Decimal(0)))
         days = {r["day"] for r in of_provider}
         complete = first <= last and all(first + timedelta(n) in days for n in range((last - first).days + 1))
         found += records if complete or not typed else max(records, total(typed))
-    return cents_up(found + total(rest))
+    return cents_up(found + total(all_known(rest)))
 
 
 # ---------- the cloud cost still to come ----------
@@ -297,6 +295,8 @@ def _decide(conn: Any, month: str, run_id: int | None, limit: Decimal, google_vm
         return "the run is over"
     if own and own["set_aside"]:
         limit, google_vm = max(limit, own["limit_usd"]), google_vm or own["google_vm"]
+    if own:
+        limit = max(limit, known_spend(own, lost_cost(own)))
     sums["cap"] = cap = MONTH_CAPS_USD.get(month, MONTH_CAP_USD)
     sums["this_run"] = this_run = limit + (GOOGLE_VM_USD if google_vm else 0)
 
@@ -304,8 +304,7 @@ def _decide(conn: Any, month: str, run_id: int | None, limit: Decimal, google_vm
     of_month = [r for r in rows if r["month"] == month]
     stored = conn.execute("SELECT value FROM typed_bill WHERE month = %s", (month,)).fetchone()
     items, typed_at = typed_items(stored[0], month) if stored else ([], None)
-    days = {p: {r["day"] for r in rows if r["provider"] == p and r["service"] not in GEMINI} for p in ("google", "azure")}
-    settled, since_bill, others = run_sums([r for r in runs if r is not own], month, days, typed_at, now)
+    settled, since_bill, others = run_sums([r for r in runs if r is not own], month, typed_at, now)
     sums["others"] = others
     records = sum((money(r["usd"]) for r in of_month), Decimal(0))
     sums["used"] = used = max(tab_part(items, of_month, month, now) + since_bill, records + settled)
